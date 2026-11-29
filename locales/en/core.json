@@ -222,5 +222,8 @@
   "Тип карты": "Card type",
   "у этой сети другой вид адресов": "this network uses a different kind of address",
   "этот адрес из другой сети": "this address belongs to another network",
-  "адрес получателя не распознан": "the recipient address was not recognised"
+  "адрес получателя не распознан": "the recipient address was not recognised",
+  "в адресе опечатка: контрольная сумма не сходится": "the address has a typo: the checksum does not match",
+  "сумма: число вроде 0.0015": "amount: a number like 0.0015",
+  "транзакция не разобрана": "the transaction could not be parsed"
 }

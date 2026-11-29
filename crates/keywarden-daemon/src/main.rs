@@ -11,6 +11,7 @@ mod browser;
 mod clipboard;
 mod config;
 mod confirm;
+mod evm_sign;
 mod favicon;
 mod health;
 mod lan;

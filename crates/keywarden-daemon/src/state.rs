@@ -581,6 +581,14 @@ impl Daemon {
                 script,
                 account,
             } => return self.wallet_account(id, coin, network, script, account),
+            Request::EvmSign {
+                id,
+                coin,
+                test,
+                account,
+                index,
+                tx,
+            } => return self.evm_sign(id, coin, test, account, index, tx).await,
             Request::WalletSign {
                 id,
                 coin,

@@ -445,6 +445,22 @@ pub enum Request {
         network: String,
         psbt: String,
     },
+    /// Подписать транзакцию Ethereum или BNB Smart Chain (`coin`: eth, bnb) ключом адреса
+    /// `account`/`index` записи-кошелька. `tx`: неподписанная транзакция в hex (RLP, EIP-155).
+    /// Демон сам разбирает её и спрашивает подтверждение: получатель, сумма или токен,
+    /// комиссия. Вызовы контрактов, кроме перевода токена, не подписываются.
+    EvmSign {
+        id: String,
+        coin: String,
+        /// проверочная сеть (Sepolia, BSC Testnet)
+        #[serde(default)]
+        test: bool,
+        #[serde(default)]
+        account: u32,
+        #[serde(default)]
+        index: u32,
+        tx: String,
+    },
 }
 
 fn yes() -> bool {
@@ -829,6 +845,7 @@ impl Request {
             Self::LanReceive { .. } => "lan_receive",
             Self::WalletAccount { .. } => "wallet_account",
             Self::WalletSign { .. } => "wallet_sign",
+            Self::EvmSign { .. } => "evm_sign",
         }
     }
 }
@@ -1002,6 +1019,10 @@ pub enum Response {
         address: String,
         fingerprint: String,
         path: String,
+    },
+    /// Подписанная транзакция Ethereum или BNB (hex), готовая к отправке в сеть
+    EvmSigned {
+        raw: String,
     },
     /// Подписанный PSBT (base64), ещё не финализированный
     WalletSigned {

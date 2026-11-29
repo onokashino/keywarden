@@ -374,6 +374,11 @@ fn pubkey_address_on(
     })
 }
 
+/// Приватный ключ secp256k1 по пути из сида: для подписи внутри Keywarden. Наружу не отдаётся.
+pub fn secret_key(seed: &[u8], path: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    bip32_key(seed, &parse_path(path)?)
+}
+
 /// Адрес по пути из готового сида.
 pub fn derive(seed: &[u8], coin: Coin, script: Script, path: &str) -> Result<String, String> {
     let steps = parse_path(path)?;

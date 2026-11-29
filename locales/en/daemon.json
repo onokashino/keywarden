@@ -228,5 +228,14 @@
   "у записи уже есть 2FA: сначала отделите или уберите её": "the entry already has 2FA: detach or remove it first",
   "Отправка {coin} с кошелька «{title}»": "Sending {coin} from wallet \"{title}\"",
   "Отправка {coin} с кошелька «{title}», сеть {network}": "Sending {coin} from wallet \"{title}\", network {network}",
-  "отправка в этой сети пока не поддерживается": "sending on this network is not supported yet"
+  "отправка в этой сети пока не поддерживается": "sending on this network is not supported yet",
+  "транзакция для другой сети": "the transaction is for another network",
+  "комиссия в транзакции больше, чем бывает": "the fee in the transaction is larger than possible",
+  "перевод токена не должен нести монету сети": "a token transfer must not carry the network coin",
+  "Токен по контракту {contract}: {amount} минимальных единиц на {to}": "Token at contract {contract}: {amount} smallest units to {to}",
+  "вызовы контрактов не подписываются: показать, что они делают, нельзя": "contract calls are not signed: what they do cannot be shown",
+  "С адреса {from}": "From address {from}",
+  "Комиссия сети до {fee}": "Network fee up to {fee}",
+  "сумма в транзакции больше, чем бывает": "the amount in the transaction is larger than possible",
+  "Всего спишется до {spend}": "Total leaving the wallet: up to {spend}"
 }

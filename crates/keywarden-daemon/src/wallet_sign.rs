@@ -364,7 +364,7 @@ fn invalid(message: impl Into<String>) -> Response {
 
 impl Daemon {
     /// Сид записи-кошелька и её название. Сид живёт один запрос и затирается сам.
-    fn wallet_seed(&self, id: &str) -> Reply<(zeroize::Zeroizing<Vec<u8>>, String)> {
+    pub(crate) fn wallet_seed(&self, id: &str) -> Reply<(zeroize::Zeroizing<Vec<u8>>, String)> {
         self.read(|db| {
             let entry = db
                 .entry(model::parse_entry_id(id).map_err(model_err)?)
