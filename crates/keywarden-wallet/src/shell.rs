@@ -191,6 +191,8 @@ impl Render for WalletWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         window.set_rem_size(theme.font_size);
+        #[cfg(debug_assertions)]
+        let started = std::time::Instant::now();
         let on_wallet = matches!(self.page, Page::Wallet);
         if matches!(self.state, State::Locked) {
             self.ensure_unlock(window, cx);
@@ -229,6 +231,10 @@ impl Render for WalletWindow {
                     .into_any_element()
             }
         };
+        #[cfg(debug_assertions)]
+        if started.elapsed() > std::time::Duration::from_millis(30) {
+            tracing::warn!("сборка кадра заняла {:?}", started.elapsed());
+        }
         div()
             .key_context(if on_wallet { CONTEXT } else { "WalletForm" })
             .track_focus(&self.focus)

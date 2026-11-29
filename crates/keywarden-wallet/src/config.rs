@@ -67,6 +67,38 @@ impl Default for Config {
     }
 }
 
+enum Job {
+    Write(Vec<u8>),
+    Flush(std::sync::mpsc::Sender<()>),
+}
+
+/// Один поток пишет настройки по очереди: порядок сохранений не путается.
+fn writer() -> &'static std::sync::mpsc::Sender<Job> {
+    static WRITER: std::sync::OnceLock<std::sync::mpsc::Sender<Job>> = std::sync::OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for job in rx {
+                match job {
+                    Job::Write(data) => {
+                        let p = path();
+                        if let Some(dir) = p.parent() {
+                            let _ = std::fs::create_dir_all(dir);
+                        }
+                        if let Err(e) = keywarden_core::vault::write_private(&p, &data) {
+                            tracing::warn!("настройки кошелька не сохранены: {e}");
+                        }
+                    }
+                    Job::Flush(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        tx
+    })
+}
+
 fn path() -> PathBuf {
     keywarden_core::platform::config_dir().join("wallet.json")
 }
@@ -79,14 +111,18 @@ impl Config {
             .unwrap_or_default()
     }
 
+    /// Сохранить. Запись на диск ждёт подтверждения от диска, а под нагрузкой это секунды:
+    /// она идёт в своём потоке, поток окна не ждёт.
     pub fn save(&self) {
-        let p = path();
-        if let Some(dir) = p.parent() {
-            let _ = std::fs::create_dir_all(dir);
-        }
         let data = serde_json::to_vec_pretty(self).expect("сериализуется");
-        if let Err(e) = keywarden_core::vault::write_private(&p, &data) {
-            tracing::warn!("настройки кошелька не сохранены: {e}");
+        let _ = writer().send(Job::Write(data));
+    }
+
+    /// Дождаться, пока всё сохранённое окажется на диске (перед выходом).
+    pub fn flush() {
+        let (done, wait) = std::sync::mpsc::channel();
+        if writer().send(Job::Flush(done)).is_ok() {
+            let _ = wait.recv();
         }
     }
 

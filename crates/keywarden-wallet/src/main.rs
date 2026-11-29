@@ -63,6 +63,7 @@ fn main() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
+    config::Config::flush();
     // своё хранилище без окна кошелька открытым не оставляем
     if config::Config::load().storage == "own" {
         let _ = keywarden_kit::client::blocking(&keywarden_core::ipc::Request::Lock);

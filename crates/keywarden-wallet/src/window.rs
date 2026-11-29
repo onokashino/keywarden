@@ -179,6 +179,17 @@ pub struct WalletWindow {
     pub(crate) events: Option<Task<()>>,
 }
 
+/// Адреса счёта сети с одним адресом на счёт (Ethereum, BNB, TRON): первые `count`.
+fn derive_listed(xpub: &str, coin: Coin, count: u32, test: bool) -> Option<Vec<String>> {
+    let key = parse_xpub(xpub).ok()?;
+    (0..count)
+        .map(|i| {
+            key.address_on(coin, chains::script(coin, ""), 0, i, test)
+                .ok()
+        })
+        .collect()
+}
+
 impl WalletWindow {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let mut this = Self {
@@ -245,6 +256,21 @@ impl WalletWindow {
                 if alive.is_err() {
                     return;
                 }
+            }
+        }));
+        // отладочная сборка следит за собой: поток окна не должен замирать
+        #[cfg(debug_assertions)]
+        this.tasks.push(cx.spawn(async move |_, cx| {
+            let mut last = std::time::Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(50))
+                    .await;
+                let gap = last.elapsed();
+                if gap > Duration::from_millis(250) {
+                    tracing::warn!("поток окна молчал {gap:?}");
+                }
+                last = std::time::Instant::now();
             }
         }));
         this.connect(cx);
@@ -486,19 +512,13 @@ impl WalletWindow {
         if n.coin == Coin::Sol {
             return (0..count).map(|i| n.solana.get(&i).cloned()).collect();
         }
-        let key = parse_xpub(account.xpub.as_deref()?).ok()?;
-        (0..count)
-            .map(|i| {
-                key.address_on(
-                    n.coin,
-                    chains::script(n.coin, ""),
-                    0,
-                    i,
-                    self.config.testnet,
-                )
-                .ok()
-            })
-            .collect()
+        // адреса уже посчитаны обходом сети: вывод из ключа небыстрый, в потоке окна ему не место
+        if let Balance::Ready(f) = &n.balance
+            && f.addresses.len() == count as usize
+        {
+            return Some(f.addresses.iter().map(|a| a.address.clone()).collect());
+        }
+        derive_listed(account.xpub.as_deref()?, n.coin, count, self.config.testnet)
     }
 
     pub(crate) fn fetch_all(&mut self, again: bool, cx: &mut Context<Self>) {
@@ -529,14 +549,13 @@ impl WalletWindow {
             Balance::Ready(_) | Balance::Failed(_) if !again => return,
             _ => {}
         }
-        let addresses = if chains::many_addresses(coin) {
-            vec![]
-        } else {
-            match self.listed(n) {
-                Some(a) => a,
-                None => return,
-            }
-        };
+        // адреса сетей с одним адресом на счёт выводятся из ключа уже в фоновой задаче:
+        // в потоке окна это заметная пауза
+        let count = self.config.coin(&id, coin.id()).addresses.max(1);
+        let solana: Option<Vec<String>> = (0..count).map(|i| n.solana.get(&i).cloned()).collect();
+        if coin == Coin::Sol && solana.is_none() {
+            return;
+        }
         let kind = chains::script(coin, &self.config.coin(&id, coin.id()).script);
         let test = self.config.testnet;
         let server = self
@@ -557,6 +576,17 @@ impl WalletWindow {
         self.tasks.push(cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
+                    let addresses = if chains::many_addresses(coin) {
+                        vec![]
+                    } else if coin == Coin::Sol {
+                        solana.unwrap_or_default()
+                    } else {
+                        account
+                            .xpub
+                            .as_deref()
+                            .and_then(|x| derive_listed(x, coin, count, test))
+                            .ok_or(tr!("неожиданный ответ Keywarden"))?
+                    };
                     chains::find(
                         &*tor,
                         &chains::Query {
@@ -822,5 +852,24 @@ impl WalletWindow {
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
         self.page = Page::Wallet;
         cx.notify();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::derive_listed;
+    use keywarden_core::wallet_derive::Coin;
+
+    #[test]
+    fn listed_addresses_come_from_the_account_key() {
+        // BIP84, фраза «abandon ... about»
+        let xpub = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V";
+        let started = std::time::Instant::now();
+        let list = derive_listed(xpub, Coin::Eth, 3, false).unwrap();
+        eprintln!("derive 3: {:?}", started.elapsed());
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().all(|a| a.starts_with("0x") && a.len() == 42));
+        assert_ne!(list[0], list[1]);
+        assert!(derive_listed("не ключ", Coin::Eth, 1, false).is_none());
     }
 }
