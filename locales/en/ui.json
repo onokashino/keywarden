@@ -371,7 +371,6 @@
   "утечки": "breaches",
   "Следующий код скопирован, буфер очистится сам": "Next code copied, the clipboard clears itself",
   "неожиданный ответ Keywarden": "unexpected reply from Keywarden",
-  "Разблокируйте Keywarden: кошелёк берёт ключи из него": "Unlock Keywarden: the wallet takes its keys from it",
   "Keywarden не отвечает": "Keywarden is not responding",
   "Кошельков пока нет": "No wallets yet",
   "сбой запроса": "request failed",
@@ -466,5 +465,8 @@
   "сетей": "networks",
   "сети": "networks",
   "скопирован": "copied",
-  "спрашиваю сеть через Tor": "asking the network over Tor"
+  "спрашиваю сеть через Tor": "asking the network over Tor",
+  "Кошелёк берёт ключи из Keywarden": "The wallet takes its keys from Keywarden",
+  "После ввода коснитесь YubiKey": "Touch your YubiKey after typing",
+  "Разблокировать": "Unlock"
 }

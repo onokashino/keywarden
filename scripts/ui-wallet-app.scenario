@@ -3,7 +3,11 @@
 # Needs internet access: the wallet bootstraps Tor and asks public servers for balances.
 $B/keywarden-wallet 2>>$W/ui.log & UPID=$!
 shot wallet-app-locked 3
-echo t | $B/kw unlock --password-stdin
+# unlock from the wallet itself: wrong password, then the right one
+key x -k Return
+shot wallet-app-unlock-wrong 3
+key -k BackSpace
+key t -k Return
 shot wallet-app-empty 2
 $B/kw add --type wallet --title "Основной кошелёк" --field "Seed=legal winner thank year wave sausage worth useful legal winner thank yellow"
 shot wallet-app 3

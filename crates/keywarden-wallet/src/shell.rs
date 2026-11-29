@@ -521,6 +521,9 @@ impl Render for WalletWindow {
         let theme = cx.theme().clone();
         window.set_rem_size(theme.font_size);
         let on_wallet = matches!(self.page, Page::Wallet);
+        if matches!(self.state, State::Locked) {
+            self.ensure_unlock(window, cx);
+        }
         // фокус в поле ввода не трогаем; иначе он у окна, чтобы работали клавиши.
         // Стрелки и Ctrl+C принадлежат списку сетей только на странице кошелька.
         if !std::mem::take(&mut self.input_focused) && !self.focus.contains_focused(window, cx) {
@@ -528,13 +531,7 @@ impl Render for WalletWindow {
         }
         let content = match &self.state {
             State::Loading => div().size_full().into_any_element(),
-            State::Locked => Self::notice(
-                IconName::Lock,
-                tr!("База заблокирована").into(),
-                tr!("Разблокируйте Keywarden: кошелёк берёт ключи из него").into(),
-                cx,
-            )
-            .into_any_element(),
+            State::Locked => self.unlock_page(cx),
             State::Unavailable(e) => Self::notice(
                 IconName::Wallet,
                 tr!("Keywarden не отвечает").into(),

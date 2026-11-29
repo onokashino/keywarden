@@ -12,6 +12,7 @@ mod seed;
 mod settings;
 mod shell;
 mod tor;
+mod unlock;
 mod window;
 
 use gpui_kit::*;

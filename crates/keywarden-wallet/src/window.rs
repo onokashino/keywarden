@@ -7,6 +7,7 @@ use crate::create::Create;
 use crate::seed::SeedView;
 use crate::settings::SettingsForm;
 use crate::tor::{Status, Tor};
+use crate::unlock::UnlockForm;
 use gpui_kit::*;
 use keywarden_core::ipc::{Event, Prefs, Request, Response};
 use keywarden_core::model::{EntryKind, EntrySummary};
@@ -110,6 +111,8 @@ pub struct WalletWindow {
     pub(crate) receive_at: Option<u32>,
     pub(crate) copied: Option<String>,
     pub(crate) page: Page,
+    /// форма разблокировки: живёт, пока база закрыта
+    pub(crate) unlock: Option<UnlockForm>,
     pub(crate) config: Config,
     /// настройки Keywarden на этом компьютере: задан ли PIN, PIN перед переводом
     pub(crate) prefs: Option<Prefs>,
@@ -136,6 +139,7 @@ impl WalletWindow {
             receive_at: None,
             copied: None,
             page: Page::Wallet,
+            unlock: None,
             config: Config::load(),
             prefs: None,
             epoch: 0,
@@ -186,6 +190,8 @@ impl WalletWindow {
             match res {
                 Ok(Response::Entries { entries }) => {
                     this.state = State::Ready;
+                    // вместе с формой уходит и набранный в ней пароль
+                    this.unlock = None;
                     this.wallets = entries;
                     let current = this
                         .want
