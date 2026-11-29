@@ -54,7 +54,7 @@ pub fn many_addresses(coin: Coin) -> bool {
 pub fn default_server(coin: Coin, test: bool) -> &'static str {
     match (coin, test) {
         (Coin::Btc, false) => "ssl://electrum.blockstream.info:50002",
-        (Coin::Btc, true) => "https://blockstream.info/testnet4/api",
+        (Coin::Btc, true) => "ssl://blackie.c3-soft.com:57010",
         (Coin::Ltc, false) => "https://litecoinspace.org/api",
         (Coin::Ltc, true) => "https://litecoinspace.org/testnet/api",
         (Coin::Doge, _) => "https://api.blockcypher.com/v1/doge/main",
@@ -289,6 +289,15 @@ fn attempt(
     key: &str,
     request: impl Fn(&ureq::Agent) -> Result<ureq::Response, ureq::Error>,
 ) -> Result<Value, String> {
+    serde_json::from_str(&attempt_text(agents, key, request)?).map_err(|_| unexpected())
+}
+
+/// То же, но ответ текстом: часть ответов серверов не JSON (транзакция в hex, её номер).
+fn attempt_text(
+    agents: Agents,
+    key: &str,
+    request: impl Fn(&ureq::Agent) -> Result<ureq::Response, ureq::Error>,
+) -> Result<String, String> {
     const TRIES: u32 = 4;
     // у onion-сервера цепочка одна на всех: запросы по очереди, иначе он отвечает «слишком часто»
     static ONION: std::sync::Mutex<()> = std::sync::Mutex::new(());
@@ -299,7 +308,7 @@ fn attempt(
     for n in 0..TRIES {
         let agent = agents(&format!("{key}#{n}")).ok_or(tr!("нет связи через Tor"))?;
         match request(&agent) {
-            Ok(r) => return r.into_json().map_err(|e| e.to_string()),
+            Ok(r) => return r.into_string().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, _)) if !matches!(code, 403 | 429 | 500..=599) => {
                 return Err(tr!("сервер ответил ошибкой {code}", code = code));
             }
@@ -319,6 +328,37 @@ fn attempt(
 #[allow(clippy::result_large_err)]
 fn get(agents: Agents, key: &str, url: &str) -> Result<Value, String> {
     attempt(agents, circuit(key, url), |a| a.get(url).call())
+}
+
+#[allow(clippy::result_large_err)]
+pub fn get_json(net: &dyn Net, key: &str, url: &str) -> Result<Value, String> {
+    get(&|k| net.agent(k), key, url)
+}
+
+#[allow(clippy::result_large_err)]
+pub fn get_text(net: &dyn Net, key: &str, url: &str) -> Result<String, String> {
+    attempt_text(&|k| net.agent(k), circuit(key, url), |a| a.get(url).call())
+}
+
+/// Отправить текст (подписанную транзакцию). Без повторов по своей воле: повторная отправка
+/// той же транзакции безвредна, но ошибку сервера человек должен увидеть как есть.
+#[allow(clippy::result_large_err)]
+pub fn post_text(net: &dyn Net, key: &str, url: &str, body: &str) -> Result<String, String> {
+    let agent = net
+        .agent(circuit(key, url))
+        .ok_or(tr!("нет связи через Tor"))?;
+    match agent.post(url).send_string(body) {
+        Ok(r) => r.into_string().map_err(|e| e.to_string()),
+        Err(ureq::Error::Status(code, r)) => {
+            let text = r.into_string().unwrap_or_default();
+            tracing::debug!("сервер отклонил отправку: {code} {text}");
+            Err(tr!(
+                "сеть не приняла перевод: {reason}",
+                reason = text.trim()
+            ))
+        }
+        Err(e) => Err(http_error(e)),
+    }
 }
 
 /// Ключ цепочки Tor для запроса. Обычному серверу каждый адрес кошелька достаётся своей

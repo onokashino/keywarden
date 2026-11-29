@@ -1,0 +1,520 @@
+//! Отправка Bitcoin: выбор монет, комиссия, сборка транзакции (PSBT) и её завершение после
+//! подписи. Ключей здесь нет: подписывает Keywarden, и он же показывает человеку, куда и
+//! сколько уходит. Кошелёк только готовит транзакцию и отправляет подписанную в сеть.
+
+use bitcoin::absolute::LockTime;
+use bitcoin::bip32::{ChildNumber, DerivationPath, Fingerprint, Xpub};
+use bitcoin::psbt::Psbt;
+use bitcoin::secp256k1::Secp256k1;
+use bitcoin::transaction::Version;
+use bitcoin::{
+    Address, Amount, CompressedPublicKey, Network, OutPoint, ScriptBuf, Sequence, Transaction,
+    TxIn, TxOut, Txid, Witness,
+};
+use keywarden_core::tr;
+use keywarden_core::wallet_derive::Script;
+use std::collections::HashMap;
+use std::str::FromStr;
+
+/// Монета кошелька, которую можно потратить.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Utxo {
+    pub txid: Txid,
+    pub vout: u32,
+    pub value: u64,
+    /// 0 приём, 1 сдача, и номер адреса: по ним Keywarden находит ключ
+    pub chain: u32,
+    pub index: u32,
+}
+
+/// Что получится: какие монеты тратятся, сколько уходит получателю, в комиссию и в сдачу.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub inputs: Vec<Utxo>,
+    pub amount: u64,
+    pub fee: u64,
+    /// 0: сдачи нет (её остаток меньше «пыли» и ушёл в комиссию, или отправляется всё)
+    pub change: u64,
+}
+
+/// Меньше этого выход сеть не передаёт: такая сдача дороже, чем её потом потратить.
+const DUST: u64 = 546;
+
+/// Сумма «0.0015» в сатоши. Без чисел с плавающей точкой: в деньгах округлять нельзя.
+pub fn parse_amount(text: &str) -> Result<u64, String> {
+    let t = text.trim().replace(',', ".");
+    let bad = || tr!("сумма: число вроде 0.0015").to_string();
+    let (whole, frac) = t.split_once('.').unwrap_or((t.as_str(), ""));
+    if t.is_empty()
+        || frac.len() > 8
+        || !whole
+            .chars()
+            .chain(frac.chars())
+            .all(|c| c.is_ascii_digit())
+        || (whole.is_empty() && frac.is_empty())
+    {
+        return Err(bad());
+    }
+    let whole: u64 = if whole.is_empty() {
+        0
+    } else {
+        whole.parse().map_err(|_| bad())?
+    };
+    let frac: u64 = format!("{frac:0<8}").parse().map_err(|_| bad())?;
+    whole
+        .checked_mul(100_000_000)
+        .and_then(|w| w.checked_add(frac))
+        .filter(|v| *v <= 21_000_000 * 100_000_000)
+        .ok_or_else(bad)
+}
+
+/// Размер входа в виртуальных байтах для вида адреса кошелька.
+fn input_vsize(kind: Script) -> u64 {
+    match kind {
+        Script::Segwit => 68,
+        Script::Nested => 91,
+        Script::Legacy => 148,
+    }
+}
+
+/// Размер выхода: 8 байт суммы, длина скрипта и сам скрипт.
+fn output_vsize(script: &bitcoin::Script) -> u64 {
+    9 + script.len() as u64
+}
+
+fn fee_for(inputs: usize, kind: Script, outputs: &[&bitcoin::Script], rate: f64) -> u64 {
+    let vsize = 11
+        + inputs as u64 * input_vsize(kind)
+        + outputs.iter().map(|s| output_vsize(s)).sum::<u64>();
+    (vsize as f64 * rate).ceil() as u64
+}
+
+/// Выбрать монеты. `amount`: сколько получателю; `None`: отправить всё. `rate`: сат за
+/// виртуальный байт. Монеты берутся от крупных к мелким: так их меньше и комиссия ниже.
+pub fn plan(
+    utxos: &[Utxo],
+    kind: Script,
+    to: &bitcoin::Script,
+    change: &bitcoin::Script,
+    amount: Option<u64>,
+    rate: f64,
+) -> Result<Plan, String> {
+    let short = || tr!("не хватает средств вместе с комиссией").to_string();
+    let mut coins: Vec<Utxo> = utxos.to_vec();
+    coins.sort_by_key(|c| std::cmp::Reverse(c.value));
+    let Some(amount) = amount else {
+        let total: u64 = coins.iter().map(|u| u.value).sum();
+        let fee = fee_for(coins.len(), kind, &[to], rate);
+        let amount = total
+            .checked_sub(fee)
+            .filter(|a| *a >= DUST)
+            .ok_or_else(short)?;
+        return Ok(Plan {
+            inputs: coins,
+            amount,
+            fee,
+            change: 0,
+        });
+    };
+    if amount < DUST {
+        return Err(tr!("сумма слишком мала: сеть не передаст такой перевод").into());
+    }
+    let mut inputs = vec![];
+    let mut total = 0u64;
+    for coin in coins {
+        total += coin.value;
+        inputs.push(coin);
+        let with_change = fee_for(inputs.len(), kind, &[to, change], rate);
+        let alone = fee_for(inputs.len(), kind, &[to], rate);
+        if total >= amount + with_change + DUST {
+            return Ok(Plan {
+                change: total - amount - with_change,
+                inputs,
+                amount,
+                fee: with_change,
+            });
+        }
+        // сдача вышла бы «пылью»: её остаток уходит в комиссию
+        if total >= amount + alone {
+            return Ok(Plan {
+                fee: total - amount,
+                inputs,
+                amount,
+                change: 0,
+            });
+        }
+    }
+    Err(short())
+}
+
+/// Открытое по счёту кошелька: из этого выводятся ключи адресов и пути для Keywarden.
+pub struct Keys {
+    pub xpub: Xpub,
+    /// отпечаток корневого ключа и путь счёта («84'/0'/0'»): по ним Keywarden узнаёт свои входы
+    pub fingerprint: Fingerprint,
+    pub account: DerivationPath,
+    pub kind: Script,
+    pub net: Network,
+}
+
+impl Keys {
+    pub fn new(
+        xpub: &str,
+        fingerprint: &str,
+        path: &str,
+        kind: Script,
+        test: bool,
+    ) -> Result<Self, String> {
+        let bad = |_| tr!("неожиданный ответ Keywarden").to_string();
+        Ok(Self {
+            xpub: Xpub::from_str(xpub).map_err(|_| bad(()))?,
+            fingerprint: Fingerprint::from_str(fingerprint).map_err(|_| bad(()))?,
+            account: DerivationPath::from_str(&format!("m/{path}")).map_err(|_| bad(()))?,
+            kind,
+            net: if test {
+                Network::Testnet
+            } else {
+                Network::Bitcoin
+            },
+        })
+    }
+
+    fn key(&self, chain: u32, index: u32) -> Result<(CompressedPublicKey, DerivationPath), String> {
+        let secp = Secp256k1::verification_only();
+        let steps = [
+            ChildNumber::from_normal_idx(chain).map_err(|e| e.to_string())?,
+            ChildNumber::from_normal_idx(index).map_err(|e| e.to_string())?,
+        ];
+        let key = self
+            .xpub
+            .derive_pub(&secp, &steps)
+            .map_err(|e| e.to_string())?;
+        Ok((key.to_pub(), self.account.extend(steps)))
+    }
+
+    /// Скрипт своего адреса.
+    pub fn script(&self, chain: u32, index: u32) -> Result<ScriptBuf, String> {
+        let (key, _) = self.key(chain, index)?;
+        Ok(match self.kind {
+            Script::Segwit => Address::p2wpkh(&key, self.net),
+            Script::Nested => Address::p2shwpkh(&key, self.net),
+            Script::Legacy => Address::p2pkh(key, self.net),
+        }
+        .script_pubkey())
+    }
+}
+
+/// Адрес получателя: существует ли такой и из этой ли он сети.
+pub fn recipient(text: &str, test: bool) -> Result<ScriptBuf, String> {
+    let address = Address::from_str(text.trim())
+        .map_err(|_| tr!("адрес получателя не распознан").to_string())?;
+    let net = if test {
+        Network::Testnet
+    } else {
+        Network::Bitcoin
+    };
+    address
+        .require_network(net)
+        .map(|a| a.script_pubkey())
+        .map_err(|_| tr!("этот адрес из другой сети").to_string())
+}
+
+/// Собрать неподписанную транзакцию со всем, что нужно Keywarden для проверки и подписи:
+/// прошлые транзакции входов (из них он сам берёт суммы) и пути ключей.
+pub fn build(
+    plan: &Plan,
+    keys: &Keys,
+    to: ScriptBuf,
+    change_index: u32,
+    previous: &HashMap<Txid, Transaction>,
+) -> Result<Psbt, String> {
+    let mut output = vec![TxOut {
+        value: Amount::from_sat(plan.amount),
+        script_pubkey: to,
+    }];
+    if plan.change > 0 {
+        output.push(TxOut {
+            value: Amount::from_sat(plan.change),
+            script_pubkey: keys.script(1, change_index)?,
+        });
+    }
+    let tx = Transaction {
+        version: Version::TWO,
+        lock_time: LockTime::ZERO,
+        input: plan
+            .inputs
+            .iter()
+            .map(|u| TxIn {
+                previous_output: OutPoint {
+                    txid: u.txid,
+                    vout: u.vout,
+                },
+                script_sig: ScriptBuf::new(),
+                // комиссию можно будет поднять, если перевод застрянет
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            })
+            .collect(),
+        output,
+    };
+    let mut psbt = Psbt::from_unsigned_tx(tx).map_err(|e| e.to_string())?;
+    for (input, coin) in psbt.inputs.iter_mut().zip(&plan.inputs) {
+        let prev = previous
+            .get(&coin.txid)
+            .ok_or(tr!("сервер не отдал прошлую транзакцию монеты"))?;
+        let out = prev
+            .output
+            .get(coin.vout as usize)
+            .filter(|o| o.value.to_sat() == coin.value && prev.compute_txid() == coin.txid)
+            .ok_or(tr!("сервер отдал не ту транзакцию: перевод остановлен"))?;
+        let (key, path) = keys.key(coin.chain, coin.index)?;
+        if out.script_pubkey != keys.script(coin.chain, coin.index)? {
+            return Err(tr!("монета лежит не на адресе этого кошелька").into());
+        }
+        if keys.kind != Script::Legacy {
+            input.witness_utxo = Some(out.clone());
+        }
+        if keys.kind == Script::Nested {
+            input.redeem_script = Some(ScriptBuf::new_p2wpkh(&key.wpubkey_hash()));
+        }
+        input.non_witness_utxo = Some(prev.clone());
+        input
+            .bip32_derivation
+            .insert(key.0, (keys.fingerprint, path));
+    }
+    if plan.change > 0 {
+        let (key, path) = keys.key(1, change_index)?;
+        psbt.outputs[1]
+            .bip32_derivation
+            .insert(key.0, (keys.fingerprint, path));
+    }
+    Ok(psbt)
+}
+
+/// Собрать из подписанного PSBT готовую транзакцию: подписи встают на свои места.
+pub fn finalize(mut psbt: Psbt, kind: Script) -> Result<Transaction, String> {
+    let unsigned = || tr!("Keywarden вернул транзакцию без подписи").to_string();
+    for (i, input) in psbt.inputs.iter().enumerate() {
+        let (key, sig) = input.partial_sigs.iter().next().ok_or_else(unsigned)?;
+        let txin = &mut psbt.unsigned_tx.input[i];
+        let witness = || {
+            let mut w = Witness::new();
+            w.push(sig.to_vec());
+            w.push(key.to_bytes());
+            w
+        };
+        match kind {
+            Script::Segwit => txin.witness = witness(),
+            Script::Nested => {
+                let redeem = input.redeem_script.clone().ok_or_else(unsigned)?;
+                let push = bitcoin::script::PushBytesBuf::try_from(redeem.into_bytes())
+                    .map_err(|e| e.to_string())?;
+                txin.script_sig = bitcoin::script::Builder::new()
+                    .push_slice(push)
+                    .into_script();
+                txin.witness = witness();
+            }
+            Script::Legacy => {
+                let sig = bitcoin::script::PushBytesBuf::try_from(sig.to_vec())
+                    .map_err(|e| e.to_string())?;
+                txin.script_sig = bitcoin::script::Builder::new()
+                    .push_slice(sig)
+                    .push_key(key)
+                    .into_script();
+            }
+        }
+    }
+    Ok(psbt.unsigned_tx)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Keys, Plan, Utxo, build, finalize, parse_amount, plan, recipient};
+    use bitcoin::hashes::Hash as _;
+    use bitcoin::{Amount, ScriptBuf, Transaction, TxOut, Txid};
+    use keywarden_core::wallet_derive::Script;
+    use std::collections::HashMap;
+
+    // BIP84, фраза «abandon ... about», счёт m/84'/0'/0'
+    const XPUB: &str = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V";
+
+    fn keys() -> Keys {
+        Keys::new(XPUB, "73c5da0a", "84'/0'/0'", Script::Segwit, false).unwrap()
+    }
+
+    fn coin(n: u8, value: u64) -> Utxo {
+        Utxo {
+            txid: Txid::from_byte_array([n; 32]),
+            vout: 0,
+            value,
+            chain: 0,
+            index: u32::from(n),
+        }
+    }
+
+    fn to() -> ScriptBuf {
+        recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", false).unwrap()
+    }
+
+    #[test]
+    fn amounts_are_exact() {
+        assert_eq!(parse_amount("0.0015"), Ok(150_000));
+        assert_eq!(parse_amount("1"), Ok(100_000_000));
+        assert_eq!(parse_amount(" 0,00000001 "), Ok(1));
+        assert_eq!(parse_amount(".5"), Ok(50_000_000));
+        for bad in ["", ".", "1.123456789", "-1", "1e3", "abc", "22000000"] {
+            assert!(parse_amount(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn recipient_must_be_from_the_same_network() {
+        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", false).is_ok());
+        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", true).is_err());
+        assert!(recipient("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", true).is_ok());
+        // опечатка в адресе ловится контрольной суммой
+        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx", false).is_err());
+    }
+
+    #[test]
+    fn plan_takes_few_large_coins_and_returns_change() {
+        let k = keys();
+        let change = k.script(1, 0).unwrap();
+        let coins = [coin(1, 10_000), coin(2, 500_000), coin(3, 30_000)];
+        let p = plan(&coins, Script::Segwit, &to(), &change, Some(100_000), 2.0).unwrap();
+        assert_eq!(p.inputs.len(), 1);
+        assert_eq!(p.inputs[0].value, 500_000);
+        // один вход и два выхода P2WPKH: 141 вбайт
+        assert_eq!(p.fee, 282);
+        assert_eq!(p.amount + p.fee + p.change, 500_000);
+    }
+
+    #[test]
+    fn dust_change_goes_to_the_fee() {
+        let change = keys().script(1, 0).unwrap();
+        let p = plan(
+            &[coin(1, 100_500)],
+            Script::Segwit,
+            &to(),
+            &change,
+            Some(100_000),
+            1.0,
+        )
+        .unwrap();
+        assert_eq!((p.change, p.fee), (0, 500));
+    }
+
+    #[test]
+    fn send_all_leaves_nothing_behind() {
+        let change = keys().script(1, 0).unwrap();
+        let coins = [coin(1, 60_000), coin(2, 40_000)];
+        let p = plan(&coins, Script::Segwit, &to(), &change, None, 1.0).unwrap();
+        assert_eq!(p.inputs.len(), 2);
+        assert_eq!((p.change, p.amount + p.fee), (0, 100_000));
+    }
+
+    #[test]
+    fn not_enough_money_is_an_error() {
+        let change = keys().script(1, 0).unwrap();
+        assert!(
+            plan(
+                &[coin(1, 1_000)],
+                Script::Segwit,
+                &to(),
+                &change,
+                Some(1_000),
+                1.0
+            )
+            .is_err()
+        );
+        assert!(plan(&[], Script::Segwit, &to(), &change, None, 1.0).is_err());
+        assert!(
+            plan(
+                &[coin(1, 9_000)],
+                Script::Segwit,
+                &to(),
+                &change,
+                Some(100),
+                1.0
+            )
+            .is_err()
+        );
+    }
+
+    /// Прошлая транзакция, которая платит на адрес кошелька 0/`index`.
+    fn funding(k: &Keys, index: u32, value: u64) -> Transaction {
+        Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(value),
+                script_pubkey: k.script(0, index).unwrap(),
+            }],
+        }
+    }
+
+    #[test]
+    fn psbt_carries_what_the_signer_needs() {
+        let k = keys();
+        let prev = funding(&k, 3, 500_000);
+        let utxo = Utxo {
+            txid: prev.compute_txid(),
+            vout: 0,
+            value: 500_000,
+            chain: 0,
+            index: 3,
+        };
+        let p = Plan {
+            inputs: vec![utxo.clone()],
+            amount: 100_000,
+            fee: 300,
+            change: 399_700,
+        };
+        let previous = HashMap::from([(utxo.txid, prev)]);
+        let psbt = build(&p, &k, to(), 7, &previous).unwrap();
+        assert_eq!(psbt.unsigned_tx.output.len(), 2);
+        let (_, (fp, path)) = psbt.inputs[0].bip32_derivation.iter().next().unwrap();
+        assert_eq!(fp.to_string(), "73c5da0a");
+        assert_eq!(path.to_string(), "84'/0'/0'/0/3");
+        assert!(psbt.inputs[0].witness_utxo.is_some() && psbt.inputs[0].non_witness_utxo.is_some());
+        let (_, (_, change)) = psbt.outputs[1].bip32_derivation.iter().next().unwrap();
+        assert_eq!(change.to_string(), "84'/0'/0'/1/7");
+        assert_eq!(psbt.fee().unwrap(), Amount::from_sat(300));
+        // без подписи транзакция не собирается
+        assert!(finalize(psbt, Script::Segwit).is_err());
+    }
+
+    #[test]
+    fn a_lying_server_cannot_swap_the_previous_transaction() {
+        let k = keys();
+        let prev = funding(&k, 3, 500_000);
+        let utxo = Utxo {
+            txid: prev.compute_txid(),
+            vout: 0,
+            value: 500_000,
+            chain: 0,
+            index: 3,
+        };
+        let p = Plan {
+            inputs: vec![utxo.clone()],
+            amount: 100_000,
+            fee: 300,
+            change: 399_700,
+        };
+        // сервер отдал другую транзакцию под тем же номером
+        let fake = HashMap::from([(utxo.txid, funding(&k, 3, 900_000))]);
+        assert!(build(&p, &k, to(), 0, &fake).is_err());
+        // и монету с чужого адреса
+        let foreign = funding(&k, 4, 500_000);
+        let wrong = Utxo {
+            txid: foreign.compute_txid(),
+            ..utxo
+        };
+        let p = Plan {
+            inputs: vec![wrong.clone()],
+            ..p
+        };
+        assert!(build(&p, &k, to(), 0, &HashMap::from([(wrong.txid, foreign)])).is_err());
+    }
+}

@@ -560,9 +560,9 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &ShowSeed, w, cx| this.open_seed(w, cx)))
             .on_action(cx.listener(|this, _: &Confirm, w, cx| this.confirm(w, cx)))
             .on_action(cx.listener(|this, _: &OpenAsset, _, cx| this.open_network(this.coin, cx)))
-            .on_action(cx.listener(|this, _: &NextSection, _, cx| {
+            .on_action(cx.listener(|this, _: &NextSection, w, cx| {
                 if this.asset {
-                    this.step_section(cx)
+                    this.step_section(w, cx)
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))

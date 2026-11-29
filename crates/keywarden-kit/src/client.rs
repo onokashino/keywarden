@@ -10,6 +10,8 @@ use std::time::Duration;
 pub enum CallError {
     Locked,
     WrongKey(String),
+    /// нужно повторное подтверждение: PIN или мастер-пароль (`Request::Elevate`)
+    NeedsAuth(String),
     Daemon(String),
     Unavailable(String),
 }
@@ -18,7 +20,7 @@ impl CallError {
     pub fn message(&self) -> String {
         match self {
             Self::Locked => tr!("База заблокирована").into(),
-            Self::WrongKey(m) | Self::Daemon(m) => m.clone(),
+            Self::WrongKey(m) | Self::NeedsAuth(m) | Self::Daemon(m) => m.clone(),
             Self::Unavailable(m) => tr!("keywardend недоступен: {m}", m = m),
         }
     }
@@ -85,6 +87,10 @@ fn classify(r: std::io::Result<Response>) -> CallResult {
             code: ErrorCode::WrongKey,
             message,
         }) => Err(CallError::WrongKey(message)),
+        Ok(Response::Error {
+            code: ErrorCode::NeedsAuth,
+            message,
+        }) => Err(CallError::NeedsAuth(message)),
         Ok(Response::Error { message, .. }) => Err(CallError::Daemon(message)),
         Ok(r) => Ok(r),
         Err(e) => Err(CallError::Unavailable(e.to_string())),

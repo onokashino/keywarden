@@ -78,6 +78,8 @@ pub(crate) enum State {
 #[derive(Clone)]
 pub(crate) struct Account {
     pub xpub: Option<String>,
+    /// отпечаток корневого ключа: по нему Keywarden узнаёт свои входы в переводе
+    pub fingerprint: String,
     pub address: String,
     pub path: String,
 }
@@ -126,6 +128,8 @@ pub struct WalletWindow {
     pub(crate) section: usize,
     /// раскрыты редкие настройки сети: вид адреса и счёт
     pub(crate) advanced: bool,
+    /// форма перевода открытой сети
+    pub(crate) send: Option<crate::sendui::SendForm>,
     /// вкладка списка адресов: 0 приём, 1 сдача
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
@@ -168,6 +172,7 @@ impl WalletWindow {
             asset: false,
             section: 0,
             advanced: false,
+            send: None,
             tab: 0,
             receive_at: None,
             copied: None,
@@ -315,6 +320,7 @@ impl WalletWindow {
         }
         self.config.testnet = on;
         self.config.save();
+        self.send = None;
         self.epoch += 1;
         self.receive_at = None;
         self.copied = None;
@@ -334,6 +340,7 @@ impl WalletWindow {
         self.selected = Some(id);
         self.page = Page::Wallet;
         self.asset = false;
+        self.send = None;
         self.copied = None;
         self.receive_at = None;
         self.tab = 0;
@@ -408,9 +415,10 @@ impl WalletWindow {
                         xpub,
                         address,
                         path,
-                        ..
+                        fingerprint,
                     }) => Ok(Account {
                         xpub,
+                        fingerprint,
                         address,
                         path,
                     }),
@@ -648,9 +656,22 @@ impl WalletWindow {
         }
     }
 
-    /// Следующая вкладка страницы сети.
-    pub(crate) fn step_section(&mut self, cx: &mut Context<Self>) {
-        self.section = (self.section + 1) % 2;
+    /// Следующая вкладка страницы сети. Вкладка «Отправить» пока есть только у Bitcoin.
+    pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let count = if self.coin == Coin::Btc { 3 } else { 2 };
+        self.set_section((self.section + 1) % count, window, cx);
+    }
+
+    pub(crate) fn set_section(
+        &mut self,
+        section: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.section = section;
+        if section == 2 {
+            self.open_send(window, cx);
+        }
         cx.notify();
     }
 
@@ -658,6 +679,7 @@ impl WalletWindow {
     pub(crate) fn focus_network(&mut self, coin: Coin, cx: &mut Context<Self>) {
         if self.coin != coin {
             self.coin = coin;
+            self.send = None;
             self.receive_at = None;
             self.copied = None;
             self.tab = 0;

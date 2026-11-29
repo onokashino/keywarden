@@ -564,7 +564,9 @@ mod tests {
         std::fs::write(
             at("config").join("keywarden").join("config.toml"),
             format!(
-                "database = {:?}\ntray = false\nssh_agent = false\ncheck_updates = false\n",
+                // окно согласия в тесте заменено командой «разрешить один раз»
+                "database = {:?}\ntray = false\nssh_agent = false\ncheck_updates = false\n\
+                 wallet_spend_auth = false\nconfirm_command = [\"sh\", \"-c\", \"exit 10\", \"sh\"]\n",
                 main_db.display().to_string()
             ),
         )
@@ -657,5 +659,101 @@ mod tests {
         let seed = entry.fields.iter().find(|f| f.name == "Seed").unwrap();
         assert_eq!(seed.value.as_ref().unwrap().expose(), LEGAL);
         assert!(own_db().ends_with("keywarden-wallet/wallet.kdbx"));
+
+        signed_by_the_engine(&entries[0].id);
+    }
+
+    /// Кошелёк собирает перевод, движок его проверяет и подписывает, кошелёк завершает:
+    /// получается транзакция с верной подписью. Ключ при этом из движка не выходит.
+    fn signed_by_the_engine(wallet: &str) {
+        use crate::send::{Keys, Utxo, build, finalize, plan, recipient};
+        use bitcoin::sighash::SighashCache;
+        use bitcoin::{Amount, EcdsaSighashType, Transaction, TxOut};
+        use keywarden_core::wallet_derive::Script;
+        let Response::WalletAccount {
+            xpub: Some(xpub),
+            fingerprint,
+            path,
+            ..
+        } = call(
+            None,
+            Request::WalletAccount {
+                id: wallet.into(),
+                coin: "btc".into(),
+                network: "testnet".into(),
+                script: "segwit".into(),
+                account: 0,
+            },
+        )
+        else {
+            panic!()
+        };
+        let keys = Keys::new(&xpub, &fingerprint, &path, Script::Segwit, true).unwrap();
+        // монета на 100 000 сат на третьем адресе приёма
+        let funding = Transaction {
+            version: bitcoin::transaction::Version::TWO,
+            lock_time: bitcoin::absolute::LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(100_000),
+                script_pubkey: keys.script(0, 2).unwrap(),
+            }],
+        };
+        let coin = Utxo {
+            txid: funding.compute_txid(),
+            vout: 0,
+            value: 100_000,
+            chain: 0,
+            index: 2,
+        };
+        let to = recipient("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", true).unwrap();
+        let change = keys.script(1, 0).unwrap();
+        let p = plan(
+            std::slice::from_ref(&coin),
+            Script::Segwit,
+            &to,
+            &change,
+            Some(40_000),
+            2.0,
+        )
+        .unwrap();
+        assert!(p.change > 0);
+        let previous = std::collections::HashMap::from([(coin.txid, funding.clone())]);
+        let psbt = build(&p, &keys, to, 0, &previous).unwrap();
+        let Response::WalletSigned { psbt: signed } = call(
+            None,
+            Request::WalletSign {
+                id: wallet.into(),
+                network: "testnet".into(),
+                psbt: psbt.to_string(),
+            },
+        ) else {
+            panic!()
+        };
+        let tx = finalize(signed.parse().unwrap(), Script::Segwit).unwrap();
+        assert_eq!(tx.input[0].witness.len(), 2);
+        // подпись проходит проверку: такую транзакцию сеть примет
+        let witness: Vec<&[u8]> = tx.input[0].witness.iter().collect();
+        let sig = bitcoin::ecdsa::Signature::from_slice(witness[0]).unwrap();
+        let key = bitcoin::secp256k1::PublicKey::from_slice(witness[1]).unwrap();
+        let hash = SighashCache::new(&tx)
+            .p2wpkh_signature_hash(
+                0,
+                &funding.output[0].script_pubkey,
+                Amount::from_sat(100_000),
+                EcdsaSighashType::All,
+            )
+            .unwrap();
+        bitcoin::secp256k1::Secp256k1::verification_only()
+            .verify_ecdsa(
+                &bitcoin::secp256k1::Message::from(hash),
+                &sig.signature,
+                &key,
+            )
+            .unwrap();
+        assert_eq!(
+            tx.output.iter().map(|o| o.value.to_sat()).sum::<u64>() + p.fee,
+            100_000
+        );
     }
 }

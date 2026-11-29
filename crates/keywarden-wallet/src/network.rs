@@ -531,6 +531,11 @@ impl WalletWindow {
                 },
             ),
         ];
+        let mut tabs = tabs;
+        // отправка пока есть только у Bitcoin: его переводы Keywarden уже умеет проверять
+        if coin == Coin::Btc {
+            tabs.push((Some(IconName::ExternalLink), tr!("Отправить").to_string()));
+        }
         let section = self.section.min(tabs.len() - 1);
         let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
@@ -539,10 +544,7 @@ impl WalletWindow {
             tabs,
             section,
             cx,
-            |this, ix, _, cx| {
-                this.section = ix;
-                cx.notify();
-            },
+            |this, ix, w, cx| this.set_section(ix, w, cx),
         )))
         .map(|d| match section {
             0 => d
@@ -550,6 +552,7 @@ impl WalletWindow {
                 .when_some(faucet, |d, url| {
                     d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                 }),
+            2 => d.child(self.send_panel(n, cx).flex_shrink_0()),
             // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
             // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
             _ => d

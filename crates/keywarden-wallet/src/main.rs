@@ -5,6 +5,7 @@
 //! куда и сколько уходит.
 
 mod advice;
+mod btc;
 mod chains;
 mod config;
 mod create;
@@ -12,6 +13,8 @@ mod electrum;
 mod guide;
 mod network;
 mod seed;
+mod send;
+mod sendui;
 mod settings;
 mod shell;
 mod storage;
@@ -113,6 +116,27 @@ fn probe(args: &[String]) -> i32 {
                 used,
                 asked.elapsed().as_secs_f32()
             );
+            // у Bitcoin заодно то, что нужно отправке: монеты к трате и комиссии
+            if coin == Coin::Btc {
+                let asked = std::time::Instant::now();
+                let path = if test { "84'/1'/0'" } else { "84'/0'/0'" };
+                let ready = send::Keys::new(what, "00000000", path, chains::script(coin, ""), test)
+                    .and_then(|keys| btc::prepare(&*tor, &server, &keys, &f));
+                match ready {
+                    Ok(p) => println!(
+                        "coins to spend: {}  fee rates sat/vB: {:.1} / {:.1} / {:.1}  {:.1} s",
+                        p.utxos.len(),
+                        p.rates[0],
+                        p.rates[1],
+                        p.rates[2],
+                        asked.elapsed().as_secs_f32()
+                    ),
+                    Err(e) => {
+                        eprintln!("coins and fees: {e}");
+                        return 1;
+                    }
+                }
+            }
             0
         }
         Err(e) => {

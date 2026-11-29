@@ -1,0 +1,555 @@
+//! Вкладка «Отправить»: адрес, сумма, скорость. Кошелёк собирает перевод, Keywarden показывает
+//! его в своём окне подтверждения и подписывает, кошелёк отправляет подписанное в сеть.
+
+use crate::btc::{self, Prepared};
+use crate::chains;
+use crate::send::{self, Keys, Plan};
+use crate::shell::hug;
+use crate::window::*;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use gpui_kit_assets::IconName;
+use keywarden_core::ipc::{KeySpec, Request, Response};
+use keywarden_core::secret::Secret;
+use keywarden_core::tr;
+use keywarden_core::wallet_derive::Coin;
+use keywarden_kit::client::{self, CallError};
+use keywarden_kit::ui;
+
+enum Stage {
+    Edit,
+    /// идёт шаг перевода: что именно
+    Busy(String),
+    /// Keywarden просит PIN или мастер-пароль; собранный перевод ждёт
+    NeedAuth(String),
+    /// отправлено: номер транзакции
+    Done(String),
+}
+
+pub(crate) struct SendForm {
+    to: Entity<InputState>,
+    amount: Entity<InputState>,
+    auth: Entity<InputState>,
+    /// 0 не спеша, 1 обычно, 2 быстро
+    speed: usize,
+    /// отправить всё, что есть
+    all: bool,
+    prepared: Option<Result<Prepared, String>>,
+    stage: Stage,
+    error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+impl WalletWindow {
+    /// Счёт Bitcoin открытой сети: ключи для сборки перевода.
+    fn send_keys(&self) -> Result<Keys, String> {
+        let n = self.network(Coin::Btc).ok_or(tr!("сеть скрыта"))?;
+        let Some(Ok(a)) = &n.account else {
+            return Err(tr!("неожиданный ответ Keywarden").into());
+        };
+        let id = self.selected.as_deref().unwrap_or_default();
+        let kind = chains::script(Coin::Btc, &self.config.coin(id, "btc").script);
+        Keys::new(
+            a.xpub.as_deref().unwrap_or_default(),
+            &a.fingerprint,
+            &a.path,
+            kind,
+            self.config.testnet,
+        )
+    }
+
+    fn server(&self, coin: Coin) -> String {
+        let test = self.config.testnet;
+        self.config
+            .servers
+            .get(&chains::server_key(coin, test))
+            .cloned()
+            .unwrap_or_else(|| chains::default_server(coin, test).into())
+    }
+
+    pub(crate) fn open_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.send.is_some() {
+            return;
+        }
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес получателя")));
+        let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.001"));
+        let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
+        // итог под формой пересчитывается по мере ввода
+        let subs = vec![
+            cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
+                if let (InputEvent::Change, Some(form)) = (ev, &mut this.send) {
+                    form.all = false;
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&auth, window, |this, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.send_auth(cx);
+                }
+            }),
+        ];
+        to.update(cx, |i, cx| i.focus(window, cx));
+        self.input_focused = true;
+        self.send = Some(SendForm {
+            to,
+            amount,
+            auth,
+            speed: 1,
+            all: false,
+            prepared: None,
+            stage: Stage::Edit,
+            error: None,
+            _subs: subs,
+        });
+        self.send_prepare(cx);
+    }
+
+    /// Спросить у сети монеты кошелька и комиссии.
+    fn send_prepare(&mut self, cx: &mut Context<Self>) {
+        let Some(Network {
+            balance: Balance::Ready(found),
+            ..
+        }) = self.network(Coin::Btc)
+        else {
+            return;
+        };
+        let (found, server, tor, epoch) = (
+            found.clone(),
+            self.server(Coin::Btc),
+            self.tor.clone(),
+            self.epoch,
+        );
+        let keys = self.send_keys();
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let prepared = cx
+                .background_spawn(async move { btc::prepare(&*tor, &server, &keys?, &found) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let (true, Some(form)) = (this.epoch == epoch, &mut this.send) {
+                    form.prepared = Some(prepared);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Что получится из введённого: план перевода или причина, по которой его нет.
+    fn send_plan(
+        &self,
+        form: &SendForm,
+        cx: &App,
+    ) -> Option<Result<(Plan, bitcoin::ScriptBuf), String>> {
+        let Some(Ok(prepared)) = &form.prepared else {
+            return None;
+        };
+        let to = form.to.read(cx).value().trim().to_string();
+        let amount = form.amount.read(cx).value().trim().to_string();
+        if to.is_empty() || (amount.is_empty() && !form.all) {
+            return None;
+        }
+        Some((|| {
+            let keys = self.send_keys()?;
+            let to = send::recipient(&to, self.config.testnet)?;
+            let amount = if form.all {
+                None
+            } else {
+                Some(send::parse_amount(&amount)?)
+            };
+            let change = keys.script(1, prepared.change_index)?;
+            let plan = send::plan(
+                &prepared.utxos,
+                keys.kind,
+                &to,
+                &change,
+                amount,
+                prepared.rates[form.speed],
+            )?;
+            Ok((plan, to))
+        })())
+    }
+
+    fn send_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.send else { return };
+        if !matches!(form.stage, Stage::Edit) {
+            return;
+        }
+        let planned = self.send_plan(form, cx);
+        let (plan, to) = match planned {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => return self.send_fail(e, cx),
+            None => return self.send_fail(tr!("Укажите адрес и сумму").into(), cx),
+        };
+        let (Ok(keys), Some(Ok(prepared))) = (
+            self.send_keys(),
+            self.send.as_ref().and_then(|f| f.prepared.clone()),
+        ) else {
+            return;
+        };
+        let (server, tor, epoch) = (self.server(Coin::Btc), self.tor.clone(), self.epoch);
+        self.send_stage(Stage::Busy(tr!("Собираю перевод").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_spawn(async move {
+                    let previous = btc::previous(&*tor, &server, &plan)?;
+                    send::build(&plan, &keys, to, prepared.change_index, &previous)
+                        .map(|p| p.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match built {
+                    Ok(psbt) => this.send_sign(psbt, cx),
+                    Err(e) => this.send_fail(e, cx),
+                }
+            });
+        }));
+    }
+
+    /// Попросить Keywarden подписать: он покажет своё окно с получателем, суммой и комиссией.
+    fn send_sign(&mut self, psbt: String, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.send_stage(
+            Stage::Busy(tr!("Подтвердите перевод в окне Keywarden").into()),
+            cx,
+        );
+        let req = Request::WalletSign {
+            id,
+            network: if self.config.testnet {
+                "testnet"
+            } else {
+                "bitcoin"
+            }
+            .into(),
+            psbt: psbt.clone(),
+        };
+        self.tasks
+            .push(client::call(cx, req, move |this, res, cx| match res {
+                Ok(Response::WalletSigned { psbt }) => this.send_broadcast(psbt, cx),
+                Ok(_) => this.send_fail(tr!("неожиданный ответ Keywarden").into(), cx),
+                // сначала PIN или мастер-пароль: собранный перевод ждёт
+                Err(CallError::NeedsAuth(_)) => this.send_stage(Stage::NeedAuth(psbt.clone()), cx),
+                Err(e) => this.send_fail(e.message(), cx),
+            }));
+    }
+
+    pub(crate) fn send_auth(&mut self, cx: &mut Context<Self>) {
+        let pin_set = self.prefs.as_ref().is_some_and(|p| p.pin_set);
+        let Some(form) = &mut self.send else { return };
+        let Stage::NeedAuth(psbt) = &form.stage else {
+            return;
+        };
+        let text = form.auth.read(cx).value().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let psbt = psbt.clone();
+        let secret = Secret::new(text);
+        // PIN, если он задан; иначе мастер-пароль
+        let req = if pin_set {
+            Request::Elevate {
+                pin: Some(secret),
+                key: None,
+            }
+        } else {
+            Request::Elevate {
+                pin: None,
+                key: Some(KeySpec {
+                    password: Some(secret),
+                    ..Default::default()
+                }),
+            }
+        };
+        self.tasks
+            .push(client::call(cx, req, move |this, res, cx| match res {
+                Ok(_) => this.send_sign(psbt.clone(), cx),
+                Err(e) => {
+                    if let Some(form) = &mut this.send {
+                        form.error = Some(e.message());
+                    }
+                    cx.notify();
+                }
+            }));
+    }
+
+    fn send_broadcast(&mut self, psbt: String, cx: &mut Context<Self>) {
+        let Ok(keys) = self.send_keys() else { return };
+        let (server, tor) = (self.server(Coin::Btc), self.tor.clone());
+        self.send_stage(Stage::Busy(tr!("Отправляю в сеть").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let sent = cx
+                .background_spawn(async move {
+                    let psbt = psbt
+                        .parse()
+                        .map_err(|_| tr!("неожиданный ответ Keywarden").to_string())?;
+                    let tx = send::finalize(psbt, keys.kind)?;
+                    btc::broadcast(&*tor, &server, &tx).map(|id| id.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match sent {
+                Ok(id) => {
+                    this.send_stage(Stage::Done(id), cx);
+                    this.flash(tr!("Перевод отправлен"), cx);
+                    this.fetch(Coin::Btc, true, cx);
+                }
+                Err(e) => this.send_fail(e, cx),
+            });
+        }));
+    }
+
+    fn send_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.send {
+            form.stage = stage;
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn send_fail(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.send {
+            form.stage = Stage::Edit;
+            form.error = Some(error);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn send_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let test = self.config.testnet;
+        let panel = ui::panel(&theme).child(ui::section(
+            tr!("Отправить"),
+            tr!("Перевод показывает и подписывает Keywarden: сверьте в его окне адрес и сумму"),
+            &theme,
+        ));
+        let note = |text: String| {
+            div()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let Some(form) = &self.send else {
+            return panel.child(note(tr!("Готовлю форму").into()));
+        };
+        if !matches!(n.balance, Balance::Ready(_)) {
+            return panel.child(note(
+                tr!("Сначала дождитесь баланса: по нему видно, что можно потратить").into(),
+            ));
+        }
+        if let Stage::Done(id) = &form.stage {
+            let copy = id.clone();
+            return panel
+                .child(ui::row(
+                    tr!("Отправлено"),
+                    div()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(id.clone()),
+                    &theme,
+                ))
+                .child(
+                    ui::footer(&theme)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr!(
+                                    "Сеть подтвердит перевод за время, которое зависит от комиссии"
+                                )),
+                        )
+                        .child(
+                            Button::new("send-copy-id")
+                                .outline()
+                                .icon(IconName::Copy)
+                                .label(tr!("Скопировать номер"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    this.flash(tr!("Номер перевода скопирован"), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("send-again")
+                                .primary()
+                                .label(tr!("Новый перевод"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.send = None;
+                                    this.open_send(w, cx);
+                                })),
+                        ),
+                );
+        }
+        let prepared = match &form.prepared {
+            None => return panel.child(note(tr!("Спрашиваю сеть о монетах и комиссиях").into())),
+            Some(Err(e)) => {
+                return panel.child(
+                    h_flex()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(e.clone()),
+                        )
+                        .child(
+                            Button::new("send-retry")
+                                .outline()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label(tr!("Повторить"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(form) = &mut this.send {
+                                        form.prepared = None;
+                                    }
+                                    this.send_prepare(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            Some(Ok(p)) => p,
+        };
+        let planned = self.send_plan(form, cx);
+        let busy = matches!(form.stage, Stage::Busy(_) | Stage::NeedAuth(_));
+        let speeds = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")];
+        let summary = match &planned {
+            Some(Ok((plan, _))) => Some(format!(
+                "{} · {} · {}",
+                tr!(
+                    "получателю {amount}",
+                    amount = chains::amount(u128::from(plan.amount), Coin::Btc, test)
+                ),
+                tr!(
+                    "комиссия {fee}",
+                    fee = chains::amount(u128::from(plan.fee), Coin::Btc, test)
+                ),
+                tr!(
+                    "всего {total}",
+                    total = chains::amount(u128::from(plan.amount + plan.fee), Coin::Btc, test)
+                ),
+            )),
+            _ => None,
+        };
+        let trouble = form.error.clone().or(match &planned {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        });
+        let panel = panel
+            .child(ui::row(tr!("Кому"), Input::new(&form.to), &theme))
+            .child(ui::row(
+                tr!("Сумма"),
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&form.amount)))
+                    .child(
+                        Button::new("send-all")
+                            .when(form.all, |b| b.primary())
+                            .when(!form.all, |b| b.outline())
+                            .label(tr!("Всё"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(form) = &mut this.send {
+                                    form.all = !form.all;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Скорость"),
+                h_flex()
+                    .gap_3()
+                    .child(hug(ui::segmented(
+                        "send-speed",
+                        speeds.iter().map(|s| (None, s.to_string())).collect(),
+                        form.speed,
+                        cx,
+                        |this, ix, _, cx| {
+                            if let Some(form) = &mut this.send {
+                                form.speed = ix;
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr!(
+                                "{rate} сат за байт",
+                                rate = format!("{:.1}", prepared.rates[form.speed])
+                            )),
+                    ),
+                &theme,
+            ))
+            .when_some(summary, |p, text| {
+                p.child(ui::row(
+                    tr!("Итого"),
+                    div()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(text),
+                    &theme,
+                ))
+            })
+            .when(matches!(form.stage, Stage::NeedAuth(_)), |p| {
+                p.child(ui::row(
+                    tr!("PIN или мастер-пароль"),
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&form.auth)))
+                        .child(
+                            Button::new("send-auth")
+                                .primary()
+                                .label(tr!("Подтвердить"))
+                                .on_click(cx.listener(|this, _, _, cx| this.send_auth(cx))),
+                        ),
+                    &theme,
+                ))
+            });
+        let status = match (&form.stage, trouble) {
+            (Stage::Busy(what), _) => Some((what.clone(), theme.muted_foreground)),
+            (Stage::NeedAuth(_), None) => Some((
+                tr!("Keywarden просит подтвердить, что это вы").to_string(),
+                theme.muted_foreground,
+            )),
+            (_, Some(e)) => Some((e, theme.danger)),
+            _ => None,
+        };
+        panel.child(
+            ui::footer(&theme)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(status, |d, (text, color)| {
+                            d.child(div().text_xs().text_color(color).child(text))
+                        }),
+                )
+                .child(
+                    Button::new("send-submit")
+                        .primary()
+                        .icon(IconName::ExternalLink)
+                        .label(tr!("Отправить"))
+                        .loading(matches!(form.stage, Stage::Busy(_)))
+                        .disabled(busy || !matches!(planned, Some(Ok(_))))
+                        .on_click(cx.listener(|this, _, _, cx| this.send_submit(cx))),
+                ),
+        )
+    }
+}
