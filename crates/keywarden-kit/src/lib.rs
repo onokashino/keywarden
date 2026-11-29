@@ -4,6 +4,7 @@
 pub mod assets;
 pub mod brands;
 pub mod client;
+pub mod glyphs;
 pub mod smooth_scroll;
 pub mod theme;
 pub mod ui;

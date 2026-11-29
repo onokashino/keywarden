@@ -6,7 +6,6 @@ use crate::create::Mode;
 use crate::tor::Status;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
@@ -15,23 +14,9 @@ use keywarden_core::tr;
 use keywarden_core::wallet_derive::Coin;
 use keywarden_kit::ui;
 
-/// Фирменный цвет сети и её значок из общего набора (у TRON значка нет).
-fn brand(coin: Coin) -> (u32, Option<&'static str>) {
-    match coin {
-        Coin::Btc => (0xF7931A, Some("bitcoin")),
-        Coin::Ltc => (0x9AA4B5, Some("litecoin")),
-        Coin::Doge => (0xC2A633, Some("dogecoin")),
-        Coin::Eth => (0x8C9EFF, Some("ethereum")),
-        Coin::Bnb => (0xF0B90B, Some("bnbchain")),
-        Coin::Sol => (0x9945FF, Some("solana")),
-        Coin::Tron => (0xFF4D5E, None),
-    }
-}
-
-pub(crate) fn coin_tile(coin: Coin, size: f32) -> Div {
-    let (color, slug) = brand(coin);
-    let color = rgb(color);
-    let tile = div()
+/// Плитка сети: свой значок одной линией, без фирменных цветов.
+pub(crate) fn coin_tile(coin: Coin, size: f32, theme: &Theme) -> Div {
+    div()
         .size(px(size))
         .flex_shrink_0()
         .flex()
@@ -39,23 +24,14 @@ pub(crate) fn coin_tile(coin: Coin, size: f32) -> Div {
         .justify_center()
         .rounded(px(size * 0.25))
         .border_1()
-        .border_color(color.opacity(0.28))
-        .bg(color.opacity(0.15));
-    match slug {
-        Some(slug) => tile.child(
+        .border_color(theme.border)
+        .bg(theme.secondary)
+        .child(
             svg()
-                .path(format!("brand/{slug}.svg"))
-                .size(px((size * 0.56).round()))
-                .text_color(color),
-        ),
-        None => tile.child(
-            div()
-                .text_size(px((size * 0.28).round()))
-                .font_weight(FontWeight::BOLD)
-                .text_color(color)
-                .child("TRX"),
-        ),
-    }
+                .path(format!("line/{}.svg", coin.id()))
+                .size(px((size * 0.58).round()))
+                .text_color(theme.muted_foreground),
+        )
 }
 
 /// Элемент по своей ширине: в строке настроек переключатель или кнопка иначе растягиваются
@@ -92,255 +68,6 @@ impl WalletWindow {
             Status::Ready => (theme.success, tr!("Через Tor").to_string()),
             Status::Failed(e) => (theme.danger, tr!("Tor не работает: {e}", e = e)),
         }
-    }
-
-    /// Верхняя строка: кошельки вкладками слева, состояние и действия справа.
-    fn topbar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let (dot, tor) = self.tor_text(&theme);
-        let on_wallet = matches!(self.page, Page::Wallet);
-        h_flex()
-            .h(px(56.))
-            .flex_shrink_0()
-            .px_4()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            .bg(theme.sidebar)
-            .child(ui::icon_tile(IconName::Wallet, 32., &theme))
-            .child(
-                h_flex()
-                    .id("wallet-tabs")
-                    .flex_1()
-                    .min_w_0()
-                    .gap_1()
-                    .overflow_x_scroll()
-                    .children(self.wallets.iter().map(|w| {
-                        let active = on_wallet && self.selected.as_deref() == Some(w.id.as_str());
-                        let id = w.id.clone();
-                        h_flex()
-                            .id(SharedString::from(format!("wallet-{}", w.id)))
-                            .h(px(32.))
-                            .flex_shrink_0()
-                            .px_3()
-                            .rounded_md()
-                            .text_sm()
-                            .cursor_pointer()
-                            .border_1()
-                            .border_color(transparent_black())
-                            .when(active, |d| {
-                                d.bg(theme.tab_active)
-                                    .border_color(theme.border)
-                                    .font_weight(FontWeight::MEDIUM)
-                            })
-                            .when(!active, |d| {
-                                d.text_color(theme.muted_foreground)
-                                    .hover(|d| d.text_color(theme.foreground))
-                            })
-                            .child(w.title.clone())
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.selected.as_deref() != Some(id.as_str())
-                                    || !matches!(this.page, Page::Wallet)
-                                {
-                                    this.select(id.clone(), cx);
-                                }
-                            }))
-                    }))
-                    .child(
-                        Button::new("new-wallet")
-                            .ghost()
-                            .small()
-                            .icon(IconName::Plus)
-                            .tooltip(tr!("Новый кошелёк"))
-                            .on_click(
-                                cx.listener(|this, _, w, cx| this.open_create(Mode::New, w, cx)),
-                            ),
-                    ),
-            )
-            // в каких сетях кошелёк сейчас, видно с любого экрана и меняется одним нажатием:
-            // в тестовых монеты не настоящие
-            .child(hug(ui::segmented(
-                "net-mode",
-                vec![
-                    (None, tr!("Основные сети").to_string()),
-                    (None, tr!("Тестовые").to_string()),
-                ],
-                usize::from(self.config.testnet),
-                cx,
-                |this, ix, _, cx| this.set_testnet(ix == 1, cx),
-            )))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_1p5()
-                    .px_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
-                    .child(tor),
-            )
-            .child(
-                Button::new("eye")
-                    .ghost()
-                    .icon(if self.config.hide_balances {
-                        IconName::EyeOff
-                    } else {
-                        IconName::Eye
-                    })
-                    .tooltip(if self.config.hide_balances {
-                        tr!("Показать суммы")
-                    } else {
-                        tr!("Скрыть суммы")
-                    })
-                    .on_click(cx.listener(|this, _, _, cx| this.toggle_balances(cx))),
-            )
-            .child(
-                Button::new("refresh")
-                    .ghost()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(tr!("Обновить"))
-                    .on_click(cx.listener(|this, _, _, cx| this.fetch_all(true, cx))),
-            )
-            .child(
-                Button::new("guide")
-                    .ghost()
-                    .icon(IconName::Info)
-                    .tooltip(tr!("Справка"))
-                    .on_click(cx.listener(|this, _, _, cx| this.open_guide(cx))),
-            )
-            .child(
-                Button::new("settings")
-                    .ghost()
-                    .icon(IconName::Settings)
-                    .tooltip(tr!("Настройки кошелька"))
-                    .on_click(cx.listener(|this, _, w, cx| this.open_settings(w, cx))),
-            )
-            .child(
-                Button::new("lock")
-                    .ghost()
-                    .icon(IconName::Lock)
-                    .tooltip(tr!("Заблокировать Keywarden"))
-                    .on_click(cx.listener(|this, _, _, cx| this.lock(cx))),
-            )
-    }
-
-    /// Карточка сети на главной: баланс и адрес для получения.
-    fn asset_card(&self, n: &Network, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme().clone();
-        let coin = n.coin;
-        let cursor = self.coin == coin;
-        let receive = self.receive(n);
-        let sub = match chains::test_network(coin) {
-            Some(net) if self.config.testnet => net,
-            _ => chains::symbol(coin),
-        };
-        let balance: AnyElement = match (&n.account, &n.balance) {
-            (Some(Err(e)), _) => div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(e.clone())
-                .into_any_element(),
-            (_, Balance::Ready(f)) => div()
-                .text_xl()
-                .font_weight(FontWeight::SEMIBOLD)
-                .font_family(theme.mono_font_family.clone())
-                // пустые сети приглушены: взгляд сразу находит те, где есть деньги
-                .when(f.units == 0, |d| d.text_color(theme.muted_foreground))
-                .child(self.money(f.units, coin))
-                .into_any_element(),
-            (_, Balance::Failed(e)) => div()
-                .text_sm()
-                .text_color(theme.danger)
-                .child(e.clone())
-                .into_any_element(),
-            (_, Balance::Loading) => h_flex()
-                .gap_2()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(Spinner::new().small().color(theme.muted_foreground))
-                .child(
-                    match n.progress.load(std::sync::atomic::Ordering::Relaxed) {
-                        0 => tr!("спрашиваю сеть через Tor").to_string(),
-                        done => tr!("проверено адресов: {n}", n = done),
-                    },
-                )
-                .into_any_element(),
-            (_, Balance::Waiting) => div()
-                .text_sm()
-                .text_color(theme.muted_foreground)
-                .child(tr!("ждёт Tor"))
-                .into_any_element(),
-        };
-        v_flex()
-            .id(SharedString::from(format!("net-{}", coin.id())))
-            .w(px(296.))
-            .h(px(148.))
-            .p_4()
-            .justify_between()
-            .rounded_lg()
-            .border_1()
-            .border_color(if cursor {
-                theme.primary.opacity(0.55)
-            } else {
-                theme.border
-            })
-            .bg(theme.list_even)
-            .cursor_pointer()
-            .hover(|d| d.bg(theme.secondary.opacity(0.6)))
-            .child(
-                h_flex().gap_3().child(coin_tile(coin, 36.)).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::MEDIUM)
-                                .child(coin.label()),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(sub),
-                        ),
-                ),
-            )
-            .child(div().h(px(28.)).flex().items_center().child(balance))
-            .child(
-                h_flex()
-                    .gap_2()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .font_family(theme.mono_font_family.clone())
-                            .child(receive.as_deref().map(short).unwrap_or_default()),
-                    )
-                    .when_some(receive, |d, address| {
-                        let copied = self.copied.as_deref() == Some(address.as_str());
-                        d.child(
-                            Button::new(SharedString::from(format!("copy-{}", coin.id())))
-                                .ghost()
-                                .xsmall()
-                                .icon(if copied {
-                                    IconName::Check
-                                } else {
-                                    IconName::Copy
-                                })
-                                .tooltip(tr!("Скопировать адрес"))
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    cx.stop_propagation();
-                                    this.copy(address.clone(), cx)
-                                })),
-                        )
-                    }),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.open_network(coin, cx)))
     }
 
     /// Шапка страницы: значок, название и одна строка о содержимом, действия справа.
@@ -428,86 +155,17 @@ impl WalletWindow {
                 )
                 .into_any_element();
         }
-        if self.asset {
-            return self.detail(cx).into_any_element();
-        }
-        let shown = self.networks.len();
-        let sub = keywarden_core::i18n::plural(shown as u64, "сеть", "сети", "сетей");
-        // сети с деньгами первыми, порядок внутри групп прежний
-        let mut order: Vec<&Network> = self.networks.iter().collect();
-        order.sort_by_key(|n| !matches!(&n.balance, Balance::Ready(f) if f.units > 0));
-        let cards: Vec<_> = order.into_iter().map(|n| self.asset_card(n, cx)).collect();
         v_flex()
-            .id("home")
             .size_full()
-            .overflow_y_scroll()
-            .p_6()
-            .gap_5()
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .gap_4()
-                    .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .truncate()
-                                    .text_2xl()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(self.wallet_title()),
-                            )
-                            .child(div().text_sm().text_color(theme.muted_foreground).child(
-                                match &self.updated {
-                                    Some(at) => format!(
-                                        "{shown} {sub} · {}",
-                                        tr!("обновлено в {time}", time = at)
-                                    ),
-                                    None => format!("{shown} {sub}"),
-                                },
-                            )),
-                    )
-                    .child(
-                        Button::new("seed")
-                            .outline()
-                            .icon(IconName::KeyRound)
-                            .label(tr!("Сид-фраза"))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_seed(w, cx))),
-                    ),
-            )
-            .when(shown == 0, |d| {
-                d.child(
+            .when(self.networks.is_empty(), |d| {
+                d.p_6().child(
                     div()
                         .text_sm()
                         .text_color(theme.muted_foreground)
                         .child(tr!("Все сети скрыты. Включите нужные в настройках")),
                 )
             })
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .flex_wrap()
-                    .items_start()
-                    .gap_3()
-                    .children(cards),
-            )
-            .children(self.advice_panel(cx))
-            .child(
-                h_flex()
-                    .flex_shrink_0()
-                    .flex_wrap()
-                    .gap_x_5()
-                    .gap_y_2()
-                    .pb_2()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(ui::kbd_hint("enter", tr!("открыть сеть")))
-                    .child(ui::kbd_hint("ctrl-c", tr!("адрес в буфер")))
-                    .child(ui::kbd_hint("ctrl-r", tr!("обновить")))
-                    .child(ui::kbd_hint("ctrl-h", tr!("скрыть суммы")))
-                    .child(ui::kbd_hint("f1", tr!("справка"))),
-            )
+            .when(!self.networks.is_empty(), |d| d.child(self.detail(cx)))
             .into_any_element()
     }
 }
@@ -538,14 +196,16 @@ impl Render for WalletWindow {
                     Page::Guide => self.guide_page(cx),
                     Page::Transfer(form) => self.transfer_page(form, cx),
                 };
-                v_flex()
+                h_flex()
                     .size_full()
-                    .child(self.topbar(cx))
+                    .items_start()
+                    .child(self.sidebar(cx))
                     // содержимое по центру и не шире удобного: на большом экране не растягивается
                     .child(
                         h_flex()
                             .flex_1()
-                            .min_h_0()
+                            .min_w_0()
+                            .h_full()
                             .justify_center()
                             .child(div().w_full().max_w(px(960.)).h_full().child(page)),
                     )
@@ -568,11 +228,7 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &ShowSeed, w, cx| this.open_seed(w, cx)))
             .on_action(cx.listener(|this, _: &Confirm, w, cx| this.confirm(w, cx)))
             .on_action(cx.listener(|this, _: &OpenAsset, _, cx| this.open_network(this.coin, cx)))
-            .on_action(cx.listener(|this, _: &NextSection, w, cx| {
-                if this.asset {
-                    this.step_section(w, cx)
-                }
-            }))
+            .on_action(cx.listener(|this, _: &NextSection, w, cx| this.step_section(w, cx)))
             .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))
             .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {
                 this.set_testnet(!this.config.testnet, cx)
@@ -583,6 +239,21 @@ impl Render for WalletWindow {
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .child(content)
+            // тестовые сети нельзя не заметить: монеты там не настоящие
+            .when(
+                self.config.testnet && matches!(self.state, State::Ready),
+                |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(3.))
+                            .bg(theme.warning),
+                    )
+                },
+            )
             .when_some(self.toast.clone(), |d, (text, id)| {
                 d.child(
                     div()

@@ -225,7 +225,6 @@ impl WalletWindow {
         self.selected = None;
         self.wallets.clear();
         self.networks.clear();
-        self.asset = false;
         self.connect(cx);
         cx.notify();
     }

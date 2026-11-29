@@ -22,6 +22,7 @@ mod send;
 mod sendui;
 mod settings;
 mod shell;
+mod sidebar;
 mod storage;
 mod tor;
 mod tronres;

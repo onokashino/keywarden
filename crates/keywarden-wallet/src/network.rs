@@ -54,7 +54,7 @@ impl WalletWindow {
         };
         h_flex()
             .gap_4()
-            .child(coin_tile(n.coin, 48.))
+            .child(coin_tile(n.coin, 48., theme))
             .child(
                 v_flex()
                     .flex_1()
@@ -656,16 +656,7 @@ impl WalletWindow {
             .size_full()
             .p_6()
             .gap_5()
-            .overflow_y_scroll()
-            .child(
-                h_flex().flex_shrink_0().child(
-                    Button::new("to-home")
-                        .ghost()
-                        .icon(IconName::ArrowLeft)
-                        .label(self.wallet_title())
-                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
-                ),
-            );
+            .overflow_y_scroll();
         let Some(n) = self.network(self.coin) else {
             return base;
         };
@@ -774,6 +765,7 @@ impl WalletWindow {
                     d.child(self.params_panel(n, cx).flex_shrink_0())
                 }),
         })
+        .children(self.advice_panel(cx).map(|p| p.flex_shrink_0()))
         .child(div().flex_shrink_0().h(px(8.)))
     }
 }

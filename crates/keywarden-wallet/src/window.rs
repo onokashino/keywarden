@@ -127,7 +127,6 @@ pub struct WalletWindow {
     /// сеть под курсором на главной и открытая на странице сети
     pub(crate) coin: Coin,
     /// открыта страница сети, а не главная с карточками
-    pub(crate) asset: bool,
     /// вкладка страницы сети: получение, адреса
     pub(crate) section: usize,
     /// раскрыты редкие настройки сети: вид адреса и счёт
@@ -142,6 +141,11 @@ pub struct WalletWindow {
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
     pub(crate) receive_at: Option<u32>,
+    /// цвет и значок каждого кошелька (из его записи) и открыт ли их выбор
+    pub(crate) looks: std::collections::HashMap<String, crate::sidebar::Look>,
+    pub(crate) look_edit: bool,
+    /// показывать в меню и пустые сети
+    pub(crate) show_empty: bool,
     /// адресаты открытого кошелька и поле с именем нового
     pub(crate) contacts: Vec<crate::contacts::Contact>,
     pub(crate) contact_name: Option<Entity<gpui_kit::component::input::InputState>>,
@@ -184,7 +188,6 @@ impl WalletWindow {
             want: None,
             networks: vec![],
             coin: Coin::Btc,
-            asset: false,
             section: 0,
             advanced: false,
             send: None,
@@ -192,6 +195,9 @@ impl WalletWindow {
             acct: None,
             tab: 0,
             receive_at: None,
+            looks: Default::default(),
+            look_edit: false,
+            show_empty: false,
             contacts: vec![],
             contact_name: None,
             server_edit: None,
@@ -278,6 +284,7 @@ impl WalletWindow {
                     // вместе с формой уходит и набранный в ней пароль
                     this.unlock = None;
                     this.wallets = entries;
+                    this.load_looks(cx);
                     let current = this
                         .want
                         .clone()
@@ -362,7 +369,6 @@ impl WalletWindow {
         self.epoch += 1;
         self.selected = Some(id);
         self.page = Page::Wallet;
-        self.asset = false;
         self.send = None;
         self.evm = None;
         self.acct = None;
@@ -370,6 +376,7 @@ impl WalletWindow {
         self.receive_at = None;
         self.tab = 0;
         self.contact_name = None;
+        self.look_edit = false;
         self.load_contacts(cx);
         self.rebuild_networks(cx);
     }
@@ -682,7 +689,7 @@ impl WalletWindow {
     /// Открыть страницу сети.
     pub(crate) fn open_network(&mut self, coin: Coin, cx: &mut Context<Self>) {
         if self.network(coin).is_some() {
-            self.asset = true;
+            self.page = Page::Wallet;
             self.section = 0;
             self.advanced = false;
             self.focus_network(coin, cx);
@@ -813,10 +820,6 @@ impl WalletWindow {
 
     /// Вернуться к кошельку из настроек, мастера или показа фразы.
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
-        // со страницы сети назад на главную, с остальных страниц к кошельку
-        if matches!(self.page, Page::Wallet) {
-            self.asset = false;
-        }
         self.page = Page::Wallet;
         cx.notify();
     }

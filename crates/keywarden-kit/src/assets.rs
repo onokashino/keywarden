@@ -79,6 +79,12 @@ impl AssetSource for AppAssets {
         {
             return Ok(crate::brands::svg_source(slug).map(|s| Cow::Owned(s.into_bytes())));
         }
+        if let Some(name) = path
+            .strip_prefix("line/")
+            .and_then(|p| p.strip_suffix(".svg"))
+        {
+            return Ok(crate::glyphs::svg_source(name).map(|s| Cow::Owned(s.into_bytes())));
+        }
         // ExtraIcons на незнакомый путь отвечает ошибкой, а не None: тогда идём в стандартный набор
         if let Ok(Some(bytes)) = ExtraIcons.load(path) {
             return Ok(Some(bytes));
