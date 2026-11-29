@@ -32,6 +32,8 @@ pub struct OtpWizard {
     account: Entity<InputState>,
     secret: Entity<InputState>,
     preview: Option<(Secret, Code)>,
+    /// другие записи с 2FA: код можно забрать из них, а не вводить заново
+    sources: Vec<keywarden_core::model::EntrySummary>,
     error: Option<SharedString>,
     busy: bool,
     preview_task: Option<Task<()>>,
@@ -74,18 +76,69 @@ impl OtpWizard {
                 })
             })
             .collect();
-        Self {
+        let mut this = Self {
             target: id,
             issuer,
             account,
             secret,
             preview: None,
+            sources: vec![],
             error: None,
             busy: false,
             preview_task: None,
             tasks: vec![],
             _subs: subs,
-        }
+        };
+        this.load_sources(cx);
+        this
+    }
+
+    /// Записи, из которых можно забрать уже настроенную 2FA.
+    fn load_sources(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.target.clone() else {
+            return;
+        };
+        let title = self.issuer.read(cx).value().to_lowercase();
+        let req = Request::Search {
+            query: String::new(),
+            limit: 5000,
+            filter: Default::default(),
+        };
+        self.tasks.push(client::call(cx, req, move |this, res, cx| {
+            if let Ok(Response::Entries { entries }) = res {
+                this.sources = entries
+                    .into_iter()
+                    .filter(|e| e.has_otp && e.id != target)
+                    .collect();
+                // тёзки записи первыми: чаще всего код лежит в записи с тем же названием
+                this.sources
+                    .sort_by_key(|e| e.title.to_lowercase() != title);
+                cx.notify();
+            }
+        }));
+    }
+
+    /// Перенести 2FA из выбранной записи в эту.
+    fn take(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let (Some(to), Some(from)) = (self.target.clone(), self.sources.get(ix)) else {
+            return;
+        };
+        self.busy = true;
+        let req = Request::OtpMove {
+            from: from.id.clone(),
+            to: to.clone(),
+            delete_source: true,
+        };
+        self.tasks.push(client::call(cx, req, move |this, res, cx| {
+            this.busy = false;
+            match res {
+                Ok(_) => cx.emit(WizardEvent::Saved(to)),
+                Err(CallError::Locked) => this.error = Some(tr!("База заблокирована").into()),
+                Err(e) => this.error = Some(e.message().into()),
+            }
+            cx.notify();
+        }));
+        cx.notify();
     }
 
     /// Фокус в поле секрета; вызывать после открытия диалога (он забирает фокус себе).
@@ -400,6 +453,54 @@ impl Render for OtpWizard {
                             .child(preview),
                     ),
             )
+            .when(self.target.is_some() && !self.sources.is_empty(), |d| {
+                d.child(
+                    v_flex()
+                        .px_5()
+                        .pb_4()
+                        .gap_1p5()
+                        .child(field_label(tr!("Или забрать 2FA из другой записи"), &theme))
+                        .child(
+                            v_flex()
+                                .id("otp-sources")
+                                .max_h(px(140.))
+                                .overflow_y_scroll()
+                                .rounded_md()
+                                .border_1()
+                                .border_color(theme.border)
+                                .children(self.sources.iter().enumerate().map(|(ix, e)| {
+                                    h_flex()
+                                        .id(("otp-source", ix))
+                                        .h(px(34.))
+                                        .flex_shrink_0()
+                                        .gap_3()
+                                        .px_2p5()
+                                        .cursor_pointer()
+                                        .hover(|d| d.bg(theme.secondary))
+                                        .when(ix > 0, |d| {
+                                            d.border_t_1().border_color(theme.table_row_border)
+                                        })
+                                        .child(div().flex_shrink_0().text_sm().child(e.title.clone()))
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(e.username.clone()),
+                                        )
+                                        .on_click(cx.listener(move |this, _, _, cx| this.take(ix, cx)))
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr!("Код переедет сюда. Запись, где был только он, уйдёт в корзину")),
+                        ),
+                )
+            })
             .child(
                 sheet_footer(&theme)
                     .child(match self.error.clone() {

@@ -578,5 +578,9 @@
   "Буфер очистится сам, а пароль останется в истории": "The clipboard clears itself, the password stays in history",
   "История · {n}": "History · {n}",
   "сервер Electrum не отвечает": "the Electrum server is not responding",
-  "сервер Electrum прервал обмен": "the Electrum server broke off the exchange"
+  "сервер Electrum прервал обмен": "the Electrum server broke off the exchange",
+  "Или забрать 2FA из другой записи": "Or take 2FA from another entry",
+  "Код переедет сюда. Запись, где был только он, уйдёт в корзину": "The code moves here. An entry that held only the code goes to the recycle bin",
+  "Отделить 2FA в отдельную запись": "Detach 2FA into its own entry",
+  "2FA отделена в отдельную запись": "2FA was detached into its own entry"
 }

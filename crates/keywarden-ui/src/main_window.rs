@@ -3740,6 +3740,24 @@ impl MainWindow {
         });
     }
 
+    /// Отделить 2FA записи в новую запись «Название (2FA)» рядом; пароль остаётся на месте.
+    fn detach_otp(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected_id() else { return };
+        let req = Request::OtpDetach { id: id.clone() };
+        self.tasks.push(client::call(cx, req, move |this, res, cx| {
+            match res {
+                Ok(_) => {
+                    this.flash(tr!("2FA отделена в отдельную запись"), false, cx);
+                    this.otp_codes.remove(&id);
+                    this.code = None;
+                    this.reload_all(cx);
+                }
+                Err(e) => this.flash(e.message(), true, cx),
+            }
+            cx.notify();
+        }));
+    }
+
     fn show_qr(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_id() else { return };
         let title = self
@@ -8532,6 +8550,13 @@ fn render_code(
                             )
                         }),
                 ),
+        )
+        .child(
+            Button::new("detach-totp")
+                .ghost()
+                .icon(IconName::ArrowLeftRight)
+                .tooltip(tr!("Отделить 2FA в отдельную запись"))
+                .on_click(cx.listener(|this, _, _, cx| this.detach_otp(cx))),
         )
         .child(
             Button::new("qr-totp")
