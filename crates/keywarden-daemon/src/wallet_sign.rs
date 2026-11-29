@@ -427,10 +427,11 @@ impl Daemon {
         psbt: String,
     ) -> Reply<Response> {
         let net = parse_network(&network).map_err(invalid)?;
-        // Dogecoin и остальные сети подписываются иначе: их переводы сюда не принимаются
+        // остальные сети подписываются иначе: их переводы сюда не принимаются
         let coin = match coin.as_str() {
             "btc" => Coin::Btc,
             "ltc" => Coin::Ltc,
+            "doge" => Coin::Doge,
             _ => return Err(invalid(tr!("отправка в этой сети пока не поддерживается"))),
         };
         if coin != Coin::Btc && !matches!(net, Network::Bitcoin | Network::Testnet) {
@@ -858,6 +859,75 @@ mod tests {
             ),
             "{r:?}"
         );
+    }
+
+    /// Dogecoin: старый вид адреса (без witness), свой тип монеты в путях, адрес на «D».
+    #[test]
+    fn dogecoin_legacy_input_is_reviewed_and_signed() {
+        let m = master(&[7; 32], Network::Bitcoin).unwrap();
+        let secp = Secp256k1::new();
+        let path: DerivationPath = "m/44'/3'/0'/0/0".parse().unwrap();
+        let public = m
+            .derive_priv(&secp, &path)
+            .unwrap()
+            .to_priv()
+            .public_key(&secp);
+        let script = ScriptBuf::new_p2pkh(&public.pubkey_hash());
+        let prev = Transaction {
+            version: Version::ONE,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                // 500 DOGE
+                value: Amount::from_sat(50_000_000_000),
+                script_pubkey: script.clone(),
+            }],
+        };
+        let tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: prev.compute_txid(),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(49_900_000_000),
+                script_pubkey: ScriptBuf::from_bytes(
+                    [&[0x76, 0xa9, 0x14][..], &[9u8; 20][..], &[0x88, 0xac][..]].concat(),
+                ),
+            }],
+        };
+        let mut p = Psbt::from_unsigned_tx(tx).unwrap();
+        p.inputs[0].non_witness_utxo = Some(prev);
+        p.inputs[0]
+            .bip32_derivation
+            .insert(public.inner, (fp(&m), path));
+        let r = review_coin(&p, &m, Network::Bitcoin, Coin::Doge).unwrap();
+        assert!(r.recipients[0].0.starts_with('D'), "{}", r.recipients[0].0);
+        let text = describe(&r, &unit(Coin::Doge, Network::Bitcoin));
+        assert!(
+            text.contains("499 DOGE") && text.contains("1 DOGE"),
+            "{text}"
+        );
+        // ключи Dogecoin под видом Bitcoin не подписываются
+        assert!(review_coin(&p, &m, Network::Bitcoin, Coin::Btc).is_err());
+        sign(&mut p, &m).unwrap();
+        let (pk, sig) = p.inputs[0].partial_sigs.iter().next().unwrap();
+        let hash = SighashCache::new(&p.unsigned_tx)
+            .legacy_signature_hash(0, &script, EcdsaSighashType::All.to_u32())
+            .unwrap();
+        Secp256k1::new()
+            .verify_ecdsa(
+                &bitcoin::secp256k1::Message::from(hash),
+                &sig.signature,
+                &pk.inner,
+            )
+            .unwrap();
     }
 
     /// Litecoin: свой тип монеты в путях, адрес получателя в её записи, сумма в LTC.

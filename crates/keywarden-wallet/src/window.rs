@@ -674,14 +674,14 @@ impl WalletWindow {
         }
     }
 
-    /// Следующая вкладка страницы сети. Вкладка «Отправить» пока есть только у Bitcoin.
+    /// Следующая вкладка страницы сети: у сетей с историей их пять, у TRON четыре (ресурсы).
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let count = if self.has_history(self.coin) {
             5
-        } else if chains::sendable(self.coin) {
-            3
+        } else if self.coin == Coin::Tron {
+            4
         } else {
-            2
+            3
         };
         self.set_section((self.section + 1) % count, window, cx);
     }

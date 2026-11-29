@@ -167,6 +167,7 @@ impl WalletWindow {
                 &change,
                 amount,
                 prepared.rates[form.speed],
+                send::dust(self.coin),
             )?;
             Ok((plan, to))
         })())

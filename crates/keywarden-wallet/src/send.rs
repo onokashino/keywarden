@@ -38,7 +38,14 @@ pub struct Plan {
 }
 
 /// Меньше этого выход сеть не передаёт: такая сдача дороже, чем её потом потратить.
-const DUST: u64 = 546;
+/// У Dogecoin порог свой: 0.01 DOGE.
+pub fn dust(coin: keywarden_core::wallet_derive::Coin) -> u64 {
+    if coin == keywarden_core::wallet_derive::Coin::Doge {
+        1_000_000
+    } else {
+        546
+    }
+}
 
 /// Сумма «0.0015» в сатоши. Без чисел с плавающей точкой: в деньгах округлять нельзя.
 pub fn parse_amount(text: &str) -> Result<u64, String> {
@@ -98,6 +105,7 @@ pub fn plan(
     change: &bitcoin::Script,
     amount: Option<u64>,
     rate: f64,
+    dust: u64,
 ) -> Result<Plan, String> {
     let short = || tr!("не хватает средств вместе с комиссией").to_string();
     let mut coins: Vec<Utxo> = utxos.to_vec();
@@ -107,7 +115,7 @@ pub fn plan(
         let fee = fee_for(coins.len(), kind, &[to], rate);
         let amount = total
             .checked_sub(fee)
-            .filter(|a| *a >= DUST)
+            .filter(|a| *a >= dust)
             .ok_or_else(short)?;
         return Ok(Plan {
             inputs: coins,
@@ -116,7 +124,7 @@ pub fn plan(
             change: 0,
         });
     };
-    if amount < DUST {
+    if amount < dust {
         return Err(tr!("сумма слишком мала: сеть не передаст такой перевод").into());
     }
     let mut inputs = vec![];
@@ -126,7 +134,7 @@ pub fn plan(
         inputs.push(coin);
         let with_change = fee_for(inputs.len(), kind, &[to, change], rate);
         let alone = fee_for(inputs.len(), kind, &[to], rate);
-        if total >= amount + with_change + DUST {
+        if total >= amount + with_change + dust {
             return Ok(Plan {
                 change: total - amount - with_change,
                 inputs,
@@ -441,7 +449,16 @@ mod tests {
         let k = keys();
         let change = k.script(1, 0).unwrap();
         let coins = [coin(1, 10_000), coin(2, 500_000), coin(3, 30_000)];
-        let p = plan(&coins, Script::Segwit, &to(), &change, Some(100_000), 2.0).unwrap();
+        let p = plan(
+            &coins,
+            Script::Segwit,
+            &to(),
+            &change,
+            Some(100_000),
+            2.0,
+            546,
+        )
+        .unwrap();
         assert_eq!(p.inputs.len(), 1);
         assert_eq!(p.inputs[0].value, 500_000);
         // один вход и два выхода P2WPKH: 141 вбайт
@@ -459,6 +476,7 @@ mod tests {
             &change,
             Some(100_000),
             1.0,
+            546,
         )
         .unwrap();
         assert_eq!((p.change, p.fee), (0, 500));
@@ -468,7 +486,7 @@ mod tests {
     fn send_all_leaves_nothing_behind() {
         let change = keys().script(1, 0).unwrap();
         let coins = [coin(1, 60_000), coin(2, 40_000)];
-        let p = plan(&coins, Script::Segwit, &to(), &change, None, 1.0).unwrap();
+        let p = plan(&coins, Script::Segwit, &to(), &change, None, 1.0, 546).unwrap();
         assert_eq!(p.inputs.len(), 2);
         assert_eq!((p.change, p.amount + p.fee), (0, 100_000));
     }
@@ -483,11 +501,12 @@ mod tests {
                 &to(),
                 &change,
                 Some(1_000),
-                1.0
+                1.0,
+                546
             )
             .is_err()
         );
-        assert!(plan(&[], Script::Segwit, &to(), &change, None, 1.0).is_err());
+        assert!(plan(&[], Script::Segwit, &to(), &change, None, 1.0, 546).is_err());
         assert!(
             plan(
                 &[coin(1, 9_000)],
@@ -495,7 +514,8 @@ mod tests {
                 &to(),
                 &change,
                 Some(100),
-                1.0
+                1.0,
+                546
             )
             .is_err()
         );

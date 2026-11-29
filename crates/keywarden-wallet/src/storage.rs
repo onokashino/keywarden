@@ -720,6 +720,7 @@ mod tests {
             &change,
             Some(40_000),
             2.0,
+            546,
         )
         .unwrap();
         assert!(p.change > 0);

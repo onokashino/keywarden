@@ -532,10 +532,7 @@ impl WalletWindow {
             ),
         ];
         let mut tabs = tabs;
-        // отправка есть там, где Keywarden уже умеет сам проверить перевод
-        if chains::sendable(coin) {
-            tabs.push((Some(IconName::ExternalLink), tr!("Отправить").to_string()));
-        }
+        tabs.push((Some(IconName::ExternalLink), tr!("Отправить").to_string()));
         if coin == Coin::Tron {
             tabs.push((
                 Some(IconName::SlidersHorizontal),

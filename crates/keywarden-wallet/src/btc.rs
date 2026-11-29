@@ -23,6 +23,15 @@ pub struct Prepared {
 /// Блоков до подтверждения для трёх скоростей: около суток, часа и двадцати минут.
 const TARGETS: [usize; 3] = [144, 6, 2];
 
+/// Блокчейн Dogecoin отдаёт BlockCypher: у него свой вид запросов и ответов.
+fn is_blockcypher(server: &str) -> bool {
+    server.contains("blockcypher.com")
+}
+
+/// Комиссия Dogecoin не торгуется: сеть советует 0.01 DOGE за килобайт (1000 за байт),
+/// меньше десятой доли от этого узлы не передают.
+const DOGE_RATES: [f64; 3] = [500.0, 1000.0, 2000.0];
+
 fn failed(e: electrum_client::Error) -> String {
     tracing::debug!("Electrum: {e}");
     tr!("сервер Electrum прервал обмен").into()
@@ -96,6 +105,36 @@ pub fn prepare(
                 .map_or(0.0, |btc| btc * 100_000.0)
         };
         (utxos, TARGETS.map(rate))
+    } else if is_blockcypher(server) {
+        let server = server.trim_end_matches('/');
+        let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+        let mut utxos = vec![];
+        for a in &funded {
+            let reply = chains::get_json(
+                net,
+                &a.address,
+                &format!("{server}/addrs/{}?unspentOnly=true&limit=200", a.address),
+            )?;
+            // подтверждённые и ещё не подтверждённые монеты лежат в разных списках
+            for u in ["txrefs", "unconfirmed_txrefs"]
+                .iter()
+                .flat_map(|k| reply[k].as_array().into_iter().flatten())
+            {
+                // -1: запись о трате, а не о монете
+                let Some(vout) = u["tx_output_n"].as_i64().filter(|n| *n >= 0) else {
+                    continue;
+                };
+                utxos.push(Utxo {
+                    txid: Txid::from_str(u["tx_hash"].as_str().ok_or_else(bad)?)
+                        .map_err(|_| bad())?,
+                    vout: vout as u32,
+                    value: u["value"].as_u64().ok_or_else(bad)?,
+                    chain: a.chain,
+                    index: a.index,
+                });
+            }
+        }
+        (utxos, DOGE_RATES)
     } else {
         let server = server.trim_end_matches('/');
         let mut utxos = vec![];
@@ -145,7 +184,15 @@ pub fn previous(
         let server = server.trim_end_matches('/');
         ids.iter()
             .map(|id| {
-                let hex = chains::get_text(net, &id.to_string(), &format!("{server}/tx/{id}/hex"))?;
+                let hex = if is_blockcypher(server) {
+                    let url = format!("{server}/txs/{id}?includeHex=true&limit=1");
+                    chains::get_json(net, &id.to_string(), &url)?["hex"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_string()
+                } else {
+                    chains::get_text(net, &id.to_string(), &format!("{server}/tx/{id}/hex"))?
+                };
                 bitcoin::consensus::encode::deserialize_hex(hex.trim())
                     .map_err(|_| tr!("сервер ответил не так, как ожидалось").to_string())
             })
@@ -166,6 +213,19 @@ pub fn broadcast(net: &dyn Net, server: &str, tx: &Transaction) -> Result<Txid, 
     }
     let server = server.trim_end_matches('/');
     let hex = bitcoin::consensus::encode::serialize_hex(tx);
+    if is_blockcypher(server) {
+        let reply = chains::post_json(
+            net,
+            "broadcast",
+            &format!("{server}/txs/push"),
+            serde_json::json!({"tx": hex}),
+        )?;
+        if let Some(error) = reply["error"].as_str() {
+            return Err(tr!("сеть не приняла перевод: {reason}", reason = error));
+        }
+        // номер считаем сами: это та транзакция, которую подписал Keywarden
+        return Ok(tx.compute_txid());
+    }
     let id = chains::post_text(net, "broadcast", &format!("{server}/tx"), &hex)?;
     Txid::from_str(id.trim()).map_err(|_| tr!("сервер ответил не так, как ожидалось").into())
 }

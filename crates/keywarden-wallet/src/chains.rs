@@ -45,12 +45,6 @@ pub fn script_id(s: Script) -> &'static str {
     }
 }
 
-/// Сети, из которых кошелёк уже умеет отправлять: их переводы Keywarden проверяет сам.
-pub fn sendable(coin: Coin) -> bool {
-    // у Dogecoin нет проверочной сети, на которой перевод можно обкатать без денег
-    coin != Coin::Doge
-}
-
 /// У этих сетей каждый платёж идёт на новый адрес, а баланс собирается обходом адресов.
 pub fn many_addresses(coin: Coin) -> bool {
     matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge)

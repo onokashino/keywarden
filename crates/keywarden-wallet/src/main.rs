@@ -209,7 +209,7 @@ fn probe(args: &[String]) -> i32 {
                 }
             }
             // заодно то, что нужно отправке: монеты к трате и комиссии
-            if chains::sendable(coin) && chains::many_addresses(coin) {
+            if chains::many_addresses(coin) {
                 let asked = std::time::Instant::now();
                 let path = match (test, coin) {
                     (true, _) => "84'/1'/0'",
