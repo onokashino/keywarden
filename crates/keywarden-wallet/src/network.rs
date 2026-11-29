@@ -1,7 +1,7 @@
 //! Страница сети: баланс, адрес для получения с QR-кодом, список адресов, счёт и вид адреса.
 
 use crate::chains::{self, Address};
-use crate::shell::{coin_tile, short};
+use crate::shell::{coin_tile, hug, short};
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::spinner::Spinner;
@@ -320,7 +320,7 @@ impl WalletWindow {
         let of = |chain: u32| found.addresses.iter().filter(move |a| a.chain == chain);
         let panel = panel.when(many, |p| {
             let used = |chain| of(chain).filter(|a| a.used).count();
-            p.child(div().px_4().pb_3().child(ui::segmented(
+            p.child(div().px_4().pb_3().child(hug(ui::segmented(
                 "addr-tabs",
                 vec![
                     (None, tr!("Приём · {n}", n = used(0))),
@@ -332,7 +332,7 @@ impl WalletWindow {
                     this.tab = ix as u32;
                     cx.notify();
                 },
-            )))
+            ))))
         });
         // у сетей с обходом: все использованные и три свободных после них
         let mut free = 0;
@@ -427,7 +427,7 @@ impl WalletWindow {
             .when(n.coin.has_scripts(), |p| {
                 p.child(ui::row(
                     tr!("Вид адреса"),
-                    ui::segmented(
+                    hug(ui::segmented(
                         "script",
                         vec![
                             (None, "SegWit".to_string()),
@@ -437,7 +437,7 @@ impl WalletWindow {
                         kinds.iter().position(|k| *k == current).unwrap_or(0),
                         cx,
                         move |this, ix, _, cx| this.set_script(chains::script_id(kinds[ix]), cx),
-                    ),
+                    )),
                     &theme,
                 ))
             })

@@ -36,7 +36,8 @@ actions!(
         Confirm,
         ToggleTestnet,
         OpenAsset,
-        NextSection
+        NextSection,
+        OpenGuide
     ]
 );
 pub(crate) const CONTEXT: &str = "Wallet";
@@ -59,6 +60,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-h", ToggleBalances, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-r", ShowSeed, Some(CONTEXT)),
         KeyBinding::new("ctrl-t", ToggleTestnet, Some(CONTEXT)),
+        KeyBinding::new("f1", OpenGuide, Some(CONTEXT)),
         KeyBinding::new("escape", Back, Some("WalletForm")),
         KeyBinding::new("enter", Confirm, Some("WalletForm")),
     ]);
@@ -104,6 +106,7 @@ pub(crate) enum Page {
     Settings(SettingsForm),
     Create(Create),
     Seed(SeedView),
+    Guide,
 }
 
 pub struct WalletWindow {
@@ -134,6 +137,11 @@ pub struct WalletWindow {
     pub(crate) epoch: u64,
     pub(crate) tor: Arc<Tor>,
     pub(crate) tor_status: Status,
+    /// когда последний раз менялась личность Tor и обновлялись балансы (для расписания)
+    pub(crate) rotated: std::time::Instant,
+    pub(crate) refreshed: std::time::Instant,
+    /// время последнего ответа сети, «14:03»
+    pub(crate) updated: Option<String>,
     pub(crate) focus: FocusHandle,
     /// фокус только что отдан полю ввода, которого ещё нет на экране: кадр его не трогаем
     pub(crate) input_focused: bool,
@@ -161,6 +169,9 @@ impl WalletWindow {
             epoch: 0,
             tor: Tor::start(),
             tor_status: Status::Starting,
+            rotated: std::time::Instant::now(),
+            refreshed: std::time::Instant::now(),
+            updated: None,
             focus: cx.focus_handle(),
             input_focused: false,
             tasks: vec![],
@@ -183,6 +194,7 @@ impl WalletWindow {
                         this.fetch_all(false, cx);
                         cx.notify();
                     }
+                    this.on_schedule(cx);
                     // пока идёт обход, счётчик проверенных адресов на экране должен расти
                     if this
                         .networks
@@ -199,6 +211,23 @@ impl WalletWindow {
         }));
         this.load(cx);
         this
+    }
+
+    /// Расписание из настроек: смена личности Tor и обновление балансов.
+    fn on_schedule(&mut self, cx: &mut Context<Self>) {
+        if !self.tor.ready() || !matches!(self.state, State::Ready) {
+            return;
+        }
+        let due = |since: std::time::Instant, minutes: u64| {
+            minutes > 0 && since.elapsed() >= Duration::from_secs(minutes * 60)
+        };
+        if due(self.rotated, self.config.tor_rotate_minutes) {
+            self.rotated = std::time::Instant::now();
+            self.tor.new_identity();
+        }
+        if due(self.refreshed, self.config.refresh_minutes) {
+            self.fetch_all(true, cx);
+        }
     }
 
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
@@ -423,6 +452,9 @@ impl WalletWindow {
     }
 
     pub(crate) fn fetch_all(&mut self, again: bool, cx: &mut Context<Self>) {
+        if again {
+            self.refreshed = std::time::Instant::now();
+        }
         for coin in self.networks.iter().map(|n| n.coin).collect::<Vec<_>>() {
             self.fetch(coin, again, cx);
         }
@@ -494,6 +526,9 @@ impl WalletWindow {
                     || this.network(coin).map(|n| n.generation) != Some(generation)
                 {
                     return;
+                }
+                if found.is_ok() {
+                    this.updated = Some(chrono::Local::now().format("%H:%M").to_string());
                 }
                 if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {

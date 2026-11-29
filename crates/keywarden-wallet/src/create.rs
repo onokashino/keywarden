@@ -1,6 +1,7 @@
 //! Новый кошелёк: создать сид-фразу (показать, проверить, что записана) или перенести
 //! существующую. Фраза сразу уходит в Keywarden записью «Криптокошелёк».
 
+use crate::shell::hug;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
@@ -251,7 +252,7 @@ impl WalletWindow {
                     .child(ui::row(tr!("Название"), Input::new(&c.name), &theme))
                     .child(ui::row(
                         tr!("Длина фразы"),
-                        ui::segmented(
+                        hug(ui::segmented(
                             "words",
                             vec![
                                 (None, tr!("12 слов").to_string()),
@@ -265,7 +266,7 @@ impl WalletWindow {
                                     cx.notify();
                                 }
                             },
-                        ),
+                        )),
                         &theme,
                     ))
                     .child(passphrase_row()),
@@ -386,11 +387,10 @@ impl WalletWindow {
                     .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .max_w(px(760.))
                             .p_6()
                             .gap_5()
                             .when(c.step == Step::Form, |d| {
-                                d.child(ui::segmented(
+                                d.child(hug(ui::segmented(
                                     "create-mode",
                                     vec![
                                         (Some(IconName::Plus), tr!("Создать новый").to_string()),
@@ -405,7 +405,7 @@ impl WalletWindow {
                                             cx.notify();
                                         }
                                     },
-                                ))
+                                )))
                             })
                             .child(panel),
                     ),

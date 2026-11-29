@@ -36,6 +36,12 @@ pub struct Config {
     pub hide_balances: bool,
     /// кошелёк работает в проверочных сетях: монеты там ничего не стоят
     pub testnet: bool,
+    /// менять личность Tor каждые столько минут; 0: только вручную
+    pub tor_rotate_minutes: u64,
+    /// обновлять балансы каждые столько минут; 0: только вручную
+    pub refresh_minutes: u64,
+    /// рекомендации, которые человек убрал
+    pub dismissed: Vec<String>,
     /// через сколько секунд показанная сид-фраза прячется сама
     pub seed_seconds: u64,
     /// id записи -> id сети -> выбор
@@ -49,6 +55,9 @@ impl Default for Config {
             hidden: vec![],
             hide_balances: false,
             testnet: false,
+            tor_rotate_minutes: 0,
+            refresh_minutes: 0,
+            dismissed: vec![],
             seed_seconds: 30,
             wallets: BTreeMap::new(),
         }

@@ -1,5 +1,6 @@
 //! Показ сид-фразы: только после PIN или мастер-пароля и ненадолго.
 
+use crate::shell::hug;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -218,7 +219,7 @@ impl WalletWindow {
                 .when(pin_set, |p| {
                     p.child(ui::row(
                         tr!("Чем подтвердить"),
-                        ui::segmented(
+                        hug(ui::segmented(
                             "auth-kind",
                             vec![
                                 (None, "PIN".to_string()),
@@ -233,7 +234,7 @@ impl WalletWindow {
                                     cx.notify();
                                 }
                             },
-                        ),
+                        )),
                         &theme,
                     ))
                 })
@@ -370,7 +371,6 @@ impl WalletWindow {
             ))
             .child(
                 v_flex()
-                    .max_w(px(760.))
                     .p_6()
                     .gap_4()
                     .child(panel)

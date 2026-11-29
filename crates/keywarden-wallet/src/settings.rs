@@ -1,6 +1,7 @@
 //! Настройки кошелька: какие сети показывать и через какие серверы, Tor, безопасность.
 
 use crate::chains;
+use crate::shell::hug;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
@@ -100,7 +101,7 @@ impl WalletWindow {
     }
 
     /// Настройка Keywarden на этом компьютере: PIN или мастер-пароль перед переводом.
-    fn set_spend_auth(&mut self, on: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_spend_auth(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(mut prefs) = self.prefs.clone() else {
             return;
         };
@@ -232,6 +233,70 @@ impl WalletWindow {
                     ),
                 &theme,
             ));
+        const ROTATE: [u64; 4] = [0, 10, 30, 60];
+        const REFRESH: [u64; 3] = [0, 5, 15];
+        let minutes = |m: &u64| {
+            (
+                None,
+                if *m == 0 {
+                    tr!("вручную").to_string()
+                } else {
+                    tr!("{n} мин", n = m)
+                },
+            )
+        };
+        let rotation = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Обновление и ротация"),
+                tr!("Что кошелёк делает сам, без нажатий"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Балансы"),
+                hug(ui::segmented(
+                    "refresh-minutes",
+                    REFRESH.iter().map(minutes).collect(),
+                    REFRESH
+                        .iter()
+                        .position(|m| *m == self.config.refresh_minutes)
+                        .unwrap_or(0),
+                    cx,
+                    |this, ix, _, cx| {
+                        this.config.refresh_minutes = REFRESH[ix];
+                        this.config.save();
+                        cx.notify();
+                    },
+                )),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Личность Tor"),
+                hug(ui::segmented(
+                    "rotate-minutes",
+                    ROTATE.iter().map(minutes).collect(),
+                    ROTATE
+                        .iter()
+                        .position(|m| *m == self.config.tor_rotate_minutes)
+                        .unwrap_or(0),
+                    cx,
+                    |this, ix, _, cx| {
+                        this.config.tor_rotate_minutes = ROTATE[ix];
+                        this.config.save();
+                        cx.notify();
+                    },
+                )),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Адрес получения"),
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!(
+                        "У Bitcoin, Litecoin и Dogecoin меняется сам после каждого поступления"
+                    )),
+                &theme,
+            ));
         let spend_auth = self.prefs.as_ref().map(|p| p.wallet_spend_auth);
         let seconds = SEED_SECONDS
             .iter()
@@ -265,7 +330,7 @@ impl WalletWindow {
             ))
             .child(ui::row(
                 tr!("Сид-фраза на экране"),
-                ui::segmented(
+                hug(ui::segmented(
                     "seed-seconds",
                     SEED_SECONDS
                         .iter()
@@ -278,16 +343,16 @@ impl WalletWindow {
                         this.config.save();
                         cx.notify();
                     },
-                ),
+                )),
                 &theme,
             ))
             .child(ui::row(
                 "Keywarden",
-                Button::new("lock-now")
+                hug(Button::new("lock-now")
                     .outline()
                     .icon(IconName::Lock)
                     .label(tr!("Заблокировать сейчас"))
-                    .on_click(cx.listener(|this, _, _, cx| this.lock(cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.lock(cx)))),
                 &theme,
             ));
         v_flex()
@@ -311,12 +376,12 @@ impl WalletWindow {
                     .overflow_y_scroll()
                     .child(
                         v_flex()
-                            .max_w(px(860.))
                             .p_6()
                             .gap_6()
                             .child(test_panel)
                             .child(networks)
                             .child(tor_panel)
+                            .child(rotation)
                             .child(security),
                     ),
             )

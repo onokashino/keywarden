@@ -4,9 +4,11 @@
 //! аккаунта (адреса, баланс) и просит демон подписать транзакцию, а тот показывает человеку,
 //! куда и сколько уходит.
 
+mod advice;
 mod chains;
 mod config;
 mod create;
+mod guide;
 mod network;
 mod seed;
 mod settings;

@@ -58,6 +58,12 @@ pub(crate) fn coin_tile(coin: Coin, size: f32) -> Div {
     }
 }
 
+/// Элемент по своей ширине: в строке настроек переключатель или кнопка иначе растягиваются
+/// на всю строку.
+pub(crate) fn hug(el: impl IntoElement) -> Div {
+    h_flex().child(el)
+}
+
 /// Адрес с серединой, заменённой многоточием: начало и конец человек сверяет глазами.
 pub(crate) fn short(address: &str) -> String {
     let n = address.chars().count();
@@ -210,6 +216,13 @@ impl WalletWindow {
                     .icon(IconName::RefreshCw)
                     .tooltip(tr!("Обновить"))
                     .on_click(cx.listener(|this, _, _, cx| this.fetch_all(true, cx))),
+            )
+            .child(
+                Button::new("guide")
+                    .ghost()
+                    .icon(IconName::Info)
+                    .tooltip(tr!("Справка"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_guide(cx))),
             )
             .child(
                 Button::new("settings")
@@ -460,12 +473,15 @@ impl WalletWindow {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(self.wallet_title()),
                             )
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .text_color(theme.muted_foreground)
-                                    .child(format!("{shown} {sub}")),
-                            ),
+                            .child(div().text_sm().text_color(theme.muted_foreground).child(
+                                match &self.updated {
+                                    Some(at) => format!(
+                                        "{shown} {sub} · {}",
+                                        tr!("обновлено в {time}", time = at)
+                                    ),
+                                    None => format!("{shown} {sub}"),
+                                },
+                            )),
                     )
                     .child(
                         Button::new("seed")
@@ -490,6 +506,22 @@ impl WalletWindow {
                     .items_start()
                     .gap_3()
                     .children(cards),
+            )
+            .children(self.advice_panel(cx))
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .flex_wrap()
+                    .gap_x_5()
+                    .gap_y_2()
+                    .pb_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(ui::kbd_hint("enter", tr!("открыть сеть")))
+                    .child(ui::kbd_hint("ctrl-c", tr!("адрес в буфер")))
+                    .child(ui::kbd_hint("ctrl-r", tr!("обновить")))
+                    .child(ui::kbd_hint("ctrl-h", tr!("скрыть суммы")))
+                    .child(ui::kbd_hint("f1", tr!("справка"))),
             )
             .into_any_element()
     }
@@ -524,6 +556,7 @@ impl Render for WalletWindow {
                     Page::Settings(form) => self.settings_page(form, cx),
                     Page::Create(form) => self.create_page(form, cx),
                     Page::Seed(view) => self.seed_page(view, cx),
+                    Page::Guide => self.guide_page(cx),
                 };
                 v_flex()
                     .size_full()
@@ -560,6 +593,7 @@ impl Render for WalletWindow {
                     this.step_section(cx)
                 }
             }))
+            .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))
             .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {
                 this.set_testnet(!this.config.testnet, cx)
             }))
