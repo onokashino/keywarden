@@ -745,11 +745,14 @@ impl WalletWindow {
     }
 
     pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.networks.len() as isize;
-        let Some(at) = self.networks.iter().position(|x| x.coin == self.coin) else {
+        // стрелки ходят в том же порядке, в каком карточки стоят на главной: с монетами впереди
+        let mut order: Vec<&Network> = self.networks.iter().collect();
+        order.sort_by_key(|n| !matches!(&n.balance, Balance::Ready(f) if f.units > 0));
+        let n = order.len() as isize;
+        let Some(at) = order.iter().position(|x| x.coin == self.coin) else {
             return;
         };
-        let next = self.networks[(at as isize + by).rem_euclid(n) as usize].coin;
+        let next = order[(at as isize + by).rem_euclid(n) as usize].coin;
         self.focus_network(next, cx);
     }
 
