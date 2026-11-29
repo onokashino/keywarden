@@ -4,6 +4,8 @@
 //! аккаунта (адреса, баланс) и просит демон подписать транзакцию, а тот показывает человеку,
 //! куда и сколько уходит.
 
+mod chains;
+mod tor;
 mod window;
 
 use gpui_kit::*;
@@ -21,6 +23,7 @@ fn main() {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale(keywarden_core::i18n::current());
         theme::init(cx);
+        window::bind_keys(cx);
         open_window(window::options(cx), cx, |_, cx| {
             cx.new(window::WalletWindow::new)
         })

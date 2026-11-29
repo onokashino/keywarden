@@ -580,6 +580,35 @@ fn layer_shell_available() -> bool {
             .contains("gnome")
 }
 
+/// QR-код текста (адрес, ссылка) чёрным по белому.
+pub fn qr_element(text: &str) -> AnyElement {
+    let Some((w, cells)) = keywarden_core::totp::qr_matrix(text) else {
+        return div()
+            .child(tr!("ссылка слишком длинная для QR"))
+            .into_any_element();
+    };
+    qr_cells(w, &cells, 6.)
+}
+
+/// QR-код из готовой матрицы: `w` клеток в стороне, `size` пикселей на клетку.
+pub fn qr_cells(w: usize, cells: &[bool], size: f32) -> AnyElement {
+    let cell = px(size);
+    div()
+        .flex()
+        .flex_col()
+        .p(px(24.))
+        .bg(gpui_kit::white())
+        .rounded_lg()
+        .children((0..w).map(|y| {
+            div().flex().children((0..w).map(|x| {
+                div()
+                    .size(cell)
+                    .when(cells[y * w + x], |d| d.bg(gpui_kit::black()))
+            }))
+        }))
+        .into_any_element()
+}
+
 #[cfg(test)]
 mod tilde_tests {
     // не `super::*`: вместе с gpui_kit::* приходит gpui-шный #[test]

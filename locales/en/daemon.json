@@ -223,5 +223,6 @@
   "транзакция не разобрана": "the transaction could not be parsed",
   "транзакция просит подпись, которая не закрепляет получателей": "the transaction asks for a signature that does not fix the recipients",
   "фразы Electrum пока не поддерживаются": "Electrum phrases are not supported yet",
-  "это не запись кошелька": "this is not a wallet entry"
+  "это не запись кошелька": "this is not a wallet entry",
+  "проверочные сети есть только у Bitcoin": "only Bitcoin has test networks"
 }

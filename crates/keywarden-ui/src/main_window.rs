@@ -7,6 +7,7 @@ use crate::client::{self, CallError};
 use crate::editor::{EditorEvent, EntryEditor};
 use crate::generator::GeneratorPanel;
 use crate::ui::{badge, icon_tile, kbd_hint, kind_icon};
+use crate::ui::{qr_cells, qr_element};
 use gpui_kit::component::Disableable as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::{Input, InputEvent, InputState, MoveDown, MoveUp};
@@ -8547,31 +8548,6 @@ fn render_code(
 }
 
 /// QR-код клетками: светлая подложка с полями, как требуют сканеры.
-fn qr_element(text: &str) -> AnyElement {
-    let Some((w, cells)) = keywarden_core::totp::qr_matrix(text) else {
-        return div()
-            .child(tr!("ссылка слишком длинная для QR"))
-            .into_any_element();
-    };
-    qr_cells(w, &cells, 6.)
-}
-
-fn qr_cells(w: usize, cells: &[bool], size: f32) -> AnyElement {
-    let cell = px(size);
-    v_flex()
-        .p(px(24.))
-        .bg(gpui_kit::white())
-        .rounded_lg()
-        .children((0..w).map(|y| {
-            h_flex().children((0..w).map(|x| {
-                div()
-                    .size(cell)
-                    .when(cells[y * w + x], |d| d.bg(gpui_kit::black()))
-            }))
-        }))
-        .into_any_element()
-}
-
 /// Пустой раздел: одна приглушённая строка, без рамок.
 fn muted_box(text: &'static str, theme: &gpui_kit::component::Theme) -> AnyElement {
     div()

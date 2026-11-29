@@ -400,11 +400,14 @@ pub enum Request {
         code: crate::secret::Secret,
         dir: String,
     },
-    /// Аккаунт Bitcoin записи-кошелька для приложения-кошелька: только открытый ключ, сид
-    /// из демона не выходит. `network`: bitcoin, testnet, signet, regtest; `script`: segwit,
-    /// nested, legacy.
+    /// Аккаунт записи-кошелька для приложения-кошелька: только открытое, сид из демона
+    /// не выходит. `coin`: btc, ltc, doge, eth, bnb, sol, tron. `network` (только Bitcoin):
+    /// bitcoin, testnet, signet, regtest. `script`: segwit, nested, legacy.
     WalletAccount {
         id: String,
+        #[serde(default = "default_coin")]
+        coin: String,
+        #[serde(default = "default_network")]
         network: String,
         #[serde(default = "default_script")]
         script: String,
@@ -418,6 +421,14 @@ pub enum Request {
         network: String,
         psbt: String,
     },
+}
+
+fn default_coin() -> String {
+    "btc".into()
+}
+
+fn default_network() -> String {
+    "bitcoin".into()
 }
 
 fn default_script() -> String {
@@ -946,9 +957,11 @@ pub enum Response {
         active: bool,
         group: String,
     },
-    /// Аккаунт Bitcoin: xpub, отпечаток корневого ключа и путь аккаунта («84'/0'/0'»)
+    /// Аккаунт кошелька: xpub (у Solana его нет), первый адрес, отпечаток корневого ключа
+    /// и путь аккаунта («84'/0'/0'»)
     WalletAccount {
-        xpub: String,
+        xpub: Option<String>,
+        address: String,
         fingerprint: String,
         path: String,
     },

@@ -11,3 +11,12 @@ gpui-kit = "0.9.0"
 gpui-kit-assets = "0.9.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+serde_json.workspace = true
+dirs = "6"
+rand = "0.10"
+# Tor внутри приложения: без системного tor и без запасного прямого пути в сеть
+arti-client = { version = "0.48", default-features = false, features = ["tokio", "rustls", "static-sqlite", "onion-service-client"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time"] }
+# HTTP только через SOCKS встроенного Tor
+ureq = { version = "2", features = ["socks-proxy", "json"] }
+tor-rtcompat = { version = "0.48", default-features = false }

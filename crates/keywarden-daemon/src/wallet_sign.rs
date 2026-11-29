@@ -12,6 +12,7 @@ use bitcoin::secp256k1::{All, Secp256k1};
 use bitcoin::{Address, Amount, CompressedPublicKey, EcdsaSighashType, Network, ScriptBuf};
 use keywarden_core::ipc::{ErrorCode, Response};
 use keywarden_core::model::{self, EntryKind, ModelError};
+use keywarden_core::wallet_derive::{Coin, Script};
 use keywarden_core::{tr, wallet, wallet_derive};
 
 pub fn parse_network(name: &str) -> Result<Network, String> {
@@ -34,37 +35,79 @@ pub fn master(seed: &[u8], net: Network) -> Result<Xpriv, String> {
 }
 
 pub struct Account {
-    pub xpub: String,
+    /// расширенный открытый ключ аккаунта; у Solana его не бывает
+    pub xpub: Option<String>,
+    /// первый адрес для получения
+    pub address: String,
     pub fingerprint: String,
     pub path: String,
 }
 
-/// Открытый ключ аккаунта: из него кошелёк сам выводит адреса и следит за балансом.
+/// Открытое по аккаунту: из xpub кошелёк сам выводит адреса и следит за балансом.
 pub fn account_key(
-    master: &Xpriv,
+    seed: &[u8],
+    coin: Coin,
     net: Network,
     script: &str,
     account: u32,
 ) -> Result<Account, String> {
-    let purpose = match script {
-        "segwit" => 84,
-        "nested" => 49,
-        "legacy" => 44,
+    let script = match script {
+        "segwit" => Script::Segwit,
+        "nested" => Script::Nested,
+        "legacy" => Script::Legacy,
         _ => return Err(tr!("неизвестный вид адреса «{script}»", script = script)),
     };
+    if coin != Coin::Btc && net != Network::Bitcoin {
+        return Err(tr!("проверочные сети есть только у Bitcoin").into());
+    }
+    let mut first = wallet_derive::default_path(coin, script, account, 0);
+    if net != Network::Bitcoin {
+        // m/84'/0'/... -> m/84'/1'/...
+        first = first.replacen("'/0'/", "'/1'/", 1);
+    }
     let secp = Secp256k1::new();
-    let path = format!("{purpose}'/{}'/{account}'", coin_type(net));
-    let steps: DerivationPath = format!("m/{path}")
-        .parse()
-        .map_err(|_| tr!("неверный номер аккаунта"))?;
-    let key = master
-        .derive_priv(&secp, &steps)
-        .map_err(|e| e.to_string())?;
-    Ok(Account {
-        xpub: Xpub::from_priv(&secp, &key).to_string(),
-        fingerprint: master.fingerprint(&secp).to_string(),
-        path,
-    })
+    let mut root = master(seed, net)?;
+    let fingerprint = root.fingerprint(&secp).to_string();
+    let found = (|| {
+        if coin == Coin::Sol {
+            // ed25519: только усиленные шаги, открытого ключа аккаунта нет
+            return Ok(Account {
+                xpub: None,
+                address: wallet_derive::derive(seed, coin, script, &first)?,
+                fingerprint,
+                path: first[2..].into(),
+            });
+        }
+        let account_path = first.rsplitn(3, '/').nth(2).unwrap_or(&first);
+        let steps: DerivationPath = account_path
+            .parse()
+            .map_err(|_| tr!("неверный номер аккаунта"))?;
+        let key = root.derive_priv(&secp, &steps).map_err(|e| e.to_string())?;
+        let xpub = Xpub::from_priv(&secp, &key);
+        let address = if net == Network::Bitcoin {
+            wallet_derive::derive(seed, coin, script, &first)?
+        } else {
+            let zero = ChildNumber::Normal { index: 0 };
+            let key = xpub
+                .derive_pub(&secp, &[zero, zero])
+                .map_err(|e| e.to_string())?
+                .to_pub();
+            match script {
+                Script::Segwit => Address::p2wpkh(&key, net),
+                Script::Nested => Address::p2shwpkh(&key, net),
+                Script::Legacy => Address::p2pkh(key, net),
+            }
+            .to_string()
+        };
+        Ok(Account {
+            xpub: Some(xpub.to_string()),
+            address,
+            fingerprint,
+            path: account_path[2..].into(),
+        })
+    })();
+    root.private_key.non_secure_erase();
+    found
 }
 
 /// Что на самом деле делает транзакция, с точки зрения этого кошелька.
@@ -261,8 +304,8 @@ fn invalid(message: impl Into<String>) -> Response {
 }
 
 impl Daemon {
-    /// Корневой ключ записи-кошелька и её название. Ключ живёт один запрос и затирается.
-    fn wallet_master(&self, id: &str, net: Network) -> Reply<(Xpriv, String)> {
+    /// Сид записи-кошелька и её название. Сид живёт один запрос и затирается сам.
+    fn wallet_seed(&self, id: &str) -> Reply<(zeroize::Zeroizing<Vec<u8>>, String)> {
         self.read(|db| {
             let entry = db
                 .entry(model::parse_entry_id(id).map_err(model_err)?)
@@ -284,25 +327,34 @@ impl Daemon {
                 passphrase.as_ref().map_or("", |p| p.expose()),
             )
             .map_err(invalid)?;
-            let key = master(&seed, net).map_err(invalid)?;
-            Ok((key, model::summary(&entry).title))
+            Ok((seed, model::summary(&entry).title))
         })
+    }
+
+    /// Корневой ключ Bitcoin записи-кошелька и её название.
+    fn wallet_master(&self, id: &str, net: Network) -> Reply<(Xpriv, String)> {
+        let (seed, title) = self.wallet_seed(id)?;
+        Ok((master(&seed, net).map_err(invalid)?, title))
     }
 
     pub(crate) fn wallet_account(
         &self,
         id: String,
+        coin: String,
         network: String,
         script: String,
         account: u32,
     ) -> Reply<Response> {
         let net = parse_network(&network).map_err(invalid)?;
-        let (mut key, _) = self.wallet_master(&id, net)?;
-        let found = account_key(&key, net, &script, account);
-        key.private_key.non_secure_erase();
-        let a = found.map_err(invalid)?;
+        let coin = Coin::ALL
+            .into_iter()
+            .find(|c| c.id() == coin)
+            .ok_or_else(|| invalid(tr!("неизвестная сеть «{name}»", name = coin)))?;
+        let (seed, _) = self.wallet_seed(&id)?;
+        let a = account_key(&seed, coin, net, &script, account).map_err(invalid)?;
         Ok(Response::WalletAccount {
             xpub: a.xpub,
+            address: a.address,
             fingerprint: a.fingerprint,
             path: a.path,
         })
@@ -551,13 +603,54 @@ mod tests {
             "",
         )
         .unwrap();
-        let m = master(&seed, Network::Bitcoin).unwrap();
-        let a = account_key(&m, Network::Bitcoin, "segwit", 0).unwrap();
+        let a = account_key(&seed, Coin::Btc, Network::Bitcoin, "segwit", 0).unwrap();
         assert_eq!(a.path, "84'/0'/0'");
         assert_eq!(a.fingerprint, "73c5da0a");
         assert_eq!(
-            a.xpub,
-            "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V"
+            a.xpub.as_deref(),
+            Some(
+                "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V"
+            )
+        );
+        assert_eq!(a.address, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
+        // проверочная сеть: свой тип монеты и свой вид адреса
+        let t = account_key(&seed, Coin::Btc, Network::Testnet, "segwit", 0).unwrap();
+        assert_eq!(t.path, "84'/1'/0'");
+        assert!(t.address.starts_with("tb1q"), "{}", t.address);
+        assert!(account_key(&seed, Coin::Eth, Network::Testnet, "segwit", 0).is_err());
+    }
+
+    /// У каждой сети адрес из открытого ключа аккаунта совпадает с адресом из сида:
+    /// кошелёк считает адреса сам и не должен разойтись с Keywarden.
+    #[test]
+    fn every_network_gives_a_usable_account() {
+        use keywarden_core::wallet_derive::{default_path, derive, parse_xpub};
+        let seed = wallet_derive::seed_bytes(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "",
+        )
+        .unwrap();
+        for coin in Coin::ALL {
+            let a = account_key(&seed, coin, Network::Bitcoin, "segwit", 0).unwrap();
+            let third = default_path(coin, Script::Segwit, 0, 2);
+            match &a.xpub {
+                None => assert_eq!(coin, Coin::Sol),
+                Some(x) => assert_eq!(
+                    parse_xpub(x)
+                        .unwrap()
+                        .address(coin, Script::Segwit, 0, 2)
+                        .unwrap(),
+                    derive(&seed, coin, Script::Segwit, &third).unwrap(),
+                    "{}",
+                    coin.id()
+                ),
+            }
+            assert!(!a.address.is_empty());
+        }
+        let eth = account_key(&seed, Coin::Eth, Network::Bitcoin, "segwit", 0).unwrap();
+        assert_eq!(
+            eth.address.to_lowercase(),
+            "0x9858effd232b4033e47d90003d41ec34ecaeda94"
         );
     }
 
@@ -587,6 +680,7 @@ mod tests {
         let r = d
             .handle(Request::WalletAccount {
                 id: id.clone(),
+                coin: "btc".into(),
                 network: "regtest".into(),
                 script: "segwit".into(),
                 account: 0,

@@ -548,10 +548,11 @@ impl Daemon {
             Request::LanReceive { code, dir } => return self.lan_receive(code, dir).await,
             Request::WalletAccount {
                 id,
+                coin,
                 network,
                 script,
                 account,
-            } => return self.wallet_account(id, network, script, account),
+            } => return self.wallet_account(id, coin, network, script, account),
             Request::WalletSign { id, network, psbt } => {
                 return self.wallet_sign(id, network, psbt).await;
             }
