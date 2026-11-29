@@ -954,4 +954,31 @@ mod tests {
             "временный файл не должен оставаться"
         );
     }
+
+    /// Запись, которую правили (есть история), переезжает в другую папку и в корзину:
+    /// сохранённая копия должна совпасть с базой в памяти, иначе запись файла отменяется.
+    #[test]
+    fn moved_entry_with_history_survives_save() {
+        use crate::model::{self, EntryPatch, FieldSet};
+        let title = |t: &str| EntryPatch {
+            set: vec![FieldSet::new("Title", t)],
+            ..Default::default()
+        };
+        let roundtrips = |db: &Database| {
+            let key = creds().key().unwrap();
+            let back = parse(&serialize(db, &key).unwrap(), &key).unwrap();
+            let mut mine = db.clone();
+            mine.remove_unused_attachments();
+            mine.rebuild_custom_icon_refs();
+            back == mine
+        };
+        let mut db = Database::new();
+        let id = model::create_entry(&mut db, &title("first")).unwrap();
+        model::update_entry(&mut db, &id, &title("second")).unwrap();
+        let folder = model::add_group(&mut db, None, "Folder").unwrap();
+        model::move_entry(&mut db, &id, &folder).unwrap();
+        assert!(roundtrips(&db), "после перемещения в папку");
+        model::delete_entry(&mut db, &id).unwrap();
+        assert!(roundtrips(&db), "после удаления в корзину");
+    }
 }

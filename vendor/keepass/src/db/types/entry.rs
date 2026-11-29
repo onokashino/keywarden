@@ -596,6 +596,13 @@ impl EntryMut<'_> {
         new_parent.entries.insert(my_id);
         self.parent = group_id;
         self.previous_parent_group = Some(previous_parent);
+        // Keywarden: historical versions live inside the entry and follow it; the parser gives
+        // them the entry's group, so a stale parent here made the saved copy differ from memory
+        if let Some(history) = self.history.as_mut() {
+            for version in &mut history.entries {
+                version.parent = group_id;
+            }
+        }
 
         Ok(())
     }

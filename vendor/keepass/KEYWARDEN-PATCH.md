@@ -61,3 +61,12 @@ seed, parameters). A save derives the key for a fresh seed, then Keywarden parse
 bytes back to verify them, which asked for the very same derivation again: every save paid for
 Argon2 twice. The second request is now answered from memory. `forget_derived_key()` wipes it;
 Keywarden calls it when the vault is locked. Test: `crypt::kdf::tests`.
+
+## 8. Перемещение записи с историей
+
+`EntryMut::move_to` менял группу у самой записи, а у её исторических версий оставлял прежнюю.
+Парсер же даёт версиям группу записи, поэтому после перемещения или удаления в корзину записи,
+которую хоть раз правили, сохранённая копия не совпадала с базой в памяти: Keywarden отменял
+запись файла («сохранённая копия не совпала с базой в памяти»). Теперь версии переезжают
+вместе с записью.
+Тест: `keywarden-core` `vault::tests::moved_entry_with_history_survives_save`.
