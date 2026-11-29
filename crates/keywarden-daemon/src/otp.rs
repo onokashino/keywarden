@@ -55,6 +55,32 @@ fn from_clipboard() -> Result<String, String> {
     Ok(text)
 }
 
+/// Правка «убрать 2FA»: и новое поле, и старые поля KeePassXC.
+fn without_otp() -> EntryPatch {
+    EntryPatch {
+        remove: vec![
+            fields::OTP.into(),
+            LEGACY_TOTP_SEED.into(),
+            LEGACY_TOTP_SETTINGS.into(),
+        ],
+        ..Default::default()
+    }
+}
+
+/// Папка записи (её id): новая запись создаётся рядом.
+fn e_group(db: &keepass::Database, id: &str) -> Option<String> {
+    let entry = model::parse_entry_id(id).ok()?;
+    model::groups(db)
+        .into_iter()
+        .find(|g| {
+            model::parse_group_id(&g.id)
+                .ok()
+                .and_then(|gid| db.group(gid))
+                .is_some_and(|g| g.entries().any(|e| e.id() == entry))
+        })
+        .map(|g| g.id)
+}
+
 impl Daemon {
     pub(crate) fn otp_preview(
         &self,
@@ -94,6 +120,96 @@ impl Daemon {
         self.mutate(move |db| model::update_entry(db, &id, &patch))
             .await?;
         Ok(Response::Ok)
+    }
+
+    /// Перенести 2FA из одной записи в другую (обе правки одной операцией).
+    pub(crate) async fn otp_move(
+        &self,
+        from: String,
+        to: String,
+        delete_source: bool,
+    ) -> Reply<Response> {
+        if from == to {
+            return Err(invalid(tr!("это одна и та же запись")));
+        }
+        self.mutate_r(move |db| {
+            let (uri, source_is_bare) = {
+                let entry = |id: &str| {
+                    db.entry(model::parse_entry_id(id).map_err(model_err)?)
+                        .ok_or_else(|| model_err(model::ModelError::EntryNotFound))
+                };
+                let (src, dst) = (entry(&from)?, entry(&to)?);
+                // чужой код молча не затираем
+                if Totp::from_entry(&dst).is_ok() {
+                    return Err(invalid(tr!(
+                        "у записи уже есть 2FA: сначала отделите или уберите её"
+                    )));
+                }
+                let t = Totp::from_entry(&src)
+                    .map_err(|e| Response::error(ErrorCode::NotFound, e.to_string()))?;
+                let uri = t.to_uri(
+                    dst.get(fields::TITLE).unwrap_or_default(),
+                    dst.get(fields::USERNAME).unwrap_or_default(),
+                );
+                let bare = src.get(fields::PASSWORD).unwrap_or_default().is_empty();
+                (uri.to_string(), bare)
+            };
+            let set = EntryPatch {
+                set: vec![FieldSet {
+                    name: fields::OTP.into(),
+                    value: Secret::new(uri),
+                    protected: Some(true),
+                }],
+                remove: vec![LEGACY_TOTP_SEED.into(), LEGACY_TOTP_SETTINGS.into()],
+                ..Default::default()
+            };
+            model::update_entry(db, &to, &set).map_err(model_err)?;
+            // запись с паролем остаётся: из неё убирается только код
+            if delete_source && source_is_bare {
+                model::delete_entry(db, &from).map_err(model_err)?;
+            } else {
+                model::update_entry(db, &from, &without_otp()).map_err(model_err)?;
+            }
+            Ok(())
+        })
+        .await?;
+        Ok(Response::Ok)
+    }
+
+    /// Отделить 2FA в новую запись «Название (2FA)» в той же папке.
+    pub(crate) async fn otp_detach(&self, id: String) -> Reply<Response> {
+        let new = self
+            .mutate_r(move |db| {
+                let (uri, summary) = {
+                    let e = db
+                        .entry(model::parse_entry_id(&id).map_err(model_err)?)
+                        .ok_or_else(|| model_err(model::ModelError::EntryNotFound))?;
+                    let t = Totp::from_entry(&e)
+                        .map_err(|e| Response::error(ErrorCode::NotFound, e.to_string()))?;
+                    let s = model::summary(&e);
+                    (t.to_uri(&s.title, &s.username).to_string(), s)
+                };
+                let group = e_group(db, &id);
+                let patch = EntryPatch {
+                    group,
+                    set: vec![
+                        FieldSet::new(fields::TITLE, format!("{} (2FA)", summary.title)),
+                        FieldSet::new(fields::USERNAME, summary.username),
+                        FieldSet::new(fields::URL, summary.url),
+                        FieldSet {
+                            name: fields::OTP.into(),
+                            value: Secret::new(uri),
+                            protected: Some(true),
+                        },
+                    ],
+                    ..Default::default()
+                };
+                let new = model::create_entry(db, &patch).map_err(model_err)?;
+                model::update_entry(db, &id, &without_otp()).map_err(model_err)?;
+                Ok(new)
+            })
+            .await?;
+        Ok(Response::Created { id: new })
     }
 
     pub(crate) fn otp_uri(&self, id: String) -> Reply<Response> {
@@ -170,5 +286,127 @@ mod tests {
             .unwrap();
         assert_eq!(scan_qr(&png).unwrap(), text);
         assert!(scan_qr(b"not an image").is_err());
+    }
+
+    #[tokio::test]
+    async fn two_factor_moves_between_entries_and_detaches() {
+        use keywarden_core::ipc::Request;
+        use keywarden_core::model::{EntryPatch, FieldSet};
+        let dir = tempfile::tempdir().unwrap();
+        let d = crate::state::tests::unlocked(dir.path()).await;
+        let add = |set: Vec<FieldSet>| {
+            let d = d.clone();
+            async move {
+                match d
+                    .handle(Request::Add {
+                        patch: EntryPatch {
+                            set,
+                            ..Default::default()
+                        },
+                    })
+                    .await
+                {
+                    Response::Created { id } => id,
+                    r => panic!("{r:?}"),
+                }
+            }
+        };
+        let account = add(vec![
+            FieldSet::new("Title", "Hetzner"),
+            FieldSet::new("UserName", "me@example.com"),
+            FieldSet::new("Password", "pw"),
+        ])
+        .await;
+        let set_code = |id: String, secret: &'static str| {
+            let d = d.clone();
+            async move {
+                let r = d
+                    .handle(Request::SetOtp {
+                        id,
+                        value: secret.into(),
+                    })
+                    .await;
+                assert!(matches!(r, Response::Ok), "{r:?}");
+            }
+        };
+        let code_only = add(vec![FieldSet::new("Title", "Hetzner")]).await;
+        set_code(code_only.clone(), "JBSWY3DPEHPK3PXP").await;
+        let has_code = |id: &str| d.handle(Request::Totp { id: id.to_string() });
+        assert!(matches!(has_code(&account).await, Response::Error { .. }));
+
+        // код переезжает в запись с паролем; запись, где был только он, уходит
+        let r = d
+            .handle(Request::OtpMove {
+                from: code_only.clone(),
+                to: account.clone(),
+                delete_source: true,
+            })
+            .await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        assert!(matches!(has_code(&account).await, Response::Totp { .. }));
+        // в корзину, а не насовсем: оттуда её можно вернуть
+        let Response::Entry { entry } = d
+            .handle(Request::Get {
+                id: code_only.clone(),
+                reveal: false,
+            })
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(entry.summary.group, "Recycle Bin");
+
+        // у записи с кодом чужой код не затирается
+        let other = add(vec![FieldSet::new("Title", "Другой")]).await;
+        set_code(other.clone(), "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ").await;
+        let r = d
+            .handle(Request::OtpMove {
+                from: other.clone(),
+                to: account.clone(),
+                delete_source: true,
+            })
+            .await;
+        assert!(matches!(r, Response::Error { .. }), "{r:?}");
+        assert!(matches!(has_code(&other).await, Response::Totp { .. }));
+
+        // отделение: код уходит в новую запись, пароль остаётся на месте
+        let Response::Created { id: split } = d
+            .handle(Request::OtpDetach {
+                id: account.clone(),
+            })
+            .await
+        else {
+            panic!()
+        };
+        assert!(matches!(has_code(&split).await, Response::Totp { .. }));
+        assert!(matches!(has_code(&account).await, Response::Error { .. }));
+        let Response::Entry { entry } = d
+            .handle(Request::Get {
+                id: split,
+                reveal: false,
+            })
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(entry.summary.title, "Hetzner (2FA)");
+        assert_eq!(entry.summary.username, "me@example.com");
+        // запись с паролем после переноса кода из неё не удаляется
+        let r = d
+            .handle(Request::OtpMove {
+                from: other,
+                to: account.clone(),
+                delete_source: true,
+            })
+            .await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
+        assert!(matches!(
+            d.handle(Request::Get {
+                id: account,
+                reveal: false
+            })
+            .await,
+            Response::Entry { .. }
+        ));
     }
 }

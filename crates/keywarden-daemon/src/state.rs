@@ -605,6 +605,12 @@ impl Daemon {
             } => return self.otp_preview(input, issuer, account),
             Request::SetOtp { id, value } => return self.set_otp(id, value).await,
             Request::OtpUri { id } => return self.otp_uri(id),
+            Request::OtpMove {
+                from,
+                to,
+                delete_source,
+            } => return self.otp_move(from, to, delete_source).await,
+            Request::OtpDetach { id } => return self.otp_detach(id).await,
             Request::OtpScan { path } => return self.otp_scan(path).await,
             Request::ExportTwoFas { path } => return self.export_twofas(path).await,
             Request::Health { breaches } => return self.health(breaches).await,

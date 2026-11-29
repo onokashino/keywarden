@@ -253,6 +253,19 @@ pub enum Request {
         id: String,
         value: Secret,
     },
+    /// Перенести 2FA из записи `from` в запись `to`: код появляется у `to` и убирается у
+    /// `from`. `delete_source`: запись-источник, в которой был только код (без пароля),
+    /// уходит в корзину.
+    OtpMove {
+        from: String,
+        to: String,
+        #[serde(default)]
+        delete_source: bool,
+    },
+    /// Отделить 2FA записи в новую запись рядом; ответ `Created` с её id
+    OtpDetach {
+        id: String,
+    },
     /// Ссылка otpauth:// записи для QR-кода (перенос на телефон); содержит секрет
     OtpUri {
         id: String,
@@ -779,6 +792,8 @@ impl Request {
             Self::OtpPreview { .. } => "otp_preview",
             Self::SetOtp { .. } => "set_otp",
             Self::OtpUri { .. } => "otp_uri",
+            Self::OtpMove { .. } => "otp_move",
+            Self::OtpDetach { .. } => "otp_detach",
             Self::OtpScan { .. } => "otp_scan",
             Self::ExportTwoFas { .. } => "export_2fas",
             Self::Health { .. } => "health",
