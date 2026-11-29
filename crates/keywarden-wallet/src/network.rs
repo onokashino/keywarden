@@ -420,8 +420,8 @@ impl WalletWindow {
         let current = chains::script(n.coin, &prefs.script);
         ui::panel(&theme)
             .child(ui::section(
-                tr!("Счёт"),
-                tr!("Меняйте, только если кошелёк раньше жил в другой программе с другими настройками"),
+                tr!("Вид адреса и счёт"),
+                tr!("Нужны, когда кошелёк перенесён из другой программы и его деньги лежат на адресах другого вида или счёта"),
                 &theme,
             ))
             .when(n.coin.has_scripts(), |p| {
@@ -520,7 +520,7 @@ impl WalletWindow {
             Balance::Ready(f) => f.addresses.iter().filter(|a| a.used).count(),
             _ => 0,
         };
-        let mut tabs = vec![
+        let tabs = vec![
             (Some(IconName::QrCode), tr!("Получить").to_string()),
             (
                 Some(IconName::List),
@@ -531,10 +531,6 @@ impl WalletWindow {
                 },
             ),
         ];
-        // у Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
-        if coin != Coin::Sol {
-            tabs.push((Some(IconName::SlidersHorizontal), tr!("Счёт").to_string()));
-        }
         let section = self.section.min(tabs.len() - 1);
         let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
@@ -554,8 +550,28 @@ impl WalletWindow {
                 .when_some(faucet, |d, url| {
                     d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                 }),
-            1 => d.child(self.addresses_panel(n, cx).flex_shrink_0()),
-            _ => d.child(self.params_panel(n, cx).flex_shrink_0()),
+            // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
+            // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
+            _ => d
+                .child(self.addresses_panel(n, cx).flex_shrink_0())
+                .when(coin != Coin::Sol && !self.advanced, |d| {
+                    d.child(
+                        h_flex().flex_shrink_0().child(
+                            Button::new("advanced")
+                                .ghost()
+                                .small()
+                                .icon(IconName::SlidersHorizontal)
+                                .label(tr!("Кошелёк из другой программы: вид адреса и счёт"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.advanced = true;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                })
+                .when(coin != Coin::Sol && self.advanced, |d| {
+                    d.child(self.params_panel(n, cx).flex_shrink_0())
+                }),
         })
         .child(div().flex_shrink_0().h(px(8.)))
     }

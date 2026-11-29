@@ -407,7 +407,6 @@
   "Ключи и сид-фразы хранит Keywarden. Кошелёк получает их на экран только после PIN или мастер-пароля": "Keywarden keeps the keys and seed phrases. The wallet gets them on screen only after the PIN or master password",
   "Кошелёк выходит в сеть только через Tor. О каждом адресе сервер спрашивается отдельной цепочкой": "The wallet reaches the network only over Tor. Each address is queried over its own circuit",
   "Личность": "Identity",
-  "Меняйте, только если кошелёк раньше жил в другой программе с другими настройками": "Change this only if the wallet used to live in another app with different settings",
   "На бумагу, по порядку. Кто знает эти слова, тот владеет деньгами": "On paper, in order. Whoever knows these words owns the money",
   "Например, Основной": "For example, Main",
   "Настройки кошелька": "Wallet settings",
@@ -448,7 +447,6 @@
   "Список появится, когда ответит сеть": "The list appears once the network replies",
   "Спрашиваю Keywarden": "Asking Keywarden",
   "Суммы": "Amounts",
-  "Счёт": "Account",
   "У этой сети адрес постоянный. Для отдельных поступлений заведите ещё один": "This network uses a permanent address. Add another one for separate incoming payments",
   "Фраза из другой программы или с бумаги. Она сохранится в Keywarden": "A phrase from another app or from paper. It will be saved in Keywarden",
   "Фраза не распознана": "The phrase was not recognised",
@@ -551,5 +549,8 @@
   "обновлено в {time}": "updated at {time}",
   "открыть сеть": "open network",
   "скрыть суммы": "hide amounts",
-  "справка": "help"
+  "справка": "help",
+  "Вид адреса и счёт": "Address type and account",
+  "Нужны, когда кошелёк перенесён из другой программы и его деньги лежат на адресах другого вида или счёта": "Needed when the wallet came from another app and its money sits on addresses of another type or account",
+  "Кошелёк из другой программы: вид адреса и счёт": "Wallet from another app: address type and account"
 }

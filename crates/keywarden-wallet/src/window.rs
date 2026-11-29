@@ -120,8 +120,10 @@ pub struct WalletWindow {
     pub(crate) coin: Coin,
     /// открыта страница сети, а не главная с карточками
     pub(crate) asset: bool,
-    /// вкладка страницы сети: получение, адреса, счёт
+    /// вкладка страницы сети: получение, адреса
     pub(crate) section: usize,
+    /// раскрыты редкие настройки сети: вид адреса и счёт
+    pub(crate) advanced: bool,
     /// вкладка списка адресов: 0 приём, 1 сдача
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
@@ -159,6 +161,7 @@ impl WalletWindow {
             coin: Coin::Btc,
             asset: false,
             section: 0,
+            advanced: false,
             tab: 0,
             receive_at: None,
             copied: None,
@@ -637,14 +640,14 @@ impl WalletWindow {
         if self.network(coin).is_some() {
             self.asset = true;
             self.section = 0;
+            self.advanced = false;
             self.focus_network(coin, cx);
         }
     }
 
-    /// Следующая вкладка страницы сети (у Solana вкладки «Счёт» нет).
+    /// Следующая вкладка страницы сети.
     pub(crate) fn step_section(&mut self, cx: &mut Context<Self>) {
-        let count = if self.coin == Coin::Sol { 2 } else { 3 };
-        self.section = (self.section + 1) % count;
+        self.section = (self.section + 1) % 2;
         cx.notify();
     }
 
@@ -665,9 +668,6 @@ impl WalletWindow {
             return;
         };
         let next = self.networks[(at as isize + by).rem_euclid(n) as usize].coin;
-        if next == Coin::Sol {
-            self.section = self.section.min(1);
-        }
         self.focus_network(next, cx);
     }
 
