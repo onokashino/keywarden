@@ -4,6 +4,7 @@
 //! аккаунта (адреса, баланс) и просит демон подписать транзакцию, а тот показывает человеку,
 //! куда и сколько уходит.
 
+mod acctui;
 mod advice;
 mod btc;
 mod chains;
@@ -117,6 +118,17 @@ fn probe(args: &[String]) -> i32 {
                 used,
                 asked.elapsed().as_secs_f32()
             );
+            // у Solana: сеть сама проверяет собранный перевод, без подписи и отправки
+            if coin == Coin::Sol {
+                let to = "11111111111111111111111111111112";
+                match acctui::sol_simulate(&*tor, &server, what, to, 1_000_000) {
+                    Ok(verdict) => println!("transfer check by the network: {verdict}"),
+                    Err(e) => {
+                        eprintln!("transfer check: {e}");
+                        return 1;
+                    }
+                }
+            }
             // у Ethereum и BNB: счёт, цена газа и известные токены на адресе
             if matches!(coin, Coin::Eth | Coin::Bnb) {
                 let chain = keywarden_core::evm::chain_id(coin == Coin::Bnb, test);

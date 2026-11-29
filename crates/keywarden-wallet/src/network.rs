@@ -555,6 +555,7 @@ impl WalletWindow {
             2 if matches!(coin, Coin::Eth | Coin::Bnb) => {
                 d.child(self.evm_panel(n, cx).flex_shrink_0())
             }
+            2 if coin == Coin::Sol => d.child(self.acct_panel(n, cx).flex_shrink_0()),
             2 => d.child(self.send_panel(n, cx).flex_shrink_0()),
             // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
             // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»

@@ -132,6 +132,8 @@ pub struct WalletWindow {
     pub(crate) send: Option<crate::sendui::SendForm>,
     /// то же для Ethereum и BNB: там перевод устроен иначе (счёт, а не монеты)
     pub(crate) evm: Option<crate::evmui::EvmForm>,
+    /// и для Solana: простой перевод монеты со счёта
+    pub(crate) acct: Option<crate::acctui::AcctForm>,
     /// вкладка списка адресов: 0 приём, 1 сдача
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
@@ -176,6 +178,7 @@ impl WalletWindow {
             advanced: false,
             send: None,
             evm: None,
+            acct: None,
             tab: 0,
             receive_at: None,
             copied: None,
@@ -325,6 +328,7 @@ impl WalletWindow {
         self.config.save();
         self.send = None;
         self.evm = None;
+        self.acct = None;
         self.epoch += 1;
         self.receive_at = None;
         self.copied = None;
@@ -346,6 +350,7 @@ impl WalletWindow {
         self.asset = false;
         self.send = None;
         self.evm = None;
+        self.acct = None;
         self.copied = None;
         self.receive_at = None;
         self.tab = 0;
@@ -677,6 +682,8 @@ impl WalletWindow {
         if section == 2 {
             if matches!(self.coin, Coin::Eth | Coin::Bnb) {
                 self.open_evm(window, cx);
+            } else if self.coin == Coin::Sol {
+                self.open_acct(window, cx);
             } else {
                 self.open_send(window, cx);
             }
@@ -690,6 +697,7 @@ impl WalletWindow {
             self.coin = coin;
             self.send = None;
             self.evm = None;
+            self.acct = None;
             self.receive_at = None;
             self.copied = None;
             self.tab = 0;
