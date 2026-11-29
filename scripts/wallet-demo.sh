@@ -3,7 +3,8 @@
 # directory under a temp dir, removed on exit. Needs a Wayland session, internet access (Tor)
 # and debug binaries: cargo build -p keywarden-daemon -p keywarden-cli -p keywarden-wallet
 #
-# The master password of the throwaway vault is "demo" (asked before a seed phrase is shown).
+# The master password of the throwaway vault is "demo": the wallet asks for it to unlock
+# and before it shows a seed phrase.
 # SEED="twelve words ..." sh scripts/wallet-demo.sh   # watch your own phrase instead of the test one
 set -eu
 B=${BIN:-${CARGO_TARGET_DIR:-target}/debug}
@@ -25,4 +26,6 @@ trap 'kill $DPID 2>/dev/null || true; rm -rf "$D"' EXIT
 for i in $(seq 50); do [ -S "$D/run/keywarden/daemon.sock" ] && break; sleep 0.1; done
 echo demo | "$B/kw" new --password-stdin "$D/demo.kdbx" >/dev/null
 "$B/kw" add --type wallet --title "Demo wallet" --field "Seed=$SEED" >/dev/null
+# start locked: the wallet asks for the master password itself
+"$B/kw" lock >/dev/null
 "$B/keywarden-wallet"
