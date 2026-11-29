@@ -47,7 +47,7 @@ pub fn script_id(s: Script) -> &'static str {
 
 /// Сети, из которых кошелёк уже умеет отправлять: их переводы Keywarden проверяет сам.
 pub fn sendable(coin: Coin) -> bool {
-    matches!(coin, Coin::Btc | Coin::Ltc)
+    matches!(coin, Coin::Btc | Coin::Ltc | Coin::Eth | Coin::Bnb)
 }
 
 /// У этих сетей каждый платёж идёт на новый адрес, а баланс собирается обходом адресов.
@@ -379,6 +379,30 @@ fn post(agents: Agents, key: &str, url: &str, body: Value) -> Result<Value, Stri
     attempt(agents, circuit(key, url), |a| {
         a.post(url).send_json(body.clone())
     })
+}
+
+/// Запрос JSON-RPC (Ethereum, BNB): ответ это поле `result`, ошибка сети приходит словами.
+pub fn rpc(
+    net: &dyn Net,
+    key: &str,
+    server: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    let reply = post(
+        &|k| net.agent(k),
+        key,
+        server.trim_end_matches('/'),
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+    )?;
+    if let Some(message) = reply["error"]["message"].as_str() {
+        tracing::debug!("{method}: {message}");
+        return Err(tr!("сеть отклонила запрос: {reason}", reason = message));
+    }
+    match &reply["result"] {
+        Value::Null => Err(unexpected()),
+        result => Ok(result.clone()),
+    }
 }
 
 fn unexpected() -> String {

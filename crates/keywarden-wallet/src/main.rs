@@ -10,6 +10,7 @@ mod chains;
 mod config;
 mod create;
 mod electrum;
+mod evmui;
 mod guide;
 mod network;
 mod seed;
@@ -116,8 +117,32 @@ fn probe(args: &[String]) -> i32 {
                 used,
                 asked.elapsed().as_secs_f32()
             );
+            // у Ethereum и BNB: счёт, цена газа и известные токены на адресе
+            if matches!(coin, Coin::Eth | Coin::Bnb) {
+                let chain = keywarden_core::evm::chain_id(coin == Coin::Bnb, test);
+                match evmui::prepare(&*tor, &server, chain, what) {
+                    Ok(r) => println!(
+                        "nonce {}  gas price {:.2} gwei  tokens: {}",
+                        r.nonce,
+                        r.gas_price as f64 / 1e9,
+                        r.tokens
+                            .iter()
+                            .map(|(t, v)| format!(
+                                "{} {}",
+                                keywarden_core::evm::units_text(*v, t.decimals),
+                                t.symbol
+                            ))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                    Err(e) => {
+                        eprintln!("account: {e}");
+                        return 1;
+                    }
+                }
+            }
             // заодно то, что нужно отправке: монеты к трате и комиссии
-            if chains::sendable(coin) {
+            if chains::sendable(coin) && chains::many_addresses(coin) {
                 let asked = std::time::Instant::now();
                 let path = match (test, coin) {
                     (true, _) => "84'/1'/0'",

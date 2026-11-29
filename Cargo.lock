@@ -5599,6 +5599,7 @@ dependencies = [
  "arti-client",
  "bitcoin",
  "chrono",
+ "data-encoding",
  "dirs 6.0.0",
  "electrum-client",
  "gpui-kit",

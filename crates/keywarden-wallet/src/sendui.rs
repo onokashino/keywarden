@@ -19,7 +19,7 @@ use keywarden_core::wallet_derive::Coin;
 use keywarden_kit::client::{self, CallError};
 use keywarden_kit::ui;
 
-enum Stage {
+pub(crate) enum Stage {
     Edit,
     /// идёт шаг перевода: что именно
     Busy(String),

@@ -29,6 +29,7 @@ electrum-client = { version = "0.25", default-features = false, features = ["pro
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 # сборка транзакций Bitcoin; подписывает их Keywarden, не кошелёк
 bitcoin = { version = "0.32", features = ["base64"] }
+data-encoding = "2"
 
 [dev-dependencies]
 tempfile = "3"

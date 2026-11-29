@@ -130,6 +130,8 @@ pub struct WalletWindow {
     pub(crate) advanced: bool,
     /// форма перевода открытой сети
     pub(crate) send: Option<crate::sendui::SendForm>,
+    /// то же для Ethereum и BNB: там перевод устроен иначе (счёт, а не монеты)
+    pub(crate) evm: Option<crate::evmui::EvmForm>,
     /// вкладка списка адресов: 0 приём, 1 сдача
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
@@ -173,6 +175,7 @@ impl WalletWindow {
             section: 0,
             advanced: false,
             send: None,
+            evm: None,
             tab: 0,
             receive_at: None,
             copied: None,
@@ -321,6 +324,7 @@ impl WalletWindow {
         self.config.testnet = on;
         self.config.save();
         self.send = None;
+        self.evm = None;
         self.epoch += 1;
         self.receive_at = None;
         self.copied = None;
@@ -341,6 +345,7 @@ impl WalletWindow {
         self.page = Page::Wallet;
         self.asset = false;
         self.send = None;
+        self.evm = None;
         self.copied = None;
         self.receive_at = None;
         self.tab = 0;
@@ -670,7 +675,11 @@ impl WalletWindow {
     ) {
         self.section = section;
         if section == 2 {
-            self.open_send(window, cx);
+            if matches!(self.coin, Coin::Eth | Coin::Bnb) {
+                self.open_evm(window, cx);
+            } else {
+                self.open_send(window, cx);
+            }
         }
         cx.notify();
     }
@@ -680,6 +689,7 @@ impl WalletWindow {
         if self.coin != coin {
             self.coin = coin;
             self.send = None;
+            self.evm = None;
             self.receive_at = None;
             self.copied = None;
             self.tab = 0;

@@ -623,5 +623,11 @@
   "сеть скрыта": "the network is hidden",
   "сумма слишком мала: сеть не передаст такой перевод": "the amount is too small: the network will not relay such a transfer",
   "сумма: число вроде 0.0015": "amount: a number like 0.0015",
-  "этот адрес из другой сети": "this address belongs to another network"
+  "этот адрес из другой сети": "this address belongs to another network",
+  "С адреса": "From address",
+  "Спрашиваю сеть о счёте и комиссии": "Asking the network about the account and the fee",
+  "Что": "What",
+  "не хватает {unit} на комиссию сети": "not enough {unit} for the network fee",
+  "сеть отклонила запрос: {reason}": "the network rejected the request: {reason}",
+  "столько этого токена на адресе нет": "the address does not hold that much of this token"
 }

@@ -1,0 +1,712 @@
+//! Вкладка «Отправить» у Ethereum и BNB Smart Chain: монета сети или известный токен.
+//! Кошелёк готовит транзакцию, Keywarden разбирает её сам, показывает в своём окне и
+//! подписывает, кошелёк отправляет подписанное в сеть.
+
+use crate::chains::{self, Net};
+use crate::sendui::Stage;
+use crate::shell::hug;
+use crate::window::*;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use gpui_kit_assets::IconName;
+use keywarden_core::evm::{self, Token, Tx};
+use keywarden_core::ipc::{KeySpec, Request, Response};
+use keywarden_core::secret::Secret;
+use keywarden_core::tr;
+use keywarden_core::wallet_derive::Coin;
+use keywarden_kit::client::{self, CallError};
+use keywarden_kit::ui;
+use serde_json::{Value, json};
+
+/// Газ обычного перевода монеты сети: величина задана самой сетью.
+const PLAIN_GAS: u64 = 21_000;
+/// Газ перевода токена до точной оценки: с запасом, чтобы итог в форме не занижался.
+const TOKEN_GAS: u64 = 80_000;
+/// Насколько цена газа выше рыночной на трёх скоростях, в процентах.
+const SPEED: [u128; 3] = [100, 115, 140];
+
+/// Что нужно знать о счёте перед переводом.
+#[derive(Debug, Clone)]
+pub(crate) struct Ready {
+    pub nonce: u64,
+    pub gas_price: u128,
+    pub balance: u128,
+    /// известные токены сети и сколько их на этом адресе
+    pub tokens: Vec<(Token, u128)>,
+}
+
+pub(crate) struct EvmForm {
+    to: Entity<InputState>,
+    amount: Entity<InputState>,
+    auth: Entity<InputState>,
+    /// 0: монета сети, дальше токены по порядку из `Ready`
+    asset: usize,
+    speed: usize,
+    all: bool,
+    /// адрес, с которого идёт перевод, и его номер в счёте
+    from: String,
+    index: u32,
+    ready: Option<Result<Ready, String>>,
+    stage: Stage,
+    error: Option<String>,
+    _subs: Vec<Subscription>,
+}
+
+fn hex_u128(v: &Value) -> Result<u128, String> {
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let text = v.as_str().ok_or_else(bad)?.trim_start_matches("0x");
+    // длинный ответ вызова контракта: число в последних 32 цифрах
+    let text = &text[text.len().saturating_sub(32)..];
+    if text.is_empty() {
+        return Ok(0);
+    }
+    u128::from_str_radix(text, 16).map_err(|_| bad())
+}
+
+pub(crate) fn prepare(
+    net: &dyn Net,
+    server: &str,
+    chain: u64,
+    from: &str,
+) -> Result<Ready, String> {
+    let ask = |method: &str, params: Value| chains::rpc(net, from, server, method, params);
+    let owner = evm::parse_address(from)?;
+    let mut tokens = vec![];
+    for token in evm::tokens(chain) {
+        // balanceOf(адрес)
+        let data = format!(
+            "0x70a08231{}{}",
+            "0".repeat(24),
+            data_encoding::HEXLOWER.encode(&owner)
+        );
+        let call = json!([{"to": token.contract, "data": data}, "latest"]);
+        // токен, о котором сервер не ответил, просто не предлагается к отправке
+        if let Ok(v) = ask("eth_call", call).and_then(|v| hex_u128(&v)) {
+            tokens.push((*token, v));
+        }
+    }
+    Ok(Ready {
+        nonce: hex_u128(&ask("eth_getTransactionCount", json!([from, "pending"]))?)? as u64,
+        gas_price: hex_u128(&ask("eth_gasPrice", json!([]))?)?,
+        balance: hex_u128(&ask("eth_getBalance", json!([from, "latest"]))?)?,
+        tokens,
+    })
+}
+
+/// Перевод, собранный из формы: сама транзакция и что показать в итоге.
+struct Planned {
+    tx: Tx,
+    /// сколько и чего получит адресат, словами
+    amount: String,
+    fee: u128,
+}
+
+impl WalletWindow {
+    fn evm_server(&self) -> String {
+        let (coin, test) = (self.coin, self.config.testnet);
+        self.config
+            .servers
+            .get(&chains::server_key(coin, test))
+            .cloned()
+            .unwrap_or_else(|| chains::default_server(coin, test).into())
+    }
+
+    fn evm_chain(&self) -> u64 {
+        evm::chain_id(self.coin == Coin::Bnb, self.config.testnet)
+    }
+
+    pub(crate) fn open_evm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.evm.is_some() {
+            return;
+        }
+        // перевод идёт с адреса, выбранного для получения (по умолчанию первый)
+        let index = self.receive_at.unwrap_or(0);
+        let Some(from) = self
+            .network(self.coin)
+            .and_then(|n| self.listed(n))
+            .and_then(|list| list.get(index as usize).cloned())
+        else {
+            return;
+        };
+        let to = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес получателя")));
+        let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.01"));
+        let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let subs = vec![
+            cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
+                if let (InputEvent::Change, Some(form)) = (ev, &mut this.evm) {
+                    form.all = false;
+                }
+                cx.notify();
+            }),
+            cx.subscribe_in(&auth, window, |this, _, ev: &InputEvent, _, cx| {
+                if let InputEvent::PressEnter { .. } = ev {
+                    this.evm_auth(cx);
+                }
+            }),
+        ];
+        to.update(cx, |i, cx| i.focus(window, cx));
+        self.input_focused = true;
+        self.evm = Some(EvmForm {
+            to,
+            amount,
+            auth,
+            asset: 0,
+            speed: 1,
+            all: false,
+            from,
+            index,
+            ready: None,
+            stage: Stage::Edit,
+            error: None,
+            _subs: subs,
+        });
+        self.evm_prepare(cx);
+    }
+
+    fn evm_prepare(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.evm else { return };
+        let (from, server, chain, tor, epoch) = (
+            form.from.clone(),
+            self.evm_server(),
+            self.evm_chain(),
+            self.tor.clone(),
+            self.epoch,
+        );
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let ready = cx
+                .background_spawn(async move { prepare(&*tor, &server, chain, &from) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let (true, Some(form)) = (this.epoch == epoch, &mut this.evm) {
+                    form.ready = Some(ready);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Что получится из введённого. `gas`: точная оценка газа, если она уже есть.
+    fn evm_plan(
+        &self,
+        form: &EvmForm,
+        gas: Option<u64>,
+        cx: &App,
+    ) -> Option<Result<Planned, String>> {
+        let Some(Ok(ready)) = &form.ready else {
+            return None;
+        };
+        let to = form.to.read(cx).value().trim().to_string();
+        let amount = form.amount.read(cx).value().trim().to_string();
+        if to.is_empty() || (amount.is_empty() && !form.all) {
+            return None;
+        }
+        let unit = chains::amount(0, self.coin, self.config.testnet)
+            .trim_start_matches("0 ")
+            .to_string();
+        Some((|| {
+            let to = evm::parse_address(&to)?;
+            let gas_price = ready.gas_price * SPEED[form.speed] / 100;
+            let short = || tr!("не хватает средств вместе с комиссией").to_string();
+            let base = Tx {
+                nonce: ready.nonce,
+                gas_price,
+                gas: PLAIN_GAS,
+                to,
+                value: 0,
+                data: vec![],
+                chain_id: self.evm_chain(),
+            };
+            if form.asset == 0 {
+                let fee = gas_price * u128::from(PLAIN_GAS);
+                let value = if form.all {
+                    ready
+                        .balance
+                        .checked_sub(fee)
+                        .filter(|v| *v > 0)
+                        .ok_or_else(short)?
+                } else {
+                    evm::parse_units(&amount, 18)?
+                };
+                if value
+                    .checked_add(fee)
+                    .is_none_or(|total| total > ready.balance)
+                {
+                    return Err(short());
+                }
+                return Ok(Planned {
+                    tx: Tx { value, ..base },
+                    amount: format!("{} {unit}", evm::units_text(value, 18)),
+                    fee,
+                });
+            }
+            let (token, have) = ready.tokens.get(form.asset - 1).ok_or_else(short)?;
+            let value = if form.all {
+                *have
+            } else {
+                evm::parse_units(&amount, token.decimals)?
+            };
+            let gas = gas.unwrap_or(TOKEN_GAS);
+            let fee = gas_price * u128::from(gas);
+            if value == 0 || value > *have {
+                return Err(tr!("столько этого токена на адресе нет").into());
+            }
+            // комиссия за перевод токена платится монетой сети
+            if fee > ready.balance {
+                return Err(tr!("не хватает {unit} на комиссию сети", unit = unit));
+            }
+            Ok(Planned {
+                tx: Tx {
+                    gas,
+                    to: evm::parse_address(token.contract)?,
+                    data: Tx::token_data(&to, value),
+                    ..base
+                },
+                amount: format!(
+                    "{} {}",
+                    evm::units_text(value, token.decimals),
+                    token.symbol
+                ),
+                fee,
+            })
+        })())
+    }
+
+    fn evm_submit(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.evm else { return };
+        if !matches!(form.stage, Stage::Edit) {
+            return;
+        }
+        let planned = match self.evm_plan(form, None, cx) {
+            Some(Ok(p)) => p,
+            Some(Err(e)) => return self.evm_fail(e, cx),
+            None => return self.evm_fail(tr!("Укажите адрес и сумму").into(), cx),
+        };
+        if planned.tx.data.is_empty() {
+            return self.evm_sign(planned.tx, cx);
+        }
+        // у перевода токена газ свой у каждого контракта: спрашиваем сеть и берём с запасом
+        let (server, tor, from, epoch) = (
+            self.evm_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.epoch,
+        );
+        self.evm_stage(Stage::Busy(tr!("Собираю перевод").into()), cx);
+        let tx = planned.tx.clone();
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let call = json!([{
+                "from": from,
+                "to": evm::address_text(&tx.to),
+                "data": format!("0x{}", data_encoding::HEXLOWER.encode(&tx.data)),
+            }]);
+            let gas = cx
+                .background_spawn(async move {
+                    chains::rpc(&*tor, &from, &server, "eth_estimateGas", call)
+                        .and_then(|v| hex_u128(&v))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                let Some(form) = &this.evm else { return };
+                let exact = match gas {
+                    Ok(g) => (g * 125 / 100) as u64,
+                    // сеть отказалась оценивать: такой перевод она и не выполнит
+                    Err(e) => return this.evm_fail(e, cx),
+                };
+                match this.evm_plan(form, Some(exact), cx) {
+                    Some(Ok(p)) => this.evm_sign(p.tx, cx),
+                    Some(Err(e)) => this.evm_fail(e, cx),
+                    None => this.evm_fail(tr!("Укажите адрес и сумму").into(), cx),
+                }
+            });
+        }));
+    }
+
+    /// Попросить Keywarden подписать: он покажет своё окно с получателем, суммой и комиссией.
+    fn evm_sign(&mut self, tx: Tx, cx: &mut Context<Self>) {
+        let (Some(id), Some(form)) = (self.selected.clone(), &self.evm) else {
+            return;
+        };
+        let payload = data_encoding::HEXLOWER.encode(&tx.payload());
+        let req = Request::EvmSign {
+            id: id.clone(),
+            coin: self.coin.id().into(),
+            test: self.config.testnet,
+            account: self.config.coin(&id, self.coin.id()).account,
+            index: form.index,
+            tx: payload.clone(),
+        };
+        self.evm_stage(
+            Stage::Busy(tr!("Подтвердите перевод в окне Keywarden").into()),
+            cx,
+        );
+        self.tasks
+            .push(client::call(cx, req, move |this, res, cx| match res {
+                Ok(Response::EvmSigned { raw }) => this.evm_broadcast(raw, cx),
+                Ok(_) => this.evm_fail(tr!("неожиданный ответ Keywarden").into(), cx),
+                // сначала PIN или мастер-пароль: собранный перевод ждёт
+                Err(CallError::NeedsAuth(_)) => {
+                    this.evm_stage(Stage::NeedAuth(payload.clone()), cx)
+                }
+                Err(e) => this.evm_fail(e.message(), cx),
+            }));
+    }
+
+    pub(crate) fn evm_auth(&mut self, cx: &mut Context<Self>) {
+        let pin_set = self.prefs.as_ref().is_some_and(|p| p.pin_set);
+        let Some(form) = &mut self.evm else { return };
+        let Stage::NeedAuth(payload) = &form.stage else {
+            return;
+        };
+        let text = form.auth.read(cx).value().to_string();
+        let Ok(bytes) = data_encoding::HEXLOWER.decode(payload.as_bytes()) else {
+            return;
+        };
+        let Ok(tx) = Tx::parse(&bytes) else { return };
+        if text.is_empty() {
+            return;
+        }
+        let secret = Secret::new(text);
+        let req = if pin_set {
+            Request::Elevate {
+                pin: Some(secret),
+                key: None,
+            }
+        } else {
+            Request::Elevate {
+                pin: None,
+                key: Some(KeySpec {
+                    password: Some(secret),
+                    ..Default::default()
+                }),
+            }
+        };
+        self.tasks
+            .push(client::call(cx, req, move |this, res, cx| match res {
+                Ok(_) => this.evm_sign(tx.clone(), cx),
+                Err(e) => {
+                    if let Some(form) = &mut this.evm {
+                        form.error = Some(e.message());
+                    }
+                    cx.notify();
+                }
+            }));
+    }
+
+    fn evm_broadcast(&mut self, raw: String, cx: &mut Context<Self>) {
+        let Some(form) = &self.evm else { return };
+        let (server, tor, from, coin) = (
+            self.evm_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.coin,
+        );
+        self.evm_stage(Stage::Busy(tr!("Отправляю в сеть").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let sent = cx
+                .background_spawn(async move {
+                    chains::rpc(
+                        &*tor,
+                        &from,
+                        &server,
+                        "eth_sendRawTransaction",
+                        json!([raw]),
+                    )
+                    .map(|v| v.as_str().unwrap_or_default().to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| match sent {
+                Ok(id) => {
+                    this.evm_stage(Stage::Done(id), cx);
+                    this.flash(tr!("Перевод отправлен"), cx);
+                    this.fetch(coin, true, cx);
+                }
+                Err(e) => this.evm_fail(e, cx),
+            });
+        }));
+    }
+
+    fn evm_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.evm {
+            form.stage = stage;
+            form.error = None;
+        }
+        cx.notify();
+    }
+
+    fn evm_fail(&mut self, error: String, cx: &mut Context<Self>) {
+        if let Some(form) = &mut self.evm {
+            form.stage = Stage::Edit;
+            form.error = Some(error);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn evm_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let test = self.config.testnet;
+        let panel = ui::panel(&theme).child(ui::section(
+            tr!("Отправить"),
+            tr!("Перевод показывает и подписывает Keywarden: сверьте в его окне адрес и сумму"),
+            &theme,
+        ));
+        let note = |text: String| {
+            div()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(text)
+        };
+        let Some(form) = &self.evm else {
+            return panel.child(note(tr!("Готовлю форму").into()));
+        };
+        if let Stage::Done(id) = &form.stage {
+            let copy = id.clone();
+            return panel
+                .child(ui::row(
+                    tr!("Отправлено"),
+                    div()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(id.clone()),
+                    &theme,
+                ))
+                .child(
+                    ui::footer(&theme)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr!(
+                                    "Сеть подтвердит перевод за время, которое зависит от комиссии"
+                                )),
+                        )
+                        .child(
+                            Button::new("evm-copy-id")
+                                .outline()
+                                .icon(IconName::Copy)
+                                .label(tr!("Скопировать номер"))
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                    this.flash(tr!("Номер перевода скопирован"), cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("evm-again")
+                                .primary()
+                                .label(tr!("Новый перевод"))
+                                .on_click(cx.listener(|this, _, w, cx| {
+                                    this.evm = None;
+                                    this.open_evm(w, cx);
+                                })),
+                        ),
+                );
+        }
+        let ready = match &form.ready {
+            None => return panel.child(note(tr!("Спрашиваю сеть о счёте и комиссии").into())),
+            Some(Err(e)) => {
+                return panel.child(
+                    h_flex()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(e.clone()),
+                        )
+                        .child(
+                            Button::new("evm-retry")
+                                .outline()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label(tr!("Повторить"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(form) = &mut this.evm {
+                                        form.ready = None;
+                                    }
+                                    this.evm_prepare(cx);
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+            Some(Ok(r)) => r,
+        };
+        let planned = self.evm_plan(form, None, cx);
+        let busy = matches!(form.stage, Stage::Busy(_) | Stage::NeedAuth(_));
+        let native = chains::amount(ready.balance, n.coin, test);
+        // что отправлять: монета сети и токены, которые на адресе есть
+        let mut assets = vec![(None, native)];
+        assets.extend(ready.tokens.iter().map(|(t, have)| {
+            (
+                None,
+                format!("{} {}", evm::units_text(*have, t.decimals), t.symbol),
+            )
+        }));
+        let speeds = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")];
+        let summary = match &planned {
+            Some(Ok(p)) => Some(format!(
+                "{} · {}",
+                tr!("получателю {amount}", amount = p.amount),
+                tr!("комиссия {fee}", fee = chains::amount(p.fee, n.coin, test)),
+            )),
+            _ => None,
+        };
+        let trouble = form.error.clone().or(match &planned {
+            Some(Err(e)) => Some(e.clone()),
+            _ => None,
+        });
+        let panel = panel
+            .child(ui::row(
+                tr!("С адреса"),
+                div()
+                    .text_sm()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.muted_foreground)
+                    .child(form.from.clone()),
+                &theme,
+            ))
+            .when(assets.len() > 1, |p| {
+                p.child(ui::row(
+                    tr!("Что"),
+                    hug(ui::segmented(
+                        "evm-asset",
+                        assets,
+                        form.asset,
+                        cx,
+                        |this, ix, _, cx| {
+                            if let Some(form) = &mut this.evm {
+                                form.asset = ix;
+                                form.all = false;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                    &theme,
+                ))
+            })
+            .child(ui::row(tr!("Кому"), Input::new(&form.to), &theme))
+            .child(ui::row(
+                tr!("Сумма"),
+                h_flex()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(Input::new(&form.amount)))
+                    .child(
+                        Button::new("evm-all")
+                            .when(form.all, |b| b.primary())
+                            .when(!form.all, |b| b.outline())
+                            .label(tr!("Всё"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(form) = &mut this.evm {
+                                    form.all = !form.all;
+                                }
+                                cx.notify();
+                            })),
+                    ),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Скорость"),
+                hug(ui::segmented(
+                    "evm-speed",
+                    speeds.iter().map(|s| (None, s.to_string())).collect(),
+                    form.speed,
+                    cx,
+                    |this, ix, _, cx| {
+                        if let Some(form) = &mut this.evm {
+                            form.speed = ix;
+                        }
+                        cx.notify();
+                    },
+                )),
+                &theme,
+            ))
+            .when_some(summary, |p, text| {
+                p.child(ui::row(
+                    tr!("Итого"),
+                    div()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(text),
+                    &theme,
+                ))
+            })
+            .when(matches!(form.stage, Stage::NeedAuth(_)), |p| {
+                p.child(ui::row(
+                    tr!("PIN или мастер-пароль"),
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&form.auth)))
+                        .child(
+                            Button::new("evm-auth")
+                                .primary()
+                                .label(tr!("Подтвердить"))
+                                .on_click(cx.listener(|this, _, _, cx| this.evm_auth(cx))),
+                        ),
+                    &theme,
+                ))
+            });
+        let status = match (&form.stage, trouble) {
+            (Stage::Busy(what), _) => Some((what.clone(), theme.muted_foreground)),
+            (Stage::NeedAuth(_), None) => Some((
+                tr!("Keywarden просит подтвердить, что это вы").to_string(),
+                theme.muted_foreground,
+            )),
+            (_, Some(e)) => Some((e, theme.danger)),
+            _ => None,
+        };
+        panel.child(
+            ui::footer(&theme)
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .when_some(status, |d, (text, color)| {
+                            d.child(div().text_xs().text_color(color).child(text))
+                        }),
+                )
+                .child(
+                    Button::new("evm-submit")
+                        .primary()
+                        .icon(IconName::ExternalLink)
+                        .label(tr!("Отправить"))
+                        .loading(matches!(form.stage, Stage::Busy(_)))
+                        .disabled(busy || !matches!(planned, Some(Ok(_))))
+                        .on_click(cx.listener(|this, _, _, cx| this.evm_submit(cx))),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::hex_u128;
+    use serde_json::json;
+
+    #[test]
+    fn numbers_from_the_node() {
+        assert_eq!(hex_u128(&json!("0x0")), Ok(0));
+        assert_eq!(hex_u128(&json!("0x")), Ok(0));
+        assert_eq!(hex_u128(&json!("0x5208")), Ok(21_000));
+        // ответ вызова контракта: 32 байта, число в конце
+        let word = format!("0x{}{}", "0".repeat(56), "00bebc20");
+        assert_eq!(hex_u128(&json!(word)), Ok(12_500_000));
+        assert!(hex_u128(&json!(12)).is_err());
+        assert!(hex_u128(&json!("0xzz")).is_err());
+    }
+}

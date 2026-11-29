@@ -552,6 +552,9 @@ impl WalletWindow {
                 .when_some(faucet, |d, url| {
                     d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                 }),
+            2 if matches!(coin, Coin::Eth | Coin::Bnb) => {
+                d.child(self.evm_panel(n, cx).flex_shrink_0())
+            }
             2 => d.child(self.send_panel(n, cx).flex_shrink_0()),
             // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
             // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
