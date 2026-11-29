@@ -536,6 +536,12 @@ impl WalletWindow {
         if chains::sendable(coin) {
             tabs.push((Some(IconName::ExternalLink), tr!("Отправить").to_string()));
         }
+        if coin == Coin::Tron {
+            tabs.push((
+                Some(IconName::SlidersHorizontal),
+                tr!("Ресурсы").to_string(),
+            ));
+        }
         if self.has_history(coin) {
             tabs.push((Some(IconName::RotateCcwClock), tr!("История").to_string()));
             tabs.push((Some(IconName::Globe), tr!("Связи").to_string()));
@@ -556,6 +562,7 @@ impl WalletWindow {
                 .when_some(faucet, |d, url| {
                     d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                 }),
+            3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
             3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
             4 => d.child(self.links_panel(n, cx).flex_shrink_0()),
             2 if matches!(coin, Coin::Eth | Coin::Bnb) => {

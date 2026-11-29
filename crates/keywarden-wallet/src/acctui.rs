@@ -5,6 +5,7 @@
 
 use crate::chains::{self, Net};
 use crate::sendui::Stage;
+use crate::tronres::{self, Resources};
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
@@ -27,19 +28,26 @@ type Planned = (String, u128, Option<tron::Token>);
 pub(crate) struct AcctForm {
     to: Entity<InputState>,
     amount: Entity<InputState>,
-    auth: Entity<InputState>,
+    pub(crate) auth: Entity<InputState>,
     all: bool,
     /// адрес, с которого идёт перевод, и его номер
-    from: String,
+    pub(crate) from: String,
     index: u32,
     /// сколько на адресе, в минимальных единицах
-    balance: Option<Result<u128, String>>,
+    pub(crate) balance: Option<Result<u128, String>>,
+    /// ресурсы адреса TRON: от них зависит, сколько TRX сгорит на переводе
+    pub(crate) resources: Option<Result<Resources, String>>,
+    /// вкладка «Ресурсы»: сколько TRX заморозить или разморозить и ради какого ресурса
+    pub(crate) stake_amount: Entity<InputState>,
+    pub(crate) stake_energy: bool,
+    /// сейчас подписывается не перевод, а операция с замороженными TRX
+    pub(crate) staking: bool,
     /// 0: монета сети; дальше токены TRON по порядку из `tokens`
     asset: usize,
     /// известные токены и сколько их на адресе (приходят от сети после открытия формы)
     tokens: Vec<(tron::Token, u128)>,
-    stage: Stage,
-    error: Option<String>,
+    pub(crate) stage: Stage,
+    pub(crate) error: Option<String>,
     _subs: Vec<Subscription>,
 }
 
@@ -48,8 +56,8 @@ fn decimals(coin: Coin) -> u32 {
     if coin == Coin::Sol { 9 } else { 6 }
 }
 
-/// Запас на комиссию TRON, sun: сколько сеть спишет, зависит от ресурсов адреса и заранее
-/// точно не известно. С таким запасом перевод проходит и на новый адрес.
+/// Запас на комиссию TRON, sun, пока ресурсы адреса не известны. Столько же сеть берёт за
+/// перевод на новый адрес: 1 TRX за его создание и до 0.1 TRX за место в блоке.
 const TRON_RESERVE: u64 = 1_100_000;
 
 /// Сколько уйдёт на комиссию сверх суммы (у TRON это верхняя оценка).
@@ -103,9 +111,6 @@ pub(crate) fn tron_raw(
     Ok(hex.to_lowercase())
 }
 
-/// Сколько sun сеть может списать за перевод токена, не больше: 30 TRX. Обычно уходит меньше.
-const TOKEN_FEE_LIMIT: u64 = 30_000_000;
-
 /// Аргументы вызова контракта: адрес (без служебного байта) и число, по 32 байта.
 fn abi_address(address: &str) -> Result<String, String> {
     let a = tron::parse_address(address)?;
@@ -157,6 +162,7 @@ pub(crate) fn tron_token_raw(
     to: &str,
     contract: &str,
     amount: u128,
+    fee_limit: u64,
 ) -> Result<String, String> {
     let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
     let reply = chains::post_json(
@@ -171,7 +177,7 @@ pub(crate) fn tron_token_raw(
             "contract_address": contract,
             "function_selector": "transfer(address,uint256)",
             "parameter": format!("{}{amount:064x}", abi_address(to)?),
-            "fee_limit": TOKEN_FEE_LIMIT,
+            "fee_limit": fee_limit,
             "call_value": 0,
             "visible": true,
         }),
@@ -192,7 +198,7 @@ pub(crate) fn tron_token_raw(
         || t.to != tron::parse_address(to)?
         || t.contract != tron::parse_address(contract)?
         || t.amount != amount
-        || t.fee_limit > TOKEN_FEE_LIMIT
+        || t.fee_limit > fee_limit
     {
         return Err(tr!("сервер собрал не тот перевод: отправка остановлена").into());
     }
@@ -256,7 +262,7 @@ pub(crate) fn sol_simulate(
 }
 
 impl WalletWindow {
-    fn acct_server(&self) -> String {
+    pub(crate) fn acct_server(&self) -> String {
         let (coin, test) = (self.coin, self.config.testnet);
         self.config
             .servers
@@ -281,6 +287,7 @@ impl WalletWindow {
         let to = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес получателя")));
         let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.1"));
         let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let stake_amount = cx.new(|cx| InputState::new(window, cx).placeholder("100"));
         let subs = vec![
             cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
@@ -295,8 +302,10 @@ impl WalletWindow {
                 }
             }),
         ];
-        to.update(cx, |i, cx| i.focus(window, cx));
-        self.input_focused = true;
+        if self.section == 2 {
+            to.update(cx, |i, cx| i.focus(window, cx));
+            self.input_focused = true;
+        }
         // баланс адреса уже известен из обхода сети
         let balance = match self.network(self.coin).map(|n| &n.balance) {
             Some(Balance::Ready(f)) => f
@@ -314,6 +323,10 @@ impl WalletWindow {
             from,
             index,
             balance,
+            resources: None,
+            stake_amount,
+            stake_energy: true,
+            staking: false,
             asset: 0,
             tokens: vec![],
             stage: Stage::Edit,
@@ -322,6 +335,7 @@ impl WalletWindow {
         });
         if self.coin == Coin::Tron {
             self.acct_tokens(cx);
+            self.load_resources(cx);
         }
         cx.notify();
     }
@@ -375,7 +389,11 @@ impl WalletWindow {
                 }
                 return Ok((to, value, Some(*token)));
             }
-            let fee = u128::from(fee(self.coin));
+            // у TRON с известными ресурсами комиссия считается точно
+            let fee = match &form.resources {
+                Some(Ok(r)) => u128::from(r.burn_for_transfer()),
+                _ => u128::from(fee(self.coin)),
+            };
             let value = if form.all {
                 balance
                     .checked_sub(fee)
@@ -408,19 +426,55 @@ impl WalletWindow {
             self.epoch,
             self.coin,
         );
+        let (all, test) = (form.all, self.config.testnet);
+        let balance = match &form.balance {
+            Some(Ok(b)) => u64::try_from(*b).unwrap_or(u64::MAX),
+            _ => 0,
+        };
+        if let Some(form) = &mut self.acct {
+            form.staking = false;
+        }
         self.acct_stage(Stage::Busy(tr!("Собираю перевод").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let message = cx
                 .background_spawn(async move {
-                    let coins = u64::try_from(value)
-                        .map_err(|_| tr!("не хватает средств вместе с комиссией").to_string());
-                    match (coin, token) {
-                        (Coin::Sol, _) => sol_message(&*tor, &server, &from, &to, coins?),
-                        (_, None) => tron_raw(&*tor, &server, &from, &to, coins?),
-                        (_, Some(t)) => {
-                            tron_token_raw(&*tor, &server, &from, &to, t.contract, value)
-                        }
+                    let short = || tr!("не хватает средств вместе с комиссией").to_string();
+                    let coins = u64::try_from(value).map_err(|_| short());
+                    if coin == Coin::Sol {
+                        return sol_message(&*tor, &server, &from, &to, coins?);
                     }
+                    // ресурсы восстанавливаются и тратятся: перед переводом они спрашиваются заново
+                    let r = tronres::load(&*tor, &server, &from)?;
+                    let Some(t) = token else {
+                        let fee = if tronres::is_new(&*tor, &server, &from, &to)? {
+                            TRON_RESERVE
+                        } else {
+                            r.burn_for_transfer()
+                        };
+                        let amount = if all {
+                            balance.saturating_sub(fee)
+                        } else {
+                            coins?
+                        };
+                        if amount == 0 || amount.saturating_add(fee) > balance {
+                            return Err(short());
+                        }
+                        return tron_raw(&*tor, &server, &from, &to, amount);
+                    };
+                    let parameter = format!("{}{value:064x}", abi_address(&to)?);
+                    let energy =
+                        tronres::token_energy(&*tor, &server, &from, t.contract, &parameter)?;
+                    // без TRX на комиссию сеть отменит перевод, а комиссию всё равно возьмёт
+                    let burn = r.burn_for_token(energy);
+                    if burn > balance {
+                        return Err(tr!(
+                            "не хватает TRX на комиссию: нужно около {fee}",
+                            fee = chains::amount(u128::from(burn), coin, test)
+                        ));
+                    }
+                    // потолок с запасом: расход энергии может немного вырасти к моменту отправки
+                    let limit = (energy * r.energy_price * 6 / 5).max(1_000_000);
+                    tron_token_raw(&*tor, &server, &from, &to, t.contract, value, limit)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -435,7 +489,7 @@ impl WalletWindow {
         }));
     }
 
-    fn acct_sign(&mut self, message: String, cx: &mut Context<Self>) {
+    pub(crate) fn acct_sign(&mut self, message: String, cx: &mut Context<Self>) {
         let (Some(id), Some(form)) = (self.selected.clone(), &self.acct) else {
             return;
         };
@@ -456,10 +510,7 @@ impl WalletWindow {
                 raw: message.clone(),
             }
         };
-        self.acct_stage(
-            Stage::Busy(tr!("Подтвердите перевод в окне Keywarden").into()),
-            cx,
-        );
+        self.acct_stage(Stage::Busy(tr!("Подтвердите в окне Keywarden").into()), cx);
         self.tasks
             .push(client::call(cx, req, move |this, res, cx| match res {
                 Ok(Response::SolSigned { raw } | Response::TronSigned { raw }) => {
@@ -513,11 +564,12 @@ impl WalletWindow {
 
     fn acct_broadcast(&mut self, raw: String, cx: &mut Context<Self>) {
         let Some(form) = &self.acct else { return };
-        let (server, tor, from, coin) = (
+        let (server, tor, from, coin, staking) = (
             self.acct_server(),
             self.tor.clone(),
             form.from.clone(),
             self.coin,
+            form.staking,
         );
         self.acct_stage(Stage::Busy(tr!("Отправляю в сеть").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
@@ -555,6 +607,15 @@ impl WalletWindow {
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match sent {
+                Ok(_) if staking => {
+                    this.acct_stage(Stage::Edit, cx);
+                    this.flash(
+                        tr!("Отправлено: ресурсы обновятся через несколько секунд"),
+                        cx,
+                    );
+                    this.fetch(coin, true, cx);
+                    this.reload_resources_soon(cx);
+                }
                 Ok(id) => {
                     this.acct_stage(Stage::Done(id), cx);
                     this.flash(tr!("Перевод отправлен"), cx);
@@ -565,7 +626,7 @@ impl WalletWindow {
         }));
     }
 
-    fn acct_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+    pub(crate) fn acct_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.acct {
             form.stage = stage;
             form.error = None;
@@ -573,12 +634,30 @@ impl WalletWindow {
         cx.notify();
     }
 
-    fn acct_fail(&mut self, error: String, cx: &mut Context<Self>) {
+    pub(crate) fn acct_fail(&mut self, error: String, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.acct {
             form.stage = Stage::Edit;
             form.error = Some(error);
         }
         cx.notify();
+    }
+
+    /// Поле для PIN или мастер-пароля, когда Keywarden просит подтвердить, что это вы.
+    pub(crate) fn acct_auth_row(&self, form: &AcctForm, cx: &mut Context<Self>) -> Div {
+        ui::row(
+            tr!("PIN или мастер-пароль"),
+            h_flex()
+                .gap_2()
+                .child(div().flex_1().min_w_0().child(Input::new(&form.auth)))
+                .child(
+                    Button::new("acct-auth")
+                        .primary()
+                        .small()
+                        .label(tr!("Подтвердить"))
+                        .on_click(cx.listener(|this, _, _, cx| this.acct_auth(cx))),
+                ),
+            cx.theme(),
+        )
     }
 
     pub(crate) fn acct_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
@@ -658,10 +737,23 @@ impl WalletWindow {
                         token.symbol
                     )
                 ),
-                tr!(
-                    "комиссия до {fee}",
-                    fee = chains::amount(u128::from(TOKEN_FEE_LIMIT), n.coin, test)
-                ),
+                match &form.resources {
+                    Some(Ok(r)) => {
+                        let fee = |energy| {
+                            chains::amount(u128::from(r.burn_for_token(energy)), n.coin, test)
+                        };
+                        if r.burn_for_token(tronres::TOKEN_ENERGY.1) == 0 {
+                            tr!("комиссия {fee}", fee = fee(0))
+                        } else {
+                            tr!(
+                                "комиссия от {low} до {high}",
+                                low = fee(tronres::TOKEN_ENERGY.0),
+                                high = fee(tronres::TOKEN_ENERGY.1)
+                            )
+                        }
+                    }
+                    _ => tr!("комиссия зависит от ресурсов адреса").to_string(),
+                },
             )),
             Some(Ok((_, value, None))) => Some(format!(
                 "{} · {}",
@@ -673,6 +765,15 @@ impl WalletWindow {
                     tr!(
                         "комиссия {fee}",
                         fee = chains::amount(u128::from(sol::FEE), n.coin, test)
+                    )
+                } else if let Some(Ok(r)) = &form.resources {
+                    format!(
+                        "{} · {}",
+                        tr!(
+                            "комиссия {fee}",
+                            fee = chains::amount(u128::from(r.burn_for_transfer()), n.coin, test)
+                        ),
+                        tr!("новому адресу ещё до 1.1 TRX")
                     )
                 } else {
                     tr!(
@@ -770,20 +871,7 @@ impl WalletWindow {
                 ))
             })
             .when(matches!(form.stage, Stage::NeedAuth(_)), |p| {
-                p.child(ui::row(
-                    tr!("PIN или мастер-пароль"),
-                    h_flex()
-                        .gap_2()
-                        .child(div().flex_1().min_w_0().child(Input::new(&form.auth)))
-                        .child(
-                            Button::new("acct-auth")
-                                .primary()
-                                .small()
-                                .label(tr!("Подтвердить"))
-                                .on_click(cx.listener(|this, _, _, cx| this.acct_auth(cx))),
-                        ),
-                    &theme,
-                ))
+                p.child(self.acct_auth_row(form, cx))
             });
         let status = match (&form.stage, trouble) {
             (Stage::Busy(what), _) => Some((what.clone(), theme.muted_foreground)),

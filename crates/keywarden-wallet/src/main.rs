@@ -23,6 +23,7 @@ mod settings;
 mod shell;
 mod storage;
 mod tor;
+mod tronres;
 mod unlock;
 mod window;
 
@@ -144,10 +145,34 @@ fn probe(args: &[String]) -> i32 {
                     }
                 }
             }
+            // ресурсы адреса и заморозка: её тоже собирает узел, а мы разбираем до байта
+            if coin == Coin::Tron {
+                match tronres::load(&*tor, &server, what) {
+                    Ok(r) => println!("resources: {r:?}"),
+                    Err(e) => {
+                        eprintln!("resources: {e}");
+                        return 1;
+                    }
+                }
+                let kind = keywarden_core::tron::StakeKind::Freeze;
+                match tronres::stake_raw(&*tor, &server, what, kind, 1_000_000, true) {
+                    Ok(raw) => println!("freeze built by the node parses: {} bytes", raw.len() / 2),
+                    // у адреса без монет узел заморозку не соберёт: это не ошибка разбора
+                    Err(e) => println!("freeze build: {e}"),
+                }
+            }
             // и перевод токена: первый известный токен сети, одна минимальная единица
             if let (Coin::Tron, Some(token)) = (coin, keywarden_core::tron::tokens(test).first()) {
                 let to = "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7";
-                match acctui::tron_token_raw(&*tor, &server, what, to, token.contract, 1) {
+                match acctui::tron_token_raw(
+                    &*tor,
+                    &server,
+                    what,
+                    to,
+                    token.contract,
+                    1,
+                    30_000_000,
+                ) {
                     Ok(raw) => println!(
                         "{} transfer built by the node parses: {} bytes",
                         token.symbol,

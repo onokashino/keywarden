@@ -693,7 +693,14 @@ impl WalletWindow {
         cx: &mut Context<Self>,
     ) {
         self.section = section;
-        if section > 2 {
+        if section > 2 && self.coin == Coin::Tron {
+            // форма при открытии спрашивает ресурсы сама; открытая спрашивает заново
+            let fresh = self.acct.is_none();
+            self.open_acct(window, cx);
+            if !fresh {
+                self.load_resources(cx);
+            }
+        } else if section > 2 {
             self.open_history(cx);
         }
         if section == 2 {
