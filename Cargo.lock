@@ -5545,12 +5545,14 @@ dependencies = [
  "keywarden-core",
  "keywarden-kit",
  "rand 0.10.3",
+ "serde",
  "serde_json",
  "tokio",
  "tor-rtcompat",
  "tracing",
  "tracing-subscriber",
  "ureq",
+ "zeroize",
 ]
 
 [[package]]

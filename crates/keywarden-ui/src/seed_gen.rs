@@ -79,44 +79,7 @@ impl Drop for SeedGen {
     }
 }
 
-/// Слова сеткой с номерами (три колонки сверху вниз), как на бумажной карточке.
-pub fn word_grid(
-    words: &[String],
-    hidden: impl Fn(usize) -> bool,
-    theme: &gpui_kit::component::Theme,
-) -> Div {
-    let rows = words.len().div_ceil(3).max(1);
-    h_flex().gap_2().items_start().children((0..3).map(|col| {
-        v_flex()
-            .flex_1()
-            .gap_1p5()
-            .children((col * rows..((col + 1) * rows).min(words.len())).map(|i| {
-                h_flex()
-                    .h(px(34.))
-                    .px_3()
-                    .gap_2()
-                    .rounded_md()
-                    .bg(theme.secondary)
-                    .child(
-                        div()
-                            .w(px(20.))
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{}.", i + 1)),
-                    )
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_family(theme.mono_font_family.clone())
-                            .child(if hidden(i) {
-                                "•••••".to_string()
-                            } else {
-                                words[i].clone()
-                            }),
-                    )
-            }))
-    }))
-}
+pub use crate::ui::word_grid;
 
 impl Render for SeedGen {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {

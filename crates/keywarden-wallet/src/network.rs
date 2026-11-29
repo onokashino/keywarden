@@ -1,0 +1,454 @@
+//! Страница сети: баланс, адрес для получения с QR-кодом, список адресов, счёт и вид адреса.
+
+use crate::chains::{self, Address};
+use crate::shell::{coin_tile, short};
+use crate::window::*;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::spinner::Spinner;
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use gpui_kit_assets::IconName;
+use keywarden_core::tr;
+use keywarden_core::wallet_derive::{Coin, Script};
+use keywarden_kit::ui;
+
+impl WalletWindow {
+    fn hero(&self, n: &Network, theme: &Theme) -> Div {
+        let id = self.selected.as_deref().unwrap_or_default();
+        let prefs = self.config.coin(id, n.coin.id());
+        let kind = match (n.coin.has_scripts(), chains::script(n.coin, &prefs.script)) {
+            (false, _) => None,
+            (_, Script::Segwit) => Some("SegWit"),
+            (_, Script::Nested) => Some("Nested SegWit"),
+            (_, Script::Legacy) => Some("Legacy"),
+        };
+        let sub = match &n.account {
+            Some(Ok(a)) => match kind {
+                Some(k) => format!("m/{} · {k}", a.path),
+                None => format!("m/{}", a.path),
+            },
+            Some(Err(e)) => e.clone(),
+            None => String::new(),
+        };
+        let (amount, note): (String, Option<(Hsla, String)>) = match &n.balance {
+            Balance::Ready(f) => (self.money(f.units, n.coin), None),
+            Balance::Loading => (
+                "…".into(),
+                Some((
+                    theme.muted_foreground,
+                    tr!("спрашиваю сеть через Tor").into(),
+                )),
+            ),
+            Balance::Waiting => (
+                "…".into(),
+                Some((theme.muted_foreground, tr!("ждёт Tor").into())),
+            ),
+            Balance::Failed(e) => ("—".into(), Some((theme.danger, e.clone()))),
+        };
+        h_flex()
+            .gap_4()
+            .child(coin_tile(n.coin, 48.))
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(n.coin.label()),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .font_family(theme.mono_font_family.clone())
+                            .child(sub),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .items_end()
+                    .child(
+                        div()
+                            .text_2xl()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .font_family(theme.mono_font_family.clone())
+                            .child(amount),
+                    )
+                    .when_some(note, |d, (color, text)| {
+                        d.child(
+                            h_flex()
+                                .gap_1p5()
+                                .text_xs()
+                                .text_color(color)
+                                .when(matches!(n.balance, Balance::Loading), |d| {
+                                    d.child(Spinner::new().xsmall().color(color))
+                                })
+                                .child(text),
+                        )
+                    }),
+            )
+    }
+
+    fn receive_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let many = chains::many_addresses(n.coin);
+        let Some(address) = self.receive(n) else {
+            return ui::panel(&theme).child(ui::section(
+                tr!("Получение"),
+                tr!("Адрес появится, когда Keywarden ответит"),
+                &theme,
+            ));
+        };
+        let copied = self.copied.as_deref() == Some(address.as_str());
+        let copy = address.clone();
+        ui::panel(&theme)
+            .child(ui::section(
+                tr!("Получение"),
+                if many {
+                    tr!("После каждого поступления адрес меняется: так переводы труднее связать")
+                } else {
+                    tr!("У этой сети адрес постоянный. Для отдельных поступлений заведите ещё один")
+                },
+                &theme,
+            ))
+            .child(
+                h_flex()
+                    .gap_5()
+                    .p_4()
+                    .items_start()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .child(ui::qr_cells_of(&address, 4.))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_3()
+                            .child(ui::field_label(tr!("Адрес"), &theme))
+                            .child(
+                                div()
+                                    .px_3()
+                                    .py_2()
+                                    .rounded_md()
+                                    .border_1()
+                                    .border_color(theme.border)
+                                    .bg(theme.background)
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(address),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("copy-receive")
+                                            .primary()
+                                            .icon(if copied {
+                                                IconName::Check
+                                            } else {
+                                                IconName::Copy
+                                            })
+                                            .label(if copied {
+                                                tr!("Скопировано")
+                                            } else {
+                                                tr!("Скопировать")
+                                            })
+                                            .on_click(cx.listener(move |this, _, _, cx| {
+                                                this.copy(copy.clone(), cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("next-address")
+                                            .outline()
+                                            .icon(IconName::Plus)
+                                            .label(if many {
+                                                tr!("Другой адрес")
+                                            } else {
+                                                tr!("Ещё адрес")
+                                            })
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.next_address(cx)),
+                                            ),
+                                    ),
+                            ),
+                    ),
+            )
+    }
+
+    fn address_row(
+        &self,
+        coin: Coin,
+        a: &Address,
+        receive: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let copied = self.copied.as_deref() == Some(a.address.as_str());
+        let badge = if copied {
+            ui::badge(tr!("скопирован"), theme.primary)
+        } else if receive == Some(a.address.as_str()) {
+            ui::badge(tr!("для получения"), theme.primary)
+        } else if a.used {
+            ui::badge(tr!("использован"), theme.muted_foreground)
+        } else {
+            ui::badge(tr!("свободен"), theme.success)
+        };
+        let (copy, index) = (a.address.clone(), a.index);
+        let pick = a.chain == 0;
+        h_flex()
+            .id(SharedString::from(format!("addr-{}-{}", a.chain, a.index)))
+            .h(px(44.))
+            .flex_shrink_0()
+            .gap_3()
+            .px_4()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .cursor_pointer()
+            .hover(|d| d.bg(theme.secondary.opacity(0.4)))
+            .child(
+                div()
+                    .w(px(44.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .font_family(theme.mono_font_family.clone())
+                    .child(if chains::many_addresses(coin) {
+                        format!("{}/{}", a.chain, a.index)
+                    } else {
+                        format!("№{}", a.index + 1)
+                    }),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_sm()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(short(&a.address)),
+            )
+            .child(badge)
+            .child(
+                div()
+                    .w(px(150.))
+                    .flex_shrink_0()
+                    .text_right()
+                    .text_sm()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(if a.units > 0 {
+                        theme.foreground
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(self.money(a.units, coin)),
+            )
+            // нажатие копирует адрес, а адрес приёма ещё и показывает в QR-коде выше
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if pick {
+                    this.receive_at = Some(index);
+                }
+                this.copy(copy.clone(), cx)
+            }))
+    }
+
+    fn addresses_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let many = chains::many_addresses(n.coin);
+        let head = ui::section(
+            tr!("Адреса"),
+            if many {
+                tr!("Использованные и ближайшие свободные. Нажатие копирует адрес")
+            } else {
+                tr!("Адреса этого кошелька в сети. Нажатие копирует адрес")
+            },
+            &theme,
+        );
+        let panel = ui::panel(&theme).child(head);
+        let found = match &n.balance {
+            Balance::Ready(f) => f,
+            Balance::Failed(e) => {
+                let coin = n.coin;
+                return panel.child(
+                    h_flex()
+                        .gap_3()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_sm()
+                                .text_color(theme.danger)
+                                .child(e.clone()),
+                        )
+                        .child(
+                            Button::new("retry")
+                                .outline()
+                                .small()
+                                .icon(IconName::RefreshCw)
+                                .label(tr!("Повторить"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.fetch(coin, true, cx)),
+                                ),
+                        ),
+                );
+            }
+            _ => {
+                return panel.child(
+                    div()
+                        .px_4()
+                        .py_3()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child(tr!("Список появится, когда ответит сеть")),
+                );
+            }
+        };
+        let receive = self.receive(n);
+        let of = |chain: u32| found.addresses.iter().filter(move |a| a.chain == chain);
+        let panel = panel.when(many, |p| {
+            let used = |chain| of(chain).filter(|a| a.used).count();
+            p.child(div().px_4().pb_3().child(ui::segmented(
+                "addr-tabs",
+                vec![
+                    (None, tr!("Приём · {n}", n = used(0))),
+                    (None, tr!("Сдача · {n}", n = used(1))),
+                ],
+                self.tab as usize,
+                cx,
+                |this, ix, _, cx| {
+                    this.tab = ix as u32;
+                    cx.notify();
+                },
+            )))
+        });
+        // у сетей с обходом: все использованные и три свободных после них
+        let mut free = 0;
+        let rows: Vec<&Address> = of(if many { self.tab } else { 0 })
+            .filter(|a| {
+                if !many || a.used {
+                    return true;
+                }
+                free += 1;
+                free <= 3 && self.tab == 0
+            })
+            .collect();
+        if rows.is_empty() {
+            return panel.child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!(
+                        "Сдачи ещё не было: она появляется после первой отправки"
+                    )),
+            );
+        }
+        panel.children(
+            rows.into_iter()
+                .map(|a| self.address_row(n.coin, a, receive.as_deref(), cx))
+                .collect::<Vec<_>>(),
+        )
+    }
+
+    fn params_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let id = self.selected.as_deref().unwrap_or_default();
+        let prefs = self.config.coin(id, n.coin.id());
+        let kinds = [Script::Segwit, Script::Nested, Script::Legacy];
+        let current = chains::script(n.coin, &prefs.script);
+        ui::panel(&theme)
+            .child(ui::section(
+                tr!("Счёт"),
+                tr!("Меняйте, только если кошелёк раньше жил в другой программе с другими настройками"),
+                &theme,
+            ))
+            .when(n.coin.has_scripts(), |p| {
+                p.child(ui::row(
+                    tr!("Вид адреса"),
+                    ui::segmented(
+                        "script",
+                        vec![
+                            (None, "SegWit".to_string()),
+                            (None, "Nested".to_string()),
+                            (None, "Legacy".to_string()),
+                        ],
+                        kinds.iter().position(|k| *k == current).unwrap_or(0),
+                        cx,
+                        move |this, ix, _, cx| this.set_script(chains::script_id(kinds[ix]), cx),
+                    ),
+                    &theme,
+                ))
+            })
+            .child(ui::row(
+                tr!("Номер счёта"),
+                h_flex()
+                    .gap_2()
+                    .child(
+                        Button::new("account-less")
+                            .outline()
+                            .small()
+                            .icon(IconName::Minus)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_account(-1, cx))),
+                    )
+                    .child(
+                        div()
+                            .w(px(36.))
+                            .text_center()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(prefs.account.to_string()),
+                    )
+                    .child(
+                        Button::new("account-more")
+                            .outline()
+                            .small()
+                            .icon(IconName::Plus)
+                            .on_click(cx.listener(|this, _, _, cx| this.set_account(1, cx))),
+                    ),
+                &theme,
+            ))
+    }
+
+    pub(crate) fn detail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = cx.theme().clone();
+        let base = v_flex()
+            .id("detail")
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .p_6()
+            .gap_5()
+            .overflow_y_scroll();
+        let Some(n) = self.network(self.coin) else {
+            return base.child(
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!("Все сети скрыты. Включите нужные в настройках")),
+            );
+        };
+        let ok = matches!(n.account, Some(Ok(_)));
+        // колонка прокручивается: карточки не должны сжиматься под высоту окна
+        base.child(self.hero(n, &theme).flex_shrink_0())
+            .when(ok, |d| {
+                d.child(self.receive_panel(n, cx).flex_shrink_0())
+                    .child(self.addresses_panel(n, cx).flex_shrink_0())
+            })
+            // у Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
+            .when(ok && n.coin != Coin::Sol, |d| {
+                d.child(self.params_panel(n, cx).flex_shrink_0())
+            })
+            .child(div().flex_shrink_0().h(px(8.)))
+    }
+}

@@ -1,20 +1,20 @@
-//! Окно кошелька: записи «Криптокошелёк» из базы, их адреса во всех сетях и балансы через Tor.
+//! Окно кошелька: состояние и действия. Отрисовка в `shell`, `network`, `settings`, `create`
+//! и `seed`.
 
 use crate::chains::{self, Found};
+use crate::config::Config;
+use crate::create::Create;
+use crate::seed::SeedView;
+use crate::settings::SettingsForm;
 use crate::tor::{Status, Tor};
-use gpui_kit::component::button::Button;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
-use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
-use gpui_kit_assets::IconName;
-use keywarden_core::ipc::{Event, Request, Response};
+use keywarden_core::ipc::{Event, Prefs, Request, Response};
 use keywarden_core::model::{EntryKind, EntrySummary};
 use keywarden_core::search::Filter;
 use keywarden_core::tr;
-use keywarden_core::wallet_derive::Coin;
+use keywarden_core::wallet_derive::{Coin, parse_xpub};
 use keywarden_kit::client::{self, CallError};
-use keywarden_kit::ui;
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,28 +23,39 @@ actions!(
     [
         NextNetwork,
         PrevNetwork,
-        CloseNetwork,
+        Back,
         NextWallet,
         PrevWallet,
         Refresh,
-        CopyAddress
+        CopyAddress,
+        OpenSettings,
+        NewWallet,
+        ToggleBalances,
+        ShowSeed,
+        Confirm
     ]
 );
-const CONTEXT: &str = "Wallet";
+pub(crate) const CONTEXT: &str = "Wallet";
 
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("down", NextNetwork, Some(CONTEXT)),
         KeyBinding::new("up", PrevNetwork, Some(CONTEXT)),
-        KeyBinding::new("escape", CloseNetwork, Some(CONTEXT)),
+        KeyBinding::new("escape", Back, Some(CONTEXT)),
         KeyBinding::new("alt-down", NextWallet, Some(CONTEXT)),
         KeyBinding::new("alt-up", PrevWallet, Some(CONTEXT)),
         KeyBinding::new("ctrl-r", Refresh, Some(CONTEXT)),
         KeyBinding::new("ctrl-c", CopyAddress, Some(CONTEXT)),
+        KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
+        KeyBinding::new("ctrl-n", NewWallet, Some(CONTEXT)),
+        KeyBinding::new("ctrl-h", ToggleBalances, Some(CONTEXT)),
+        KeyBinding::new("ctrl-shift-r", ShowSeed, Some(CONTEXT)),
+        KeyBinding::new("escape", Back, Some("WalletForm")),
+        KeyBinding::new("enter", Confirm, Some("WalletForm")),
     ]);
 }
 
-enum State {
+pub(crate) enum State {
     Loading,
     Locked,
     Unavailable(String),
@@ -53,13 +64,13 @@ enum State {
 
 /// Открытое по аккаунту в одной сети.
 #[derive(Clone)]
-struct Account {
-    xpub: Option<String>,
-    address: String,
-    path: String,
+pub(crate) struct Account {
+    pub xpub: Option<String>,
+    pub address: String,
+    pub path: String,
 }
 
-enum Balance {
+pub(crate) enum Balance {
     /// ждём Tor или ответ Keywarden
     Waiting,
     Loading,
@@ -67,80 +78,49 @@ enum Balance {
     Failed(String),
 }
 
-struct Network {
-    coin: Coin,
-    account: Option<Result<Account, String>>,
-    balance: Balance,
+pub(crate) struct Network {
+    pub coin: Coin,
+    pub account: Option<Result<Account, String>>,
+    /// Solana: адреса счетов по номерам (у неё нет открытого ключа аккаунта)
+    pub solana: BTreeMap<u32, String>,
+    pub balance: Balance,
+    /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
+    pub generation: u64,
+}
+
+pub(crate) enum Page {
+    Wallet,
+    Settings(SettingsForm),
+    Create(Create),
+    Seed(SeedView),
 }
 
 pub struct WalletWindow {
-    state: State,
-    wallets: Vec<EntrySummary>,
-    selected: Option<String>,
-    networks: Vec<Network>,
-    /// раскрытая сеть: адрес целиком и QR-код
-    open: Option<Coin>,
-    copied: Option<Coin>,
+    pub(crate) state: State,
+    pub(crate) wallets: Vec<EntrySummary>,
+    pub(crate) selected: Option<String>,
+    /// кошелёк, который надо открыть, как только он появится в списке (только что создан)
+    pub(crate) want: Option<String>,
+    pub(crate) networks: Vec<Network>,
+    /// сеть, открытая справа
+    pub(crate) coin: Coin,
+    /// вкладка списка адресов: 0 приём, 1 сдача
+    pub(crate) tab: u32,
+    /// адрес приёма, выбранный человеком вместо первого свободного
+    pub(crate) receive_at: Option<u32>,
+    pub(crate) copied: Option<String>,
+    pub(crate) page: Page,
+    pub(crate) config: Config,
+    /// настройки Keywarden на этом компьютере: задан ли PIN, PIN перед переводом
+    pub(crate) prefs: Option<Prefs>,
     /// номер выбора: ответы на прошлый выбор не должны попасть в текущий
-    epoch: u64,
-    tor: Arc<Tor>,
-    tor_status: Status,
-    focus: FocusHandle,
-    tasks: Vec<Task<()>>,
-}
-
-/// Фирменный цвет сети и её значок из общего набора (у TRON значка нет).
-fn brand(coin: Coin) -> (u32, Option<&'static str>) {
-    match coin {
-        Coin::Btc => (0xF7931A, Some("bitcoin")),
-        Coin::Ltc => (0x9AA4B5, Some("litecoin")),
-        Coin::Doge => (0xC2A633, Some("dogecoin")),
-        Coin::Eth => (0x8C9EFF, Some("ethereum")),
-        Coin::Bnb => (0xF0B90B, Some("bnbchain")),
-        Coin::Sol => (0x9945FF, Some("solana")),
-        Coin::Tron => (0xFF4D5E, None),
-    }
-}
-
-fn coin_tile(coin: Coin, size: f32) -> Div {
-    let (color, slug) = brand(coin);
-    let color = rgb(color);
-    let tile = div()
-        .size(px(size))
-        .flex_shrink_0()
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(size * 0.25))
-        .border_1()
-        .border_color(color.opacity(0.28))
-        .bg(color.opacity(0.15));
-    match slug {
-        Some(slug) => tile.child(
-            svg()
-                .path(format!("brand/{slug}.svg"))
-                .size(px((size * 0.56).round()))
-                .text_color(color),
-        ),
-        None => tile.child(
-            div()
-                .text_xs()
-                .font_weight(FontWeight::BOLD)
-                .text_color(color)
-                .child("TRX"),
-        ),
-    }
-}
-
-/// Адрес с серединой, заменённой многоточием: начало и конец человек сверяет глазами.
-fn short(address: &str) -> String {
-    let n = address.chars().count();
-    if n <= 22 {
-        return address.to_string();
-    }
-    let head: String = address.chars().take(10).collect();
-    let tail: String = address.chars().skip(n - 8).collect();
-    format!("{head}…{tail}")
+    pub(crate) epoch: u64,
+    pub(crate) tor: Arc<Tor>,
+    pub(crate) tor_status: Status,
+    pub(crate) focus: FocusHandle,
+    /// фокус только что отдан полю ввода, которого ещё нет на экране: кадр его не трогаем
+    pub(crate) input_focused: bool,
+    pub(crate) tasks: Vec<Task<()>>,
 }
 
 impl WalletWindow {
@@ -149,13 +129,20 @@ impl WalletWindow {
             state: State::Loading,
             wallets: vec![],
             selected: None,
+            want: None,
             networks: vec![],
-            open: None,
+            coin: Coin::Btc,
+            tab: 0,
+            receive_at: None,
             copied: None,
+            page: Page::Wallet,
+            config: Config::load(),
+            prefs: None,
             epoch: 0,
             tor: Tor::start(),
             tor_status: Status::Starting,
             focus: cx.focus_handle(),
+            input_focused: false,
             tasks: vec![],
         };
         this.tasks.push(client::subscribe(cx, |this, e, cx| {
@@ -186,7 +173,7 @@ impl WalletWindow {
         this
     }
 
-    fn load(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn load(&mut self, cx: &mut Context<Self>) {
         let req = Request::Search {
             query: String::new(),
             limit: 500,
@@ -201,9 +188,13 @@ impl WalletWindow {
                     this.state = State::Ready;
                     this.wallets = entries;
                     let current = this
-                        .selected
+                        .want
                         .clone()
+                        .or_else(|| this.selected.clone())
                         .filter(|id| this.wallets.iter().any(|w| &w.id == id));
+                    if current.is_some() && current == this.want {
+                        this.want = None;
+                    }
                     match current.or_else(|| this.wallets.first().map(|w| w.id.clone())) {
                         // тот же кошелёк после правки базы: балансы заново не спрашиваем
                         Some(id) if this.selected.as_deref() == Some(id.as_str()) => {}
@@ -219,45 +210,114 @@ impl WalletWindow {
                     this.state = State::Locked;
                     this.selected = None;
                     this.networks.clear();
+                    // фраза и формы не переживают блокировку
+                    this.page = Page::Wallet;
                     this.epoch += 1;
                 }
                 Err(e) => this.state = State::Unavailable(e.message()),
             }
             cx.notify();
         }));
+        self.tasks.push(client::call(
+            cx,
+            Request::Prefs { set: None },
+            |this, res, cx| {
+                if let Ok(Response::Prefs { prefs }) = res {
+                    this.prefs = Some(*prefs);
+                    cx.notify();
+                }
+            },
+        ));
     }
 
-    fn select(&mut self, id: String, cx: &mut Context<Self>) {
+    pub(crate) fn wallet_title(&self) -> String {
+        self.wallets
+            .iter()
+            .find(|w| Some(w.id.as_str()) == self.selected.as_deref())
+            .map(|w| w.title.clone())
+            .unwrap_or_default()
+    }
+
+    pub(crate) fn visible(&self, coin: Coin) -> bool {
+        !self.config.hidden.iter().any(|h| h == coin.id())
+    }
+
+    pub(crate) fn network(&self, coin: Coin) -> Option<&Network> {
+        self.networks.iter().find(|n| n.coin == coin)
+    }
+
+    fn network_mut(&mut self, coin: Coin) -> Option<&mut Network> {
+        self.networks.iter_mut().find(|n| n.coin == coin)
+    }
+
+    pub(crate) fn select(&mut self, id: String, cx: &mut Context<Self>) {
         self.epoch += 1;
-        let epoch = self.epoch;
-        self.selected = Some(id.clone());
-        self.open = None;
+        self.selected = Some(id);
+        self.page = Page::Wallet;
         self.copied = None;
+        self.receive_at = None;
+        self.tab = 0;
+        self.rebuild_networks(cx);
+    }
+
+    /// Собрать список сетей заново (выбран кошелёк или изменился набор показываемых сетей).
+    pub(crate) fn rebuild_networks(&mut self, cx: &mut Context<Self>) {
         self.networks = Coin::ALL
             .into_iter()
+            .filter(|c| self.visible(*c))
             .map(|coin| Network {
                 coin,
                 account: None,
+                solana: BTreeMap::new(),
                 balance: Balance::Waiting,
+                generation: 0,
             })
             .collect();
-        for coin in Coin::ALL {
+        if self.network(self.coin).is_none() {
+            self.coin = self.networks.first().map_or(Coin::Btc, |n| n.coin);
+        }
+        for coin in self.networks.iter().map(|n| n.coin).collect::<Vec<_>>() {
+            self.request_account(coin, cx);
+        }
+        cx.notify();
+    }
+
+    /// Спросить у Keywarden открытое по сети: с выбранным видом адреса и номером счёта.
+    pub(crate) fn request_account(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let prefs = self.config.coin(&id, coin.id());
+        let epoch = self.epoch;
+        let Some(n) = self.network_mut(coin) else {
+            return;
+        };
+        n.account = None;
+        n.solana.clear();
+        n.balance = Balance::Waiting;
+        n.generation += 1;
+        let generation = n.generation;
+        // у Solana каждый адрес это отдельный счёт: спрашиваем столько, сколько показываем
+        let accounts: Vec<u32> = if coin == Coin::Sol {
+            (0..prefs.addresses.max(1)).collect()
+        } else {
+            vec![prefs.account]
+        };
+        for account in accounts {
             let req = Request::WalletAccount {
                 id: id.clone(),
                 coin: coin.id().into(),
                 network: "bitcoin".into(),
-                script: match chains::script(coin) {
-                    keywarden_core::wallet_derive::Script::Segwit => "segwit",
-                    _ => "legacy",
-                }
-                .into(),
-                account: 0,
+                script: chains::script_id(chains::script(coin, &prefs.script)).into(),
+                account,
             };
             self.tasks.push(client::call(cx, req, move |this, res, cx| {
-                if this.epoch != epoch {
+                if this.epoch != epoch
+                    || this.network(coin).map(|n| n.generation) != Some(generation)
+                {
                     return;
                 }
-                let account = match res {
+                let account_reply = match res {
                     Ok(Response::WalletAccount {
                         xpub,
                         address,
@@ -271,8 +331,13 @@ impl WalletWindow {
                     Ok(_) => Err(tr!("неожиданный ответ Keywarden").into()),
                     Err(e) => Err(e.message()),
                 };
-                if let Some(n) = this.networks.iter_mut().find(|n| n.coin == coin) {
-                    n.account = Some(account);
+                if let Some(n) = this.network_mut(coin) {
+                    if let Ok(a) = &account_reply {
+                        n.solana.insert(account, a.address.clone());
+                    }
+                    if coin != Coin::Sol || account == 0 || account_reply.is_err() {
+                        n.account = Some(account_reply);
+                    }
                 }
                 this.fetch(coin, false, cx);
                 cx.notify();
@@ -281,19 +346,37 @@ impl WalletWindow {
         cx.notify();
     }
 
-    fn fetch_all(&mut self, again: bool, cx: &mut Context<Self>) {
-        for coin in Coin::ALL {
+    /// Адреса сети с одним адресом на счёт. `None`: ещё не всё пришло от Keywarden.
+    pub(crate) fn listed(&self, n: &Network) -> Option<Vec<String>> {
+        let Some(Ok(account)) = &n.account else {
+            return None;
+        };
+        let id = self.selected.as_deref()?;
+        let count = self.config.coin(id, n.coin.id()).addresses.max(1);
+        if n.coin == Coin::Sol {
+            return (0..count).map(|i| n.solana.get(&i).cloned()).collect();
+        }
+        let key = parse_xpub(account.xpub.as_deref()?).ok()?;
+        (0..count)
+            .map(|i| key.address(n.coin, chains::script(n.coin, ""), 0, i).ok())
+            .collect()
+    }
+
+    pub(crate) fn fetch_all(&mut self, again: bool, cx: &mut Context<Self>) {
+        for coin in self.networks.iter().map(|n| n.coin).collect::<Vec<_>>() {
             self.fetch(coin, again, cx);
         }
     }
 
     /// Спросить баланс сети. `again`: спросить, даже если ответ уже есть.
-    fn fetch(&mut self, coin: Coin, again: bool, cx: &mut Context<Self>) {
+    pub(crate) fn fetch(&mut self, coin: Coin, again: bool, cx: &mut Context<Self>) {
         if !self.tor.ready() {
             return;
         }
-        let tor = self.tor.clone();
-        let Some(n) = self.networks.iter_mut().find(|n| n.coin == coin) else {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let Some(n) = self.network(coin) else {
             return;
         };
         let Some(Ok(account)) = n.account.clone() else {
@@ -304,24 +387,48 @@ impl WalletWindow {
             Balance::Ready(_) | Balance::Failed(_) if !again => return,
             _ => {}
         }
-        n.balance = Balance::Loading;
+        let addresses = if chains::many_addresses(coin) {
+            vec![]
+        } else {
+            match self.listed(n) {
+                Some(a) => a,
+                None => return,
+            }
+        };
+        let kind = chains::script(coin, &self.config.coin(&id, coin.id()).script);
+        let server = self
+            .config
+            .servers
+            .get(coin.id())
+            .cloned()
+            .unwrap_or_else(|| chains::default_server(coin).into());
+        let mut generation = 0;
+        if let Some(n) = self.network_mut(coin) {
+            n.balance = Balance::Loading;
+            generation = n.generation;
+        }
+        let tor = self.tor.clone();
         let epoch = self.epoch;
         self.tasks.push(cx.spawn(async move |this, cx| {
             let found = cx
                 .background_spawn(async move {
                     chains::find(
                         &|key| tor.agent(key),
+                        &server,
                         coin,
+                        kind,
                         account.xpub.as_deref(),
-                        &account.address,
+                        &addresses,
                     )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if this.epoch != epoch {
+                if this.epoch != epoch
+                    || this.network(coin).map(|n| n.generation) != Some(generation)
+                {
                     return;
                 }
-                if let Some(n) = this.networks.iter_mut().find(|n| n.coin == coin) {
+                if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {
                         Ok(f) => Balance::Ready(f),
                         Err(e) => {
@@ -336,35 +443,113 @@ impl WalletWindow {
         cx.notify();
     }
 
-    /// Адрес для получения в сети: свежий, если обход адресов уже прошёл, иначе первый.
-    fn receive(n: &Network) -> Option<String> {
-        match (&n.account, &n.balance) {
-            (_, Balance::Ready(f)) if !f.receive.is_empty() => Some(f.receive.clone()),
-            (Some(Ok(a)), _) => Some(a.address.clone()),
+    /// Адрес для получения в сети: выбранный человеком, иначе первый свободный, а пока
+    /// обход адресов не прошёл, первый адрес счёта.
+    pub(crate) fn receive(&self, n: &Network) -> Option<String> {
+        if let Balance::Ready(f) = &n.balance {
+            let at = |i: u32| {
+                f.addresses
+                    .iter()
+                    .find(|a| a.chain == 0 && a.index == i)
+                    .map(|a| a.address.clone())
+            };
+            let free = || f.receive().map(|a| a.address.clone());
+            let picked = if chains::many_addresses(n.coin) {
+                self.receive_at.and_then(at).or_else(free)
+            } else {
+                at(self.receive_at.unwrap_or(0))
+            };
+            if picked.is_some() {
+                return picked;
+            }
+        }
+        match &n.account {
+            Some(Ok(a)) => Some(a.address.clone()),
             _ => None,
         }
     }
 
-    /// Стрелки вверх и вниз: раскрыть соседнюю сеть.
-    fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {
-        let n = self.networks.len() as isize;
-        if n == 0 {
+    /// «Новый адрес»: у сетей с обходом следующий свободный, у остальных ещё один счёт.
+    pub(crate) fn next_address(&mut self, cx: &mut Context<Self>) {
+        let coin = self.coin;
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        if !chains::many_addresses(coin) {
+            let mut count = 0;
+            self.config.set_coin(&id, coin.id(), |p| {
+                p.addresses = (p.addresses.max(1) + 1).min(20);
+                count = p.addresses;
+            });
+            self.receive_at = Some(count - 1);
+            self.request_account(coin, cx);
             return;
         }
-        let at = self
-            .open
-            .and_then(|c| self.networks.iter().position(|x| x.coin == c));
-        let next = match at {
-            Some(i) => (i as isize + by).rem_euclid(n),
-            None if by > 0 => 0,
-            None => n - 1,
+        let Some(Network {
+            balance: Balance::Ready(f),
+            ..
+        }) = self.network(coin)
+        else {
+            return;
         };
-        self.open = Some(self.networks[next as usize].coin);
+        let current = self
+            .receive_at
+            .or_else(|| f.receive().map(|a| a.index))
+            .unwrap_or(0);
+        // дальше обхода не уходим: адрес за его пределами кошелёк потом не найдёт
+        let next = f
+            .addresses
+            .iter()
+            .filter(|a| a.chain == 0 && !a.used)
+            .map(|a| a.index)
+            .find(|i| *i > current)
+            .or_else(|| f.receive().map(|a| a.index));
+        self.receive_at = next;
         self.copied = None;
         cx.notify();
     }
 
-    fn step_wallet(&mut self, by: isize, cx: &mut Context<Self>) {
+    pub(crate) fn set_script(&mut self, script: &str, cx: &mut Context<Self>) {
+        let (coin, Some(id)) = (self.coin, self.selected.clone()) else {
+            return;
+        };
+        self.config
+            .set_coin(&id, coin.id(), |p| p.script = script.into());
+        self.receive_at = None;
+        self.request_account(coin, cx);
+    }
+
+    pub(crate) fn set_account(&mut self, by: i64, cx: &mut Context<Self>) {
+        let (coin, Some(id)) = (self.coin, self.selected.clone()) else {
+            return;
+        };
+        self.config.set_coin(&id, coin.id(), |p| {
+            p.account = (i64::from(p.account) + by).clamp(0, 99) as u32
+        });
+        self.receive_at = None;
+        self.request_account(coin, cx);
+    }
+
+    pub(crate) fn open_network(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        if self.coin != coin {
+            self.coin = coin;
+            self.receive_at = None;
+            self.copied = None;
+            self.tab = 0;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {
+        let n = self.networks.len() as isize;
+        let Some(at) = self.networks.iter().position(|x| x.coin == self.coin) else {
+            return;
+        };
+        let next = self.networks[(at as isize + by).rem_euclid(n) as usize].coin;
+        self.open_network(next, cx);
+    }
+
+    pub(crate) fn step_wallet(&mut self, by: isize, cx: &mut Context<Self>) {
         let n = self.wallets.len() as isize;
         let at = self
             .wallets
@@ -378,380 +563,32 @@ impl WalletWindow {
         }
     }
 
-    fn copy_address(&mut self, coin: Coin, cx: &mut Context<Self>) {
-        let address = self
-            .networks
-            .iter()
-            .find(|n| n.coin == coin)
-            .and_then(Self::receive);
-        if let Some(address) = address {
-            cx.write_to_clipboard(ClipboardItem::new_string(address));
-            self.copied = Some(coin);
-            cx.notify();
+    pub(crate) fn copy(&mut self, address: String, cx: &mut Context<Self>) {
+        cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
+        self.copied = Some(address);
+        cx.notify();
+    }
+
+    pub(crate) fn copy_receive(&mut self, cx: &mut Context<Self>) {
+        if let Some(a) = self.network(self.coin).and_then(|n| self.receive(n)) {
+            self.copy(a, cx);
         }
     }
 
-    fn notice(icon: IconName, title: String, text: String, cx: &App) -> Div {
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(ui::icon_tile(icon, 48., theme))
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(text),
-            )
+    pub(crate) fn toggle_balances(&mut self, cx: &mut Context<Self>) {
+        self.config.hide_balances = !self.config.hide_balances;
+        self.config.save();
+        cx.notify();
     }
 
-    fn tor_line(&self, theme: &Theme) -> Div {
-        let (color, text) = match &self.tor_status {
-            Status::Starting => (theme.warning, tr!("Tor подключается").to_string()),
-            Status::Ready => (theme.success, tr!("Через Tor").to_string()),
-            Status::Failed(e) => (theme.danger, tr!("Tor не работает: {e}", e = e)),
-        };
-        h_flex()
-            .gap_2()
-            .px_2()
-            .py_2()
-            .text_xs()
-            .text_color(theme.muted_foreground)
-            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(color))
-            .child(div().min_w_0().child(text))
+    pub(crate) fn lock(&mut self, cx: &mut Context<Self>) {
+        self.tasks
+            .push(client::call(cx, Request::Lock, |_, _, _| {}));
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        v_flex()
-            .w(px(240.))
-            .flex_shrink_0()
-            .h_full()
-            .p_2()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            .child(
-                v_flex()
-                    .flex_1()
-                    .gap_1()
-                    .children(self.wallets.iter().map(|w| {
-                        let active = self.selected.as_deref() == Some(w.id.as_str());
-                        let id = w.id.clone();
-                        h_flex()
-                            .id(SharedString::from(format!("wallet-{}", w.id)))
-                            .gap_2()
-                            .px_2()
-                            .py_1p5()
-                            .rounded_md()
-                            .cursor_pointer()
-                            .when(active, |d| d.bg(theme.secondary))
-                            .hover(|d| d.bg(theme.secondary))
-                            .child(ui::icon_tile(IconName::Wallet, 28., &theme))
-                            .child(div().min_w_0().truncate().text_sm().child(w.title.clone()))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if this.selected.as_deref() != Some(id.as_str()) {
-                                    this.select(id.clone(), cx);
-                                }
-                            }))
-                    })),
-            )
-            .child(self.tor_line(&theme))
-    }
-
-    /// Правая часть строки сети: баланс, ожидание или причина, по которой его нет.
-    fn balance_cell(n: &Network, theme: &Theme) -> AnyElement {
-        let muted = |text: String| {
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(text)
-                .into_any_element()
-        };
-        match (&n.account, &n.balance) {
-            (Some(Err(_)), _) => muted(tr!("нет в этом кошельке").into()),
-            (_, Balance::Ready(f)) => div()
-                .text_sm()
-                .font_weight(FontWeight::MEDIUM)
-                .font_family(theme.mono_font_family.clone())
-                .child(chains::amount(f.units, n.coin))
-                .into_any_element(),
-            (_, Balance::Failed(e)) => div()
-                .max_w(px(260.))
-                .truncate()
-                .text_xs()
-                .text_color(theme.danger)
-                .child(e.clone())
-                .into_any_element(),
-            (_, Balance::Loading) => Spinner::new()
-                .small()
-                .color(theme.muted_foreground)
-                .into_any_element(),
-            (_, Balance::Waiting) => muted(tr!("ждёт Tor").into()),
-        }
-    }
-
-    fn network_row(&self, n: &Network, cx: &mut Context<Self>) -> Div {
-        let theme = cx.theme().clone();
-        let coin = n.coin;
-        let open = self.open == Some(coin);
-        let receive = Self::receive(n);
-        let row = h_flex()
-            .id(SharedString::from(format!("net-{}", coin.id())))
-            .gap_3()
-            .px_3()
-            .py_2p5()
-            .cursor_pointer()
-            .hover(|d| d.bg(theme.secondary.opacity(0.5)))
-            .child(coin_tile(coin, 34.))
-            .child(
-                v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::MEDIUM)
-                            .child(coin.label()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .font_family(theme.mono_font_family.clone())
-                            .child(match (&n.account, &receive) {
-                                (Some(Err(e)), _) => e.clone(),
-                                (_, Some(a)) => short(a),
-                                _ => String::new(),
-                            }),
-                    ),
-            )
-            .child(Self::balance_cell(n, &theme))
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.open = (this.open != Some(coin)).then_some(coin);
-                this.copied = None;
-                cx.notify();
-            }));
-        let card = v_flex()
-            .rounded_lg()
-            .border_1()
-            .border_color(theme.border)
-            .bg(theme.list_even)
-            .overflow_hidden()
-            .child(row);
-        let (true, Some(address)) = (open, receive) else {
-            return card;
-        };
-        let path = match &n.account {
-            Some(Ok(a)) => a.path.clone(),
-            _ => String::new(),
-        };
-        card.child(
-            h_flex()
-                .gap_5()
-                .p_4()
-                .items_start()
-                .border_t_1()
-                .border_color(theme.border)
-                .child(ui::qr_element(&address))
-                .child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_3()
-                        .child(ui::field_label(tr!("Адрес для получения"), &theme))
-                        .child(
-                            div()
-                                .px_3()
-                                .py_2()
-                                .rounded_md()
-                                .bg(theme.secondary)
-                                .text_sm()
-                                .font_family(theme.mono_font_family.clone())
-                                .child(address),
-                        )
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(
-                                    Button::new(SharedString::from(format!("copy-{}", coin.id())))
-                                        .outline()
-                                        .label(if self.copied == Some(coin) {
-                                            tr!("Скопировано")
-                                        } else {
-                                            tr!("Скопировать")
-                                        })
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.copy_address(coin, cx)
-                                        })),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "refresh-{}",
-                                        coin.id()
-                                    )))
-                                    .outline()
-                                    .label(tr!("Обновить баланс"))
-                                    .on_click(cx.listener(
-                                        move |this, _, _, cx| this.fetch(coin, true, cx),
-                                    )),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .font_family(theme.mono_font_family.clone())
-                                .child(format!("m/{path}")),
-                        )
-                        .when(coin.has_scripts() || coin == Coin::Doge, |d| {
-                            d.child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr!("Адрес меняется после каждого поступления: так переводы труднее связать между собой")),
-                            )
-                        }),
-                ),
-        )
-    }
-
-    fn detail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = cx.theme().clone();
-        let title = self
-            .wallets
-            .iter()
-            .find(|w| Some(w.id.as_str()) == self.selected.as_deref())
-            .map(|w| w.title.clone())
-            .unwrap_or_default();
-        let rows: Vec<Div> = self
-            .networks
-            .iter()
-            .map(|n| self.network_row(n, cx))
-            .collect();
-        v_flex()
-            .id("detail")
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .p_6()
-            .gap_4()
-            .overflow_y_scroll()
-            .child(
-                h_flex()
-                    .gap_3()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        Button::new("refresh")
-                            .outline()
-                            .label(tr!("Обновить"))
-                            .on_click(cx.listener(|this, _, _, cx| this.fetch_all(true, cx))),
-                    ),
-            )
-            .child(v_flex().gap_2().children(rows))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(tr!("Отправки пока нет: кошелёк только показывает балансы и адреса. Ключи остаются в Keywarden")),
-            )
-    }
-}
-
-impl Render for WalletWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        window.set_rem_size(theme.font_size);
-        let content = match &self.state {
-            State::Loading => div().size_full().into_any_element(),
-            State::Locked => Self::notice(
-                IconName::Lock,
-                tr!("База заблокирована").into(),
-                tr!("Разблокируйте Keywarden: кошелёк берёт ключи из него").into(),
-                cx,
-            )
-            .into_any_element(),
-            State::Unavailable(e) => Self::notice(
-                IconName::Wallet,
-                tr!("Keywarden не отвечает").into(),
-                e.clone(),
-                cx,
-            )
-            .into_any_element(),
-            State::Ready if self.wallets.is_empty() => Self::notice(
-                IconName::Wallet,
-                tr!("Кошельков пока нет").into(),
-                tr!(
-                    "Добавьте в Keywarden запись «Криптокошелёк» с сид-фразой, и она появится здесь"
-                )
-                .into(),
-                cx,
-            )
-            .into_any_element(),
-            State::Ready => h_flex()
-                .size_full()
-                .items_start()
-                .child(self.sidebar(cx))
-                .child(self.detail(cx))
-                .into_any_element(),
-        };
-        if !self.focus.is_focused(window) {
-            window.focus(&self.focus, cx);
-        }
-        div()
-            .key_context(CONTEXT)
-            .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NextNetwork, _, cx| this.step_network(1, cx)))
-            .on_action(cx.listener(|this, _: &PrevNetwork, _, cx| this.step_network(-1, cx)))
-            .on_action(cx.listener(|this, _: &CloseNetwork, _, cx| {
-                this.open = None;
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextWallet, _, cx| this.step_wallet(1, cx)))
-            .on_action(cx.listener(|this, _: &PrevWallet, _, cx| this.step_wallet(-1, cx)))
-            .on_action(cx.listener(|this, _: &Refresh, _, cx| this.fetch_all(true, cx)))
-            .on_action(cx.listener(|this, _: &CopyAddress, _, cx| {
-                if let Some(coin) = this.open {
-                    this.copy_address(coin, cx);
-                }
-            }))
-            .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .font_family(theme.font_family.clone())
-            .child(content)
-    }
-}
-
-pub fn options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some("Keywarden Wallet".into()),
-            ..Default::default()
-        }),
-        app_id: Some("keywarden-wallet".into()),
-        window_min_size: Some(size(px(720.), px(460.))),
-        ..Default::default()
+    /// Вернуться к кошельку из настроек, мастера или показа фразы.
+    pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
+        self.page = Page::Wallet;
+        cx.notify();
     }
 }

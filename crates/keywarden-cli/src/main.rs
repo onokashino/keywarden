@@ -125,6 +125,8 @@ enum Cmd {
         cipher: CipherArg,
         #[arg(long)]
         no_password: bool,
+        #[arg(long, help = tr!("пароль одной строкой со stdin (для скриптов)"))]
+        password_stdin: bool,
         #[arg(help = tr!("YubiKey challenge-response: слот[:серийный]"))]
         #[arg(long, short = 'y', value_name = "SLOT[:SERIAL]")]
         yubikey: Option<String>,
@@ -849,10 +851,13 @@ fn run(cli: Cli) -> Result<()> {
             keyfile,
             cipher,
             no_password,
+            password_stdin,
             yubikey,
         } => {
             let password = if no_password {
                 None
+            } else if password_stdin {
+                Some(read_stdin_line()?)
             } else {
                 let p = prompt(tr!("Новый мастер-пароль: "))?;
                 if prompt(tr!("Ещё раз: "))? != p {

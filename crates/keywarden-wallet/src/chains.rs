@@ -27,12 +27,55 @@ fn decimals(coin: Coin) -> u32 {
     }
 }
 
-/// Вид адреса, которым кошелёк пользуется в этой сети.
-pub fn script(coin: Coin) -> Script {
-    if coin.has_scripts() {
-        Script::Segwit
-    } else {
-        Script::Legacy
+/// Вид адреса сети: выбранный человеком, иначе обычный для неё.
+pub fn script(coin: Coin, chosen: &str) -> Script {
+    match (coin.has_scripts(), chosen) {
+        (true, "nested") => Script::Nested,
+        (true, "legacy") => Script::Legacy,
+        (true, _) => Script::Segwit,
+        _ => Script::Legacy,
+    }
+}
+
+pub fn script_id(s: Script) -> &'static str {
+    match s {
+        Script::Segwit => "segwit",
+        Script::Nested => "nested",
+        Script::Legacy => "legacy",
+    }
+}
+
+/// У этих сетей каждый платёж идёт на новый адрес, а баланс собирается обходом адресов.
+pub fn many_addresses(coin: Coin) -> bool {
+    matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge)
+}
+
+/// Сервер сети по умолчанию.
+pub fn default_server(coin: Coin) -> &'static str {
+    match coin {
+        Coin::Btc => "https://blockstream.info/api",
+        Coin::Ltc => "https://litecoinspace.org/api",
+        Coin::Doge => "https://api.blockcypher.com/v1/doge/main",
+        Coin::Eth => "https://ethereum-rpc.publicnode.com",
+        Coin::Bnb => "https://bsc-rpc.publicnode.com",
+        Coin::Sol => "https://solana-rpc.publicnode.com",
+        Coin::Tron => "https://tron-rpc.publicnode.com",
+    }
+}
+
+/// Запасной сервер того же вида: только пока человек не указал свой.
+fn spare_server(coin: Coin, server: &str) -> Option<&'static str> {
+    (coin == Coin::Btc && server == default_server(coin)).then_some("https://mempool.space/api")
+}
+
+/// Что за сервер нужен сети: подсказка в настройках.
+pub fn server_kind(coin: Coin) -> &'static str {
+    match coin {
+        Coin::Btc | Coin::Ltc => "Esplora API",
+        Coin::Doge => "BlockCypher API",
+        Coin::Eth | Coin::Bnb => "JSON-RPC",
+        Coin::Sol => "Solana RPC",
+        Coin::Tron => "TRON HTTP API",
     }
 }
 
@@ -49,12 +92,30 @@ pub fn amount(units: u128, coin: Coin) -> String {
     }
 }
 
-/// Что известно о кошельке в одной сети.
+/// Один адрес кошелька и что о нём знает сеть.
 #[derive(Debug, Clone, PartialEq)]
+pub struct Address {
+    /// 0 приём, 1 сдача
+    pub chain: u32,
+    pub index: u32,
+    pub address: String,
+    pub units: u128,
+    /// на адресе была хоть одна операция
+    pub used: bool,
+}
+
+/// Что известно о кошельке в одной сети.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Found {
     pub units: u128,
-    /// куда принимать: у сетей с xpub первый адрес, на который ещё не приходило
-    pub receive: String,
+    pub addresses: Vec<Address>,
+}
+
+impl Found {
+    /// Куда принимать: первый адрес приёма, на который ещё не приходило.
+    pub fn receive(&self) -> Option<&Address> {
+        self.addresses.iter().find(|a| a.chain == 0 && !a.used)
+    }
 }
 
 /// Состояние одного адреса: баланс и была ли на нём хоть одна операция.
@@ -62,43 +123,63 @@ type Lookup<'a> = &'a (dyn Fn(&str) -> Result<(u128, bool), String> + Sync);
 
 const BATCH: u32 = 10;
 
+/// Спросить пачку адресов разом: через Tor каждый запрос идёт секунду и дольше.
+fn ask(addresses: &[String], lookup: Lookup) -> Result<Vec<(u128, bool)>, String> {
+    std::thread::scope(|s| {
+        let jobs: Vec<_> = addresses.iter().map(|a| s.spawn(|| lookup(a))).collect();
+        jobs.into_iter()
+            .map(|j| j.join().unwrap_or_else(|_| Err(tr!("сбой запроса").into())))
+            .collect()
+    })
+}
+
 /// Обход адресов аккаунта (приём и сдача) до `gap` подряд неиспользованных.
-fn scan(coin: Coin, xpub: &str, gap: u32, lookup: Lookup) -> Result<Found, String> {
+fn scan(coin: Coin, kind: Script, xpub: &str, gap: u32, lookup: Lookup) -> Result<Found, String> {
     let key = parse_xpub(xpub)?;
-    let mut units = 0u128;
-    let mut receive = None;
+    let mut found = Found::default();
     for chain in 0..2 {
         let mut unused = 0;
         let mut start = 0;
         while unused < gap {
             let addresses = (start..start + BATCH)
-                .map(|i| key.address(coin, script(coin), chain, i))
+                .map(|i| key.address(coin, kind, chain, i))
                 .collect::<Result<Vec<_>, _>>()?;
-            // адреса пачки спрашиваем разом: через Tor каждый запрос идёт секунду и дольше
-            let states = std::thread::scope(|s| {
-                let jobs: Vec<_> = addresses.iter().map(|a| s.spawn(|| lookup(a))).collect();
-                jobs.into_iter()
-                    .map(|j| j.join().unwrap_or_else(|_| Err(tr!("сбой запроса").into())))
-                    .collect::<Result<Vec<_>, String>>()
-            })?;
-            for (address, (balance, used)) in addresses.into_iter().zip(states) {
-                units += balance;
-                if used {
-                    unused = 0;
-                } else {
-                    unused += 1;
-                    if chain == 0 && receive.is_none() {
-                        receive = Some(address);
-                    }
-                }
+            let states = ask(&addresses, lookup)?;
+            for (i, (address, (units, used))) in addresses.into_iter().zip(states).enumerate() {
+                unused = if used { 0 } else { unused + 1 };
+                found.units += units;
+                found.addresses.push(Address {
+                    chain,
+                    index: start + i as u32,
+                    address,
+                    units,
+                    used,
+                });
             }
             start += BATCH;
         }
     }
-    Ok(Found {
-        units,
-        receive: receive.unwrap_or_default(),
-    })
+    Ok(found)
+}
+
+/// Сети с одним адресом на счёт: балансы перечисленных адресов.
+fn listed(
+    addresses: &[String],
+    lookup: &(dyn Fn(&str) -> Result<u128, String> + Sync),
+) -> Result<Found, String> {
+    let states = ask(addresses, &|a| lookup(a).map(|u| (u, u > 0)))?;
+    let mut found = Found::default();
+    for (i, (address, (units, used))) in addresses.iter().zip(states).enumerate() {
+        found.units += units;
+        found.addresses.push(Address {
+            chain: 0,
+            index: i as u32,
+            address: address.clone(),
+            units,
+            used,
+        });
+    }
+    Ok(found)
 }
 
 /// Клиент для запроса: разные ключи дают разные цепочки Tor. `None`, если Tor пропал.
@@ -122,7 +203,7 @@ fn attempt(
     key: &str,
     request: impl Fn(&ureq::Agent) -> Result<ureq::Response, ureq::Error>,
 ) -> Result<Value, String> {
-    const TRIES: u32 = 4;
+    const TRIES: u32 = 3;
     let mut last = unexpected();
     for n in 0..TRIES {
         let agent = agents(&format!("{key}#{n}")).ok_or(tr!("нет связи через Tor"))?;
@@ -190,76 +271,55 @@ fn tron(v: &Value) -> Result<u128, String> {
     }
 }
 
-/// Баланс и адрес для получения. `xpub` есть у всех сетей, кроме Solana.
-/// О каждом адресе сервер спрашивается отдельной цепочкой Tor: связать адреса одного
-/// кошелька между собой он не может.
+/// Балансы кошелька в сети. Сети с обходом адресов считают их из `xpub`, остальным
+/// адреса передаются списком. О каждом адресе сервер спрашивается отдельной цепочкой Tor:
+/// связать адреса одного кошелька между собой он не может.
 pub fn find(
     agents: Agents,
+    server: &str,
     coin: Coin,
+    kind: Script,
     xpub: Option<&str>,
-    address: &str,
+    addresses: &[String],
 ) -> Result<Found, String> {
-    let single = |units| Found {
-        units,
-        receive: address.to_string(),
-    };
-    let rpc = |url: &str, method: &str, params: Value| {
+    let server = server.trim_end_matches('/');
+    let rpc = |a: &str, method: &str, params: Value| {
         post(
             agents,
-            address,
-            url,
+            a,
+            server,
             json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
         )
     };
     let xpub = || xpub.ok_or_else(unexpected);
     match coin {
-        Coin::Btc => scan(coin, xpub()?, 20, &|a| {
-            esplora(&get(
-                agents,
-                a,
-                &format!("https://blockstream.info/api/address/{a}"),
-            )?)
-        }),
-        Coin::Ltc => scan(coin, xpub()?, 20, &|a| {
-            esplora(&get(
-                agents,
-                a,
-                &format!("https://litecoinspace.org/api/address/{a}"),
-            )?)
+        Coin::Btc | Coin::Ltc => scan(coin, kind, xpub()?, 20, &|a| {
+            // сервер по умолчанию часто отказывает узлам Tor: тогда спрашиваем запасной
+            let first = get(agents, a, &format!("{server}/address/{a}"));
+            let reply = match (first, spare_server(coin, server)) {
+                (Err(_), Some(spare)) => {
+                    get(agents, &format!("{a}@"), &format!("{spare}/address/{a}"))
+                }
+                (first, _) => first,
+            };
+            esplora(&reply?)
         }),
         // у бесплатного сервера Dogecoin жёсткий лимит запросов: обход короче
-        Coin::Doge => scan(coin, xpub()?, 10, &|a| {
-            blockcypher(&get(
+        Coin::Doge => scan(coin, kind, xpub()?, 10, &|a| {
+            blockcypher(&get(agents, a, &format!("{server}/addrs/{a}/balance"))?)
+        }),
+        Coin::Eth | Coin::Bnb => listed(addresses, &|a| {
+            evm(&rpc(a, "eth_getBalance", json!([a, "latest"]))?)
+        }),
+        Coin::Sol => listed(addresses, &|a| solana(&rpc(a, "getBalance", json!([a]))?)),
+        Coin::Tron => listed(addresses, &|a| {
+            tron(&post(
                 agents,
                 a,
-                &format!("https://api.blockcypher.com/v1/doge/main/addrs/{a}/balance"),
+                &format!("{server}/wallet/getaccount"),
+                json!({"address": a, "visible": true}),
             )?)
         }),
-        Coin::Eth => evm(&rpc(
-            "https://ethereum-rpc.publicnode.com",
-            "eth_getBalance",
-            json!([address, "latest"]),
-        )?)
-        .map(single),
-        Coin::Bnb => evm(&rpc(
-            "https://bsc-rpc.publicnode.com",
-            "eth_getBalance",
-            json!([address, "latest"]),
-        )?)
-        .map(single),
-        Coin::Sol => solana(&rpc(
-            "https://solana-rpc.publicnode.com",
-            "getBalance",
-            json!([address]),
-        )?)
-        .map(single),
-        Coin::Tron => tron(&post(
-            agents,
-            address,
-            "https://tron-rpc.publicnode.com/wallet/getaccount",
-            json!({"address": address, "visible": true}),
-        )?)
-        .map(single),
     }
 }
 
@@ -295,26 +355,23 @@ mod tests {
     #[test]
     fn empty_wallet_asks_one_gap_per_chain() {
         let asked = Mutex::new(Vec::new());
-        let found = scan(Coin::Btc, XPUB, 20, &|a| {
+        let found = scan(Coin::Btc, Script::Segwit, XPUB, 20, &|a| {
             asked.lock().unwrap().push(a.to_string());
             Ok((0, false))
         })
         .unwrap();
         assert_eq!(asked.lock().unwrap().len(), 40);
+        assert_eq!(found.units, 0);
         assert_eq!(
-            found,
-            Found {
-                units: 0,
-                receive: address(0, 0)
-            }
+            found.receive().unwrap().address,
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
         );
-        assert_eq!(found.receive, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
     }
 
     #[test]
     fn scan_sums_both_chains_and_skips_used_receive_addresses() {
         let (r0, r1, r25, c3) = (address(0, 0), address(0, 1), address(0, 25), address(1, 3));
-        let found = scan(Coin::Btc, XPUB, 20, &|a| {
+        let found = scan(Coin::Btc, Script::Segwit, XPUB, 20, &|a| {
             Ok(match a {
                 a if a == r0 => (0, true),
                 a if a == r1 => (500, true),
@@ -326,12 +383,48 @@ mod tests {
         })
         .unwrap();
         assert_eq!(found.units, 1_507);
-        assert_eq!(found.receive, address(0, 2));
+        let receive = found.receive().unwrap();
+        assert_eq!((receive.index, &receive.address), (2, &address(0, 2)));
+        assert_eq!(found.addresses.iter().filter(|a| a.used).count(), 4);
     }
 
     #[test]
     fn a_failed_request_fails_the_scan() {
-        assert!(scan(Coin::Btc, XPUB, 20, &|_| Err("нет связи".into())).is_err());
+        assert!(
+            scan(Coin::Btc, Script::Segwit, XPUB, 20, &|_| Err(
+                "нет связи".into()
+            ))
+            .is_err()
+        );
+        assert!(listed(&["a".into()], &|_| Err("нет связи".into())).is_err());
+    }
+
+    #[test]
+    fn listed_addresses_keep_their_order() {
+        let found = listed(&["a".into(), "b".into()], &|a| {
+            Ok(if a == "b" { 5 } else { 0 })
+        })
+        .unwrap();
+        assert_eq!(found.units, 5);
+        assert_eq!(found.addresses[1].index, 1);
+        assert!(found.addresses[1].used && !found.addresses[0].used);
+        // у таких сетей адрес один и тот же: принимать можно и на использованный
+        assert_eq!(found.receive().unwrap().address, "a");
+    }
+
+    #[test]
+    fn spare_server_only_for_the_default_one() {
+        assert!(spare_server(Coin::Btc, default_server(Coin::Btc)).is_some());
+        assert!(spare_server(Coin::Btc, "http://mynode.onion/api").is_none());
+        assert!(spare_server(Coin::Ltc, default_server(Coin::Ltc)).is_none());
+    }
+
+    #[test]
+    fn address_kinds() {
+        assert_eq!(script(Coin::Btc, ""), Script::Segwit);
+        assert_eq!(script(Coin::Ltc, "nested"), Script::Nested);
+        assert_eq!(script(Coin::Eth, "segwit"), Script::Legacy);
+        assert_eq!(script_id(script(Coin::Btc, "legacy")), "legacy");
     }
 
     #[test]

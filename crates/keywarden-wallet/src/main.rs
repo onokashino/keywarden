@@ -5,6 +5,12 @@
 //! куда и сколько уходит.
 
 mod chains;
+mod config;
+mod create;
+mod network;
+mod seed;
+mod settings;
+mod shell;
 mod tor;
 mod window;
 
@@ -24,7 +30,7 @@ fn main() {
         gpui_kit::component::set_locale(keywarden_core::i18n::current());
         theme::init(cx);
         window::bind_keys(cx);
-        open_window(window::options(cx), cx, |_, cx| {
+        open_window(shell::options(cx), cx, |_, cx| {
             cx.new(window::WalletWindow::new)
         })
         .expect("не удалось открыть окно");

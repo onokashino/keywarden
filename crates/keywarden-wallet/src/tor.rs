@@ -22,6 +22,8 @@ pub enum Status {
 
 struct Shared {
     status: Status,
+    /// меняется по «новой личности»: все следующие запросы идут новыми цепочками
+    identity: u64,
     /// socks5://kw:ПАРОЛЬ@127.0.0.1:ПОРТ
     proxy: Option<String>,
 }
@@ -32,6 +34,7 @@ impl Tor {
     pub fn start() -> Arc<Self> {
         let tor = Arc::new(Self(Mutex::new(Shared {
             status: Status::Starting,
+            identity: 0,
             proxy: None,
         })));
         let shared = tor.clone();
@@ -63,6 +66,11 @@ impl Tor {
         self.lock().status.clone()
     }
 
+    /// Новая личность: прежние цепочки больше не используются.
+    pub fn new_identity(&self) {
+        self.lock().identity += 1;
+    }
+
     pub fn ready(&self) -> bool {
         self.lock().status == Status::Ready
     }
@@ -81,7 +89,8 @@ impl Tor {
         Some(
             ureq::AgentBuilder::new()
                 .proxy(ureq::Proxy::new(proxy).ok()?)
-                .timeout(Duration::from_secs(60))
+                // цепочка либо отвечает быстро, либо её проще заменить другой
+                .timeout(Duration::from_secs(25))
                 // как у обычной консольной программы: по заголовку кошелёк не узнать
                 .user_agent("curl/8.5.0")
                 .build(),

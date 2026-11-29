@@ -1,16 +1,38 @@
-# keywarden-wallet: locked vault, list of wallets, addresses in every network, balances over Tor.
+# keywarden-wallet: locked vault, networks and balances over Tor, addresses, settings,
+# new wallet wizard, seed phrase behind the master password.
 # Needs internet access: the wallet bootstraps Tor and asks public servers for balances.
 $B/keywarden-wallet 2>>$W/ui.log & UPID=$!
 shot wallet-app-locked 3
 echo t | $B/kw unlock --password-stdin
-$B/kw add --type wallet --title "Основной кошелёк" --field "Seed=abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-$B/kw add --type wallet --title "Только ключ" --field "Private Key=0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"
+shot wallet-app-empty 2
+$B/kw add --type wallet --title "Основной кошелёк" --field "Seed=legal winner thank year wave sausage worth useful legal winner thank yellow"
 shot wallet-app 3
-shot wallet-app-balances ${TOR_WAIT:-120}
-# keyboard: Down opens a network (address, QR code), Ctrl+C copies, Alt+Down switches wallet
-key -k Down -k Down -k Down -k Down
-shot wallet-app-receive 2
+shot wallet-app-balances ${TOR_WAIT:-90}
 key -M ctrl c -m ctrl
 shot wallet-app-copied 1
-key -M alt -k Down -m alt
-shot wallet-app-key-only 3
+# Ethereum: one permanent address
+key -k Down -k Down -k Down
+shot wallet-app-eth 2
+key -M ctrl h -m ctrl
+shot wallet-app-hidden 1
+key -M ctrl h -m ctrl
+# seed phrase: asks for the master password first
+key -M ctrl -M shift r -m shift -m ctrl
+shot wallet-app-seed-auth 2
+key t -k Return
+shot wallet-app-seed 3
+key -k Escape
+key -M ctrl , -m ctrl
+shot wallet-app-settings 2
+key -k Escape
+# new wallet: name, phrase to write down
+key -M ctrl n -m ctrl
+sleep 1
+key "Запасной"
+shot wallet-app-new 1
+key -k Return
+shot wallet-app-new-write 2
+key -k Return
+shot wallet-app-new-check 2
+key -k Escape
+shot wallet-app-back 2

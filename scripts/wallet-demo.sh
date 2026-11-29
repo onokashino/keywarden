@@ -3,10 +3,11 @@
 # directory under a temp dir, removed on exit. Needs a Wayland session, internet access (Tor)
 # and debug binaries: cargo build -p keywarden-daemon -p keywarden-cli -p keywarden-wallet
 #
+# The master password of the throwaway vault is "demo" (asked before a seed phrase is shown).
 # SEED="twelve words ..." sh scripts/wallet-demo.sh   # watch your own phrase instead of the test one
 set -eu
 B=${BIN:-${CARGO_TARGET_DIR:-target}/debug}
-SEED=${SEED:-abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about}
+SEED=${SEED:-legal winner thank year wave sausage worth useful legal winner thank yellow}
 WL=${WAYLAND_DISPLAY:?needs a Wayland session}
 case $WL in /*) ;; *) WL=$XDG_RUNTIME_DIR/$WL ;; esac
 
@@ -22,8 +23,6 @@ printf 'tray = false\ncheck_updates = false\nssh_agent = false\n' > "$D/config/k
 DPID=$!
 trap 'kill $DPID 2>/dev/null || true; rm -rf "$D"' EXIT
 for i in $(seq 50); do [ -S "$D/run/keywarden/daemon.sock" ] && break; sleep 0.1; done
-# a key file instead of a password: nothing to type for a vault that lives a few minutes
-head -c 64 /dev/urandom > "$D/key"
-"$B/kw" new --no-password --keyfile "$D/key" "$D/demo.kdbx" >/dev/null
+echo demo | "$B/kw" new --password-stdin "$D/demo.kdbx" >/dev/null
 "$B/kw" add --type wallet --title "Demo wallet" --field "Seed=$SEED" >/dev/null
 "$B/keywarden-wallet"

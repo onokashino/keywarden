@@ -3,6 +3,7 @@
 
 use crate::client::{self, CallError};
 use crate::ui::segmented;
+use crate::ui::{footer, panel, row, section};
 use gpui_kit::component::button::{Button, ButtonVariants as _, DropdownButton};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
@@ -2919,61 +2920,6 @@ fn visible_tabs() -> &'static [usize] {
     } else {
         &[0, 1, 2, 4, 5, 6]
     }
-}
-
-fn panel(theme: &gpui_kit::component::Theme) -> Div {
-    v_flex()
-        .rounded_lg()
-        .border_1()
-        .border_color(theme.border)
-        .bg(theme.list_even)
-        .overflow_hidden()
-}
-
-/// Шапка карточки: название и одна строка пояснения.
-fn section(title: &'static str, hint: &'static str, theme: &gpui_kit::component::Theme) -> Div {
-    v_flex()
-        .px_4()
-        .pt_3p5()
-        .pb_3()
-        .gap_0p5()
-        .child(
-            div()
-                .text_sm()
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(title),
-        )
-        .child(
-            div()
-                .text_xs()
-                .text_color(theme.muted_foreground)
-                .child(hint),
-        )
-}
-
-/// Строка: подпись слева, управление справа; линия сверху отделяет от предыдущей.
-fn row(label: &'static str, control: impl IntoElement, theme: &gpui_kit::component::Theme) -> Div {
-    h_flex()
-        .gap_4()
-        .px_4()
-        .min_h(px(52.))
-        .py_2()
-        .border_t_1()
-        .border_color(theme.table_row_border)
-        .child(div().w(px(180.)).flex_shrink_0().text_sm().child(label))
-        .child(div().flex_1().min_w_0().child(control))
-}
-
-/// Подвал карточки: кнопки справа, приглушённый фон.
-fn footer(theme: &gpui_kit::component::Theme) -> Div {
-    h_flex()
-        .justify_end()
-        .gap_2()
-        .px_4()
-        .py_2p5()
-        .border_t_1()
-        .border_color(theme.border)
-        .bg(theme.sidebar)
 }
 
 fn card(_theme: &gpui_kit::component::Theme) -> Div {

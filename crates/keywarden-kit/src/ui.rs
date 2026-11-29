@@ -590,6 +590,14 @@ pub fn qr_element(text: &str) -> AnyElement {
     qr_cells(w, &cells, 6.)
 }
 
+/// QR-код текста клетками заданного размера (для карточек, где большой код не помещается).
+pub fn qr_cells_of(text: &str, size: f32) -> AnyElement {
+    match keywarden_core::totp::qr_matrix(text) {
+        Some((w, cells)) => qr_cells(w, &cells, size),
+        None => div().into_any_element(),
+    }
+}
+
 /// QR-код из готовой матрицы: `w` клеток в стороне, `size` пикселей на клетку.
 pub fn qr_cells(w: usize, cells: &[bool], size: f32) -> AnyElement {
     let cell = px(size);
@@ -607,6 +615,104 @@ pub fn qr_cells(w: usize, cells: &[bool], size: f32) -> AnyElement {
             }))
         }))
         .into_any_element()
+}
+
+/// Раздел одной карточкой: шапка (`section`), строки через линии (`row`), подвал (`footer`).
+pub fn panel(theme: &gpui_kit::component::Theme) -> Div {
+    v_flex_div()
+        .rounded_lg()
+        .border_1()
+        .border_color(theme.border)
+        .bg(theme.list_even)
+        .overflow_hidden()
+}
+
+/// Шапка карточки: название и одна строка пояснения.
+pub fn section(title: &'static str, hint: &'static str, theme: &gpui_kit::component::Theme) -> Div {
+    v_flex_div()
+        .px_4()
+        .pt_3p5()
+        .pb_3()
+        .gap_0p5()
+        .child(
+            div()
+                .text_sm()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(title),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(hint),
+        )
+}
+
+/// Строка: подпись слева, управление справа; линия сверху отделяет от предыдущей.
+pub fn row(
+    label: &'static str,
+    control: impl IntoElement,
+    theme: &gpui_kit::component::Theme,
+) -> Div {
+    h_flex()
+        .gap_4()
+        .px_4()
+        .min_h(px(52.))
+        .py_2()
+        .border_t_1()
+        .border_color(theme.table_row_border)
+        .child(div().w(px(180.)).flex_shrink_0().text_sm().child(label))
+        .child(div().flex_1().min_w_0().child(control))
+}
+
+/// Подвал карточки: кнопки справа, приглушённый фон.
+pub fn footer(theme: &gpui_kit::component::Theme) -> Div {
+    h_flex()
+        .justify_end()
+        .gap_2()
+        .px_4()
+        .py_2p5()
+        .border_t_1()
+        .border_color(theme.border)
+        .bg(theme.sidebar)
+}
+
+/// Слова сеткой с номерами (три колонки сверху вниз), как на бумажной карточке.
+pub fn word_grid(
+    words: &[String],
+    hidden: impl Fn(usize) -> bool,
+    theme: &gpui_kit::component::Theme,
+) -> Div {
+    let rows = words.len().div_ceil(3).max(1);
+    h_flex().gap_2().items_start().children((0..3).map(|col| {
+        v_flex_div().flex_1().gap_1p5().children(
+            (col * rows..((col + 1) * rows).min(words.len())).map(|i| {
+                h_flex()
+                    .h(px(34.))
+                    .px_3()
+                    .gap_2()
+                    .rounded_md()
+                    .bg(theme.secondary)
+                    .child(
+                        div()
+                            .w(px(20.))
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}.", i + 1)),
+                    )
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(if hidden(i) {
+                                "•••••".to_string()
+                            } else {
+                                words[i].clone()
+                            }),
+                    )
+            }),
+        )
+    }))
 }
 
 #[cfg(test)]

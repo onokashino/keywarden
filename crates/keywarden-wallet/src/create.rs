@@ -1,0 +1,415 @@
+//! Новый кошелёк: создать сид-фразу (показать, проверить, что записана) или перенести
+//! существующую. Фраза сразу уходит в Keywarden записью «Криптокошелёк».
+
+use crate::window::*;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::*;
+use gpui_kit_assets::IconName;
+use keywarden_core::ipc::{Request, Response};
+use keywarden_core::model::{EntryKind, EntryPatch, FieldSet};
+use keywarden_core::secret::Secret;
+use keywarden_core::{tr, wallet};
+use keywarden_kit::client;
+use keywarden_kit::ui;
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Mode {
+    New,
+    Import,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Step {
+    Form,
+    /// фраза на экране: записать на бумагу
+    Write,
+    /// проверка, что записали: три слова по номерам
+    Check,
+}
+
+pub(crate) struct Create {
+    mode: Mode,
+    step: Step,
+    name: Entity<InputState>,
+    passphrase: Entity<InputState>,
+    phrase: Entity<TextareaState>,
+    count: usize,
+    words: Vec<String>,
+    checks: Vec<(usize, Entity<InputState>)>,
+    error: Option<String>,
+    busy: bool,
+    _subs: Vec<Subscription>,
+}
+
+impl Drop for Create {
+    fn drop(&mut self) {
+        // слова не держим в памяти дольше мастера
+        for w in self.words.iter_mut() {
+            zeroize::Zeroize::zeroize(w);
+        }
+    }
+}
+
+impl WalletWindow {
+    pub(crate) fn open_create(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        let name = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Например, Основной")));
+        let passphrase = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr!("Необязательно"))
+                .masked(true)
+        });
+        let phrase = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr!("12 или 24 слова через пробел"))
+                .auto_grow(3, 6)
+        });
+        // проверка фразы идёт по мере ввода
+        // Enter в поле названия доходит до окна и сам ведёт на следующий шаг
+        let subs = vec![cx.subscribe(&phrase, |_, _, _: &InputEvent, cx| cx.notify())];
+        name.update(cx, |i, cx| i.focus(window, cx));
+        self.input_focused = true;
+        self.page = Page::Create(Create {
+            mode,
+            step: Step::Form,
+            name,
+            passphrase,
+            phrase,
+            count: 12,
+            words: vec![],
+            checks: vec![],
+            error: None,
+            busy: false,
+            _subs: subs,
+        });
+        cx.notify();
+    }
+
+    /// Enter вне поля ввода: следующий шаг мастера или подтверждение показа фразы.
+    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.page {
+            Page::Create(_) => self.create_next(window, cx),
+            Page::Seed(_) => self.seed_auth(cx),
+            _ => {}
+        }
+    }
+
+    fn create_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Page::Create(c) = &mut self.page else {
+            return;
+        };
+        c.error = None;
+        if c.name.read(cx).value().trim().is_empty() {
+            c.error = Some(tr!("Дайте кошельку название").into());
+            cx.notify();
+            return;
+        }
+        match (c.mode, c.step) {
+            (Mode::New, Step::Form) => match wallet::generate_bip39(c.count) {
+                Ok(s) => {
+                    c.words = s.expose().split(' ').map(String::from).collect();
+                    c.step = Step::Write;
+                }
+                Err(e) => c.error = Some(e),
+            },
+            (Mode::New, Step::Write) => {
+                // три разных слова по возрастанию номеров
+                let mut picked: Vec<usize> = vec![];
+                while picked.len() < 3 {
+                    let i = rand::random::<u32>() as usize % c.words.len();
+                    if !picked.contains(&i) {
+                        picked.push(i);
+                    }
+                }
+                picked.sort_unstable();
+                c.checks = picked
+                    .into_iter()
+                    .map(|i| {
+                        let input = cx.new(|cx| {
+                            InputState::new(window, cx).placeholder(tr!("Слово №{n}", n = i + 1))
+                        });
+                        (i, input)
+                    })
+                    .collect();
+                if let Some((_, first)) = c.checks.first() {
+                    first.update(cx, |i, cx| i.focus(window, cx));
+                }
+                self.input_focused = true;
+                c.step = Step::Check;
+            }
+            (Mode::New, Step::Check) => {
+                let wrong = c
+                    .checks
+                    .iter()
+                    .any(|(i, input)| input.read(cx).value().trim().to_lowercase() != c.words[*i]);
+                if wrong {
+                    c.error = Some(
+                        tr!("Слова не совпали. Сверьтесь с записанной фразой или вернитесь к ней")
+                            .into(),
+                    );
+                } else {
+                    let phrase = c.words.join(" ");
+                    self.save_wallet(phrase, cx);
+                    return;
+                }
+            }
+            (Mode::Import, _) => {
+                let text = c.phrase.read(cx).value().trim().to_string();
+                let check = wallet::check_seed(&text);
+                if check.valid && check.complete {
+                    self.save_wallet(text, cx);
+                    return;
+                }
+                c.error = Some(if check.message.is_empty() {
+                    tr!("Фраза не распознана").into()
+                } else {
+                    check.message
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn save_wallet(&mut self, phrase: String, cx: &mut Context<Self>) {
+        let Page::Create(c) = &mut self.page else {
+            return;
+        };
+        c.busy = true;
+        let mut set = vec![
+            FieldSet::new("Title", c.name.read(cx).value().trim().to_string()),
+            FieldSet::new(wallet::SEED, Secret::new(phrase)),
+        ];
+        let passphrase = c.passphrase.read(cx).value().to_string();
+        if !passphrase.is_empty() {
+            set.push(FieldSet::new(wallet::PASSPHRASE, Secret::new(passphrase)));
+        }
+        let req = Request::Add {
+            patch: EntryPatch {
+                kind: Some(EntryKind::CryptoWallet),
+                set,
+                ..Default::default()
+            },
+        };
+        self.tasks.push(client::call(cx, req, |this, res, cx| {
+            match res {
+                Ok(Response::Created { id }) => {
+                    // запись появится в списке с событием «база изменилась»: тогда и откроем
+                    this.want = Some(id);
+                    this.page = Page::Wallet;
+                    this.load(cx);
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    if let Page::Create(c) = &mut this.page {
+                        c.busy = false;
+                        c.error = Some(e.message());
+                    }
+                }
+            }
+            cx.notify();
+        }));
+        cx.notify();
+    }
+
+    fn create_back(&mut self, cx: &mut Context<Self>) {
+        let Page::Create(c) = &mut self.page else {
+            return;
+        };
+        c.error = None;
+        match c.step {
+            Step::Form => return self.back(cx),
+            Step::Write => c.step = Step::Form,
+            Step::Check => c.step = Step::Write,
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn create_page(&self, c: &Create, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let passphrase_row = || {
+            ui::row(
+                "Passphrase",
+                v_flex()
+                    .gap_1()
+                    .child(Input::new(&c.passphrase))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr!("Дополнительное слово к фразе. Без него кошелёк не восстановить, его тоже надо записать")),
+                    ),
+                &theme,
+            )
+        };
+        let (title, hint, body): (&'static str, &'static str, Div) = match (c.mode, c.step) {
+            (Mode::New, Step::Form) => (
+                tr!("Новый кошелёк"),
+                tr!("Сид-фраза создаётся на этом компьютере и сохраняется в Keywarden"),
+                v_flex()
+                    .child(ui::row(tr!("Название"), Input::new(&c.name), &theme))
+                    .child(ui::row(
+                        tr!("Длина фразы"),
+                        ui::segmented(
+                            "words",
+                            vec![
+                                (None, tr!("12 слов").to_string()),
+                                (None, tr!("24 слова").to_string()),
+                            ],
+                            usize::from(c.count == 24),
+                            cx,
+                            |this, ix, _, cx| {
+                                if let Page::Create(c) = &mut this.page {
+                                    c.count = if ix == 1 { 24 } else { 12 };
+                                    cx.notify();
+                                }
+                            },
+                        ),
+                        &theme,
+                    ))
+                    .child(passphrase_row()),
+            ),
+            (Mode::New, Step::Write) => (
+                tr!("Запишите фразу"),
+                tr!("На бумагу, по порядку. Кто знает эти слова, тот владеет деньгами"),
+                v_flex().child(
+                    div()
+                        .p_4()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(ui::word_grid(&c.words, |_| false, &theme)),
+                ),
+            ),
+            (Mode::New, Step::Check) => (
+                tr!("Проверка записи"),
+                tr!("Введите три слова из записанной фразы"),
+                v_flex().children(c.checks.iter().map(|(i, input)| {
+                    h_flex()
+                        .gap_4()
+                        .px_4()
+                        .min_h(px(52.))
+                        .py_2()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(
+                            div()
+                                .w(px(180.))
+                                .flex_shrink_0()
+                                .text_sm()
+                                .child(tr!("Слово №{n}", n = i + 1)),
+                        )
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                })),
+            ),
+            (Mode::Import, _) => {
+                let text = c.phrase.read(cx).value().to_string();
+                let check = wallet::check_seed(&text);
+                let status = if text.trim().is_empty() {
+                    None
+                } else if check.valid && check.complete {
+                    Some(ui::badge(check.label.clone(), theme.success))
+                } else {
+                    Some(ui::badge(
+                        if check.message.is_empty() {
+                            tr!("не распознана").to_string()
+                        } else {
+                            check.message.clone()
+                        },
+                        theme.warning,
+                    ))
+                };
+                (
+                    tr!("Импорт кошелька"),
+                    tr!("Фраза из другой программы или с бумаги. Она сохранится в Keywarden"),
+                    v_flex()
+                        .child(ui::row(tr!("Название"), Input::new(&c.name), &theme))
+                        .child(ui::row(
+                            tr!("Сид-фраза"),
+                            v_flex()
+                                .gap_2()
+                                .child(Textarea::new(&c.phrase))
+                                .when_some(status, |d, s| d.child(h_flex().child(s))),
+                            &theme,
+                        ))
+                        .child(passphrase_row()),
+                )
+            }
+        };
+        let next = match (c.mode, c.step) {
+            (Mode::New, Step::Form) => tr!("Создать фразу"),
+            (Mode::New, Step::Write) => tr!("Я записал"),
+            (Mode::New, Step::Check) => tr!("Сохранить кошелёк"),
+            (Mode::Import, _) => tr!("Импортировать"),
+        };
+        let panel = ui::panel(&theme)
+            .child(ui::section(title, hint, &theme))
+            .child(body)
+            .child(
+                ui::footer(&theme)
+                    .when_some(c.error.clone(), |d, e| {
+                        d.child(div().flex_1().text_xs().text_color(theme.danger).child(e))
+                    })
+                    .child(
+                        Button::new("create-back")
+                            .outline()
+                            .label(if c.step == Step::Form {
+                                tr!("Отмена")
+                            } else {
+                                tr!("Назад")
+                            })
+                            .on_click(cx.listener(|this, _, _, cx| this.create_back(cx))),
+                    )
+                    .child(
+                        Button::new("create-next")
+                            .primary()
+                            .label(next)
+                            .loading(c.busy)
+                            .disabled(c.busy)
+                            .on_click(cx.listener(|this, _, w, cx| this.create_next(w, cx))),
+                    ),
+            );
+        v_flex()
+            .size_full()
+            .child(Self::page_head(
+                IconName::Plus,
+                tr!("Новый кошелёк").into(),
+                tr!("Одна фраза даёт адреса во всех сетях").into(),
+                div(),
+                &theme,
+            ))
+            .child(
+                div()
+                    .id("create-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(
+                        v_flex()
+                            .max_w(px(760.))
+                            .p_6()
+                            .gap_5()
+                            .when(c.step == Step::Form, |d| {
+                                d.child(ui::segmented(
+                                    "create-mode",
+                                    vec![
+                                        (Some(IconName::Plus), tr!("Создать новый").to_string()),
+                                        (Some(IconName::Import), tr!("Импортировать").to_string()),
+                                    ],
+                                    usize::from(c.mode == Mode::Import),
+                                    cx,
+                                    |this, ix, _, cx| {
+                                        if let Page::Create(c) = &mut this.page {
+                                            c.mode = if ix == 1 { Mode::Import } else { Mode::New };
+                                            c.error = None;
+                                            cx.notify();
+                                        }
+                                    },
+                                ))
+                            })
+                            .child(panel),
+                    ),
+            )
+            .into_any_element()
+    }
+}

@@ -1,0 +1,108 @@
+//! Настройки кошелька на этом компьютере: `wallet.json` рядом с конфигом Keywarden.
+//! Секретов здесь нет: серверы, какие сети показывать, выбранный вид адреса.
+
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// Выбор по одной сети одного кошелька.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct CoinPrefs {
+    /// segwit, nested, legacy; пусто: вид по умолчанию для сети
+    pub script: String,
+    pub account: u32,
+    /// сколько адресов показывать у сетей с одним адресом на счёт (Ethereum, Solana, TRON)
+    pub addresses: u32,
+}
+
+impl Default for CoinPrefs {
+    fn default() -> Self {
+        Self {
+            script: String::new(),
+            account: 0,
+            addresses: 1,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct Config {
+    /// свой сервер сети (id сети -> адрес); нет записи: сервер по умолчанию
+    pub servers: BTreeMap<String, String>,
+    /// сети, которые не показываются и не опрашиваются
+    pub hidden: Vec<String>,
+    pub hide_balances: bool,
+    /// через сколько секунд показанная сид-фраза прячется сама
+    pub seed_seconds: u64,
+    /// id записи -> id сети -> выбор
+    pub wallets: BTreeMap<String, BTreeMap<String, CoinPrefs>>,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            servers: BTreeMap::new(),
+            hidden: vec![],
+            hide_balances: false,
+            seed_seconds: 30,
+            wallets: BTreeMap::new(),
+        }
+    }
+}
+
+fn path() -> PathBuf {
+    keywarden_core::platform::config_dir().join("wallet.json")
+}
+
+impl Config {
+    pub fn load() -> Self {
+        std::fs::read(path())
+            .ok()
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        let p = path();
+        if let Some(dir) = p.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let data = serde_json::to_vec_pretty(self).expect("сериализуется");
+        if let Err(e) = keywarden_core::vault::write_private(&p, &data) {
+            tracing::warn!("настройки кошелька не сохранены: {e}");
+        }
+    }
+
+    pub fn coin(&self, wallet: &str, coin: &str) -> CoinPrefs {
+        self.wallets
+            .get(wallet)
+            .and_then(|w| w.get(coin))
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    pub fn set_coin(&mut self, wallet: &str, coin: &str, f: impl FnOnce(&mut CoinPrefs)) {
+        f(self
+            .wallets
+            .entry(wallet.into())
+            .or_default()
+            .entry(coin.into())
+            .or_default());
+        self.save();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_file_without_new_keys_still_loads() {
+        let c: Config = serde_json::from_str(r#"{"hidden":["doge"]}"#).unwrap();
+        assert_eq!(c.hidden, ["doge"]);
+        assert_eq!(c.seed_seconds, 30);
+        assert_eq!(c.coin("x", "btc"), CoinPrefs::default());
+    }
+}
