@@ -191,8 +191,51 @@ type Lookup<'a> = &'a (dyn Fn(&str) -> Result<(u128, bool), String> + Sync);
 
 const BATCH: u32 = 10;
 
-/// Сколько адресов уже проверено: обход через Tor идёт долго, человеку нужно видеть движение.
-pub type Progress = std::sync::atomic::AtomicU32;
+/// Ход обхода: сколько адресов проверено и что по ним уже известно. Обход через Tor идёт
+/// долго, поэтому найденное показывается сразу, а не когда ответит последний адрес.
+#[derive(Default)]
+pub struct Progress {
+    count: std::sync::atomic::AtomicU32,
+    partial: std::sync::Mutex<Found>,
+}
+
+impl Progress {
+    pub fn new(count: u32) -> Self {
+        Self {
+            count: count.into(),
+            partial: Default::default(),
+        }
+    }
+
+    pub fn load(&self, order: std::sync::atomic::Ordering) -> u32 {
+        self.count.load(order)
+    }
+
+    pub fn fetch_add(&self, n: u32, order: std::sync::atomic::Ordering) -> u32 {
+        self.count.fetch_add(n, order)
+    }
+
+    /// Обход начат заново (другая цепочка или сервер): прежнее частичное сбрасывается.
+    pub fn store(&self, count: u32, order: std::sync::atomic::Ordering) {
+        self.count.store(count, order);
+        *self.partial.lock().unwrap_or_else(|p| p.into_inner()) = Found::default();
+    }
+
+    /// Ещё один проверенный адрес.
+    pub fn note(&self, address: &Address) {
+        let mut p = self.partial.lock().unwrap_or_else(|p| p.into_inner());
+        p.units += address.units;
+        p.addresses.push(address.clone());
+    }
+
+    /// Что известно на эту минуту.
+    pub fn partial(&self) -> Found {
+        self.partial
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone()
+    }
+}
 
 /// Спросить пачку адресов разом: через Tor каждый запрос идёт секунду и дольше.
 fn ask(addresses: &[String], lookup: Lookup, done: &Progress) -> Result<Vec<(u128, bool)>, String> {
@@ -236,14 +279,16 @@ fn scan(
             for (i, (address, (units, used))) in addresses.into_iter().zip(states).enumerate() {
                 unused = if used { 0 } else { unused + 1 };
                 found.units += units;
-                found.addresses.push(Address {
+                let a = Address {
                     chain,
                     index: start + i as u32,
                     address,
                     units,
                     used,
                     txs: vec![],
-                });
+                };
+                done.note(&a);
+                found.addresses.push(a);
             }
             start += BATCH;
         }
@@ -261,14 +306,16 @@ fn listed(
     let mut found = Found::default();
     for (i, (address, (units, used))) in addresses.iter().zip(states).enumerate() {
         found.units += units;
-        found.addresses.push(Address {
+        let a = Address {
             chain: 0,
             index: i as u32,
             address: address.clone(),
             units,
             used,
             txs: vec![],
-        });
+        };
+        done.note(&a);
+        found.addresses.push(a);
     }
     Ok(found)
 }

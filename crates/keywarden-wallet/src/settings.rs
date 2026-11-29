@@ -316,6 +316,34 @@ impl WalletWindow {
                 },
             )
         };
+        // язык общий с основной программой: лежит рядом с её настройками
+        let langs = keywarden_core::i18n::languages();
+        let codes: Vec<&'static str> = langs.iter().map(|(c, _)| *c).collect();
+        let mut names = vec![(None, tr!("Как в системе").to_string())];
+        names.extend(langs.iter().map(|(_, n)| (None, n.to_string())));
+        let language = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Язык"),
+                tr!("Меняется сразу, перезапуск не нужен"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Язык интерфейса"),
+                hug(ui::segmented(
+                    "language",
+                    names,
+                    keywarden_core::i18n::saved()
+                        .map_or(0, |c| 1 + codes.iter().position(|x| *x == c).unwrap_or(0)),
+                    cx,
+                    move |this, ix, _, cx| match keywarden_core::i18n::save(
+                        ix.checked_sub(1).map(|i| codes[i]),
+                    ) {
+                        Ok(()) => cx.refresh_windows(),
+                        Err(e) => this.flash(e.to_string(), cx),
+                    },
+                )),
+                &theme,
+            ));
         let rotation = ui::panel(&theme)
             .child(ui::section(
                 tr!("Обновление и ротация"),
@@ -551,7 +579,8 @@ impl WalletWindow {
                             .child(networks)
                             .child(tor_panel)
                             .child(rotation)
-                            .child(security),
+                            .child(security)
+                            .child(language),
                     ),
             )
             .into_any_element()

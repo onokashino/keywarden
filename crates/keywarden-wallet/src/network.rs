@@ -14,6 +14,36 @@ use keywarden_core::tr;
 use keywarden_core::wallet_derive::{Coin, Script};
 use keywarden_kit::ui;
 
+/// QR-код в рамке постоянного размера: у длинного адреса клеток больше, и без рамки код
+/// менял бы высоту карточки при каждой смене сети. Без текста остаётся пустая рамка.
+fn qr_box(text: Option<&str>, theme: &Theme) -> Div {
+    const BOX: f32 = 180.;
+    const INNER: f32 = 148.;
+    let frame = div()
+        .size(px(BOX))
+        .flex_shrink_0()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_lg();
+    match text.and_then(keywarden_core::totp::qr_matrix) {
+        Some((w, cells)) => {
+            // клетка целым числом пикселей: дробные дают полосы между клетками
+            let cell = px((INNER / w as f32).floor().max(1.));
+            frame
+                .bg(gpui_kit::white())
+                .child(div().flex().flex_col().children((0..w).map(|y| {
+                    div().flex().children((0..w).map(|x| {
+                        div()
+                            .size(cell)
+                            .when(cells[y * w + x], |d| d.bg(gpui_kit::black()))
+                    }))
+                })))
+        }
+        None => frame.bg(theme.secondary),
+    }
+}
+
 impl WalletWindow {
     fn hero(&self, n: &Network, theme: &Theme) -> Div {
         let id = self.selected.as_deref().unwrap_or_default();
@@ -37,7 +67,11 @@ impl WalletWindow {
         let (amount, note): (String, Option<(Hsla, String)>) = match &n.balance {
             Balance::Ready(f) => (self.money(f.units, n.coin), None),
             Balance::Loading => (
-                "…".into(),
+                // сумма по уже проверенным адресам растёт по ходу обхода
+                match n.progress.partial() {
+                    f if f.addresses.is_empty() => "…".into(),
+                    f => self.money(f.units, n.coin),
+                },
                 Some((
                     theme.muted_foreground,
                     match n.progress.load(std::sync::atomic::Ordering::Relaxed) {
@@ -52,7 +86,9 @@ impl WalletWindow {
             ),
             Balance::Failed(e) => ("—".into(), Some((theme.danger, e.clone()))),
         };
+        // высота шапки постоянная: пока баланс грузится, справа две строки, потом одна
         h_flex()
+            .h(px(56.))
             .gap_4()
             .child(coin_tile(n.coin, 48., theme))
             .child(
@@ -71,7 +107,7 @@ impl WalletWindow {
                             // какая это сеть: основная или тестовая (и какая именно)
                             .child(match net {
                                 Some(name) => ui::badge(name, theme.warning),
-                                None => ui::badge(tr!("основная сеть"), theme.success),
+                                None => ui::badge("Mainnet", theme.success),
                             }),
                     )
                     .child(
@@ -214,11 +250,36 @@ impl WalletWindow {
         let theme = cx.theme().clone();
         let many = chains::many_addresses(n.coin);
         let Some(address) = self.receive(n) else {
-            return ui::panel(&theme).child(ui::section(
-                tr!("Получение"),
-                tr!("Адрес появится, когда Keywarden ответит"),
-                &theme,
-            ));
+            // место под код и адрес занято сразу: карточка не прыгает, когда адрес приходит
+            return ui::panel(&theme)
+                .child(ui::section(
+                    tr!("Получение"),
+                    tr!("Адрес появится, когда Keywarden ответит"),
+                    &theme,
+                ))
+                .child(
+                    h_flex()
+                        .gap_5()
+                        .p_4()
+                        .items_start()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(qr_box(None, &theme))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .gap_3()
+                                .pt(px(26.))
+                                .child(div().h(px(38.)).rounded_md().bg(theme.secondary))
+                                .child(
+                                    div()
+                                        .h(px(32.))
+                                        .w(px(280.))
+                                        .rounded_md()
+                                        .bg(theme.secondary),
+                                ),
+                        ),
+                );
         };
         let copied = self.copied.as_deref() == Some(address.as_str());
         let copy = address.clone();
@@ -244,7 +305,7 @@ impl WalletWindow {
                     .items_start()
                     .border_t_1()
                     .border_color(theme.table_row_border)
-                    .child(ui::qr_cells_of(link.as_deref().unwrap_or(&address), 4.))
+                    .child(qr_box(Some(link.as_deref().unwrap_or(&address)), &theme))
                     .child(
                         v_flex()
                             .flex_1()
@@ -450,8 +511,11 @@ impl WalletWindow {
             &theme,
         );
         let panel = ui::panel(&theme).child(head);
+        // пока идёт обход, показываем уже проверенные адреса: список растёт на глазах
+        let partial = n.progress.partial();
         let found = match &n.balance {
             Balance::Ready(f) => f,
+            Balance::Loading if !partial.addresses.is_empty() => &partial,
             Balance::Failed(e) => {
                 let coin = n.coin;
                 return panel.child(

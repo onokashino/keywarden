@@ -78,7 +78,7 @@ fn walk(client: &Client, q: &Query, done: &Progress) -> Result<Found, String> {
                 let units =
                     (balance.confirmed as i128 + balance.unconfirmed as i128).max(0) as u128;
                 found.units += units;
-                found.addresses.push(Address {
+                let a = Address {
                     chain,
                     index,
                     address,
@@ -88,7 +88,9 @@ fn walk(client: &Client, q: &Query, done: &Progress) -> Result<Found, String> {
                         .iter()
                         .map(|t| (t.tx_hash.to_string(), t.height))
                         .collect(),
-                });
+                };
+                done.note(&a);
+                found.addresses.push(a);
                 done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }
             start += BATCH;

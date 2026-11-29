@@ -165,7 +165,24 @@ impl WalletWindow {
                         .child(tr!("Все сети скрыты. Включите нужные в настройках")),
                 )
             })
-            .when(!self.networks.is_empty(), |d| d.child(self.detail(cx)))
+            .when(!self.networks.is_empty(), |d| {
+                // смена сети или вкладки: содержимое мягко проявляется, а не подменяется рывком
+                let key = self
+                    .networks
+                    .iter()
+                    .position(|n| n.coin == self.coin)
+                    .unwrap_or(0)
+                    * 8
+                    + self.section;
+                d.child(
+                    div().size_full().child(self.detail(cx)).with_animation(
+                        ("page", key),
+                        Animation::new(std::time::Duration::from_millis(160))
+                            .with_easing(ease_out_quint()),
+                        |el, t| el.opacity(0.35 + 0.65 * t),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }

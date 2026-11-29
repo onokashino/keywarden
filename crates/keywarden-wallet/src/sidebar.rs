@@ -2,7 +2,7 @@
 //! У каждого кошелька свой цвет и значок: они лежат в его записи и переезжают вместе с базой.
 
 use crate::create::Mode;
-use crate::shell::{coin_tile, hug};
+use crate::shell::coin_tile;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
@@ -14,7 +14,6 @@ use keywarden_core::model::{EntryPatch, FieldSet};
 use keywarden_core::tr;
 use keywarden_kit::client;
 use keywarden_kit::glyphs;
-use keywarden_kit::ui;
 
 /// Цвета кошельков на выбор.
 pub(crate) const COLORS: [u32; 9] = [
@@ -312,7 +311,7 @@ impl WalletWindow {
                     done => tr!("проверено адресов: {n}", n = done),
                 },
                 theme.muted_foreground,
-                None,
+                Some(n.progress.partial().units).filter(|u| *u > 0),
             ),
             (_, Balance::Waiting) => (tr!("ждёт Tor").to_string(), theme.muted_foreground, None),
         };
@@ -469,27 +468,70 @@ impl WalletWindow {
                     .border_color(theme.border)
                     // в каких сетях кошелёк сейчас, видно с любого экрана: в тестовых монеты
                     // не настоящие
-                    .child(hug(ui::segmented(
-                        "net-mode",
-                        vec![
-                            (None, tr!("Основные").to_string()),
-                            (None, tr!("Тестовые").to_string()),
-                        ],
-                        usize::from(self.config.testnet),
-                        cx,
-                        |this, ix, _, cx| this.set_testnet(ix == 1, cx),
-                    )))
                     .child(
                         h_flex()
-                            .gap_1p5()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(div().size(px(7.)).flex_shrink_0().rounded_full().bg(dot))
+                            .w_full()
+                            .p(px(3.))
+                            .gap_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .children([(false, "Mainnet"), (true, "Testnet")].map(
+                                |(test, label)| {
+                                    let on = self.config.testnet == test;
+                                    // выбранный тестовый режим жёлтый, как полоса по верху окна
+                                    let tint = if test {
+                                        theme.warning
+                                    } else {
+                                        theme.foreground
+                                    };
+                                    div()
+                                        .id(if test { "mode-test" } else { "mode-main" })
+                                        .flex_1()
+                                        .py_1()
+                                        .rounded_md()
+                                        .text_center()
+                                        .text_sm()
+                                        .cursor_pointer()
+                                        .when(on, |d| {
+                                            d.bg(if test {
+                                                theme.warning.opacity(0.16)
+                                            } else {
+                                                theme.secondary
+                                            })
+                                            .text_color(tint)
+                                            .font_weight(FontWeight::MEDIUM)
+                                        })
+                                        .when(!on, |d| {
+                                            d.text_color(theme.muted_foreground)
+                                                .hover(|d| d.text_color(theme.foreground))
+                                        })
+                                        .child(label)
+                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                            this.set_testnet(test, cx)
+                                        }))
+                                },
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .pl_2p5()
+                            .pr_1()
+                            .py_1()
+                            .rounded_lg()
+                            .border_1()
+                            .border_color(theme.border)
+                            .bg(theme.background)
+                            .text_sm()
+                            .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
                             .child(div().flex_1().min_w_0().truncate().child(tor))
                             .child(
                                 Button::new("eye")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(if self.config.hide_balances {
                                         IconName::EyeOff
                                     } else {
@@ -507,7 +549,7 @@ impl WalletWindow {
                             .child(
                                 Button::new("refresh")
                                     .ghost()
-                                    .xsmall()
+                                    .small()
                                     .icon(IconName::RefreshCw)
                                     .tooltip(tr!("Обновить"))
                                     .on_click(
