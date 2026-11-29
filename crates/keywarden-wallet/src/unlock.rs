@@ -16,6 +16,8 @@ use keywarden_kit::ui;
 
 pub(crate) struct UnlockForm {
     input: Entity<InputState>,
+    /// повтор пароля при создании своего хранилища
+    repeat: Entity<InputState>,
     /// что Keywarden знает о базе: её файл, действует ли PIN, нужен ли YubiKey
     status: Option<StatusInfo>,
     /// человек сам выбрал мастер-пароль, хотя PIN действует
@@ -26,6 +28,17 @@ pub(crate) struct UnlockForm {
 }
 
 impl UnlockForm {
+    /// Своего хранилища ещё нет: вместо разблокировки его надо создать.
+    fn creating(&self) -> bool {
+        self.status.as_ref().is_some_and(|s| {
+            s.locked
+                && !s
+                    .default_path
+                    .as_deref()
+                    .is_some_and(|p| std::path::Path::new(p).exists())
+        })
+    }
+
     fn pin(&self) -> bool {
         !self.password && self.status.as_ref().is_some_and(|s| s.quick_unlock)
     }
@@ -43,10 +56,12 @@ impl WalletWindow {
                 this.unlock_submit(cx);
             }
         });
+        let repeat = cx.new(|cx| InputState::new(window, cx).masked(true));
         input.update(cx, |i, cx| i.focus(window, cx));
         self.input_focused = true;
         self.unlock = Some(UnlockForm {
             input,
+            repeat,
             status: None,
             password: false,
             error: None,
@@ -63,6 +78,7 @@ impl WalletWindow {
     }
 
     fn unlock_submit(&mut self, cx: &mut Context<Self>) {
+        let own = self.own();
         let Some(form) = &mut self.unlock else {
             return;
         };
@@ -70,10 +86,31 @@ impl WalletWindow {
         if form.busy || text.is_empty() {
             return;
         }
+        let creating = own && form.creating();
+        if creating {
+            if text.chars().count() < 8 {
+                form.error = Some(tr!("Мастер-пароль: не короче 8 символов").into());
+                cx.notify();
+                return;
+            }
+            if form.repeat.read(cx).value() != text.as_str() {
+                form.error = Some(tr!("Пароли не совпали").into());
+                cx.notify();
+                return;
+            }
+        }
         form.busy = true;
         form.error = None;
         let secret = Secret::new(text);
-        let req = if form.pin() {
+        let req = if creating {
+            Request::Create {
+                path: crate::storage::own_db().display().to_string(),
+                password: Some(secret),
+                keyfile: None,
+                yubikey: None,
+                cipher: Default::default(),
+            }
+        } else if form.pin() {
             Request::QuickUnlock { pin: secret }
         } else {
             let status = form.status.as_ref();
@@ -126,7 +163,8 @@ impl WalletWindow {
                     .map_or_else(|| p.to_string(), |n| n.to_string_lossy().into_owned())
             })
             .unwrap_or_default();
-        let quick = status.is_some_and(|s| s.quick_unlock);
+        let creating = self.own() && form.creating();
+        let quick = !creating && status.is_some_and(|s| s.quick_unlock);
         let yubikey = status.is_some_and(|s| s.yubikey.is_some());
         let card = ui::panel(&theme)
             .w(px(460.))
@@ -143,14 +181,20 @@ impl WalletWindow {
                                 div()
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
-                                    .child(tr!("База заблокирована")),
+                                    .child(if creating {
+                                        tr!("Своё хранилище кошелька")
+                                    } else {
+                                        tr!("База заблокирована")
+                                    }),
                             )
                             .child(
                                 div()
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(if file.is_empty() {
+                                    .child(if creating {
+                                        tr!("Придумайте мастер-пароль: им шифруются сид-фразы").to_string()
+                                    } else if file.is_empty() {
                                         tr!("Кошелёк берёт ключи из Keywarden").to_string()
                                     } else {
                                         file
@@ -192,6 +236,16 @@ impl WalletWindow {
                         &theme,
                     ))
                     .child(Input::new(&form.input))
+                    .when(creating, |d| {
+                        d.child(ui::field_label(tr!("Ещё раз"), &theme))
+                            .child(Input::new(&form.repeat))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr!("Восстановить пароль нельзя. Сами деньги при этом вернёт записанная сид-фраза")),
+                            )
+                    })
                     .when(yubikey && !form.pin(), |d| {
                         d.child(
                             div()
@@ -210,7 +264,11 @@ impl WalletWindow {
                         Button::new("unlock")
                             .primary()
                             .icon(IconName::LockOpen)
-                            .label(tr!("Разблокировать"))
+                            .label(if creating {
+                                tr!("Создать хранилище")
+                            } else {
+                                tr!("Разблокировать")
+                            })
                             .loading(form.busy)
                             .disabled(form.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.unlock_submit(cx))),

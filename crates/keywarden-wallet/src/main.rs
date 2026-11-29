@@ -13,6 +13,7 @@ mod network;
 mod seed;
 mod settings;
 mod shell;
+mod storage;
 mod tor;
 mod unlock;
 mod window;
@@ -28,6 +29,9 @@ fn main() {
         )
         .with_writer(std::io::stderr)
         .init();
+    // запросы идут в выбранное хранилище: базу Keywarden или своё
+    let own = config::Config::load().storage == "own";
+    storage::apply(own);
     application().with_assets(assets::AppAssets).run(|cx| {
         gpui_kit::init(cx);
         gpui_kit::component::set_locale(keywarden_core::i18n::current());
@@ -40,4 +44,8 @@ fn main() {
         cx.on_window_closed(|cx, _| cx.quit()).detach();
         cx.activate(true);
     });
+    // своё хранилище без окна кошелька открытым не оставляем
+    if config::Config::load().storage == "own" {
+        let _ = keywarden_kit::client::blocking(&keywarden_core::ipc::Request::Lock);
+    }
 }

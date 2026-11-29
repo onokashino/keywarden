@@ -6,10 +6,11 @@ use crate::config::Config;
 use crate::create::Create;
 use crate::seed::SeedView;
 use crate::settings::SettingsForm;
+use crate::storage::TransferForm;
 use crate::tor::{Status, Tor};
 use crate::unlock::UnlockForm;
 use gpui_kit::*;
-use keywarden_core::ipc::{Event, Prefs, Request, Response};
+use keywarden_core::ipc::{Prefs, Request, Response};
 use keywarden_core::model::{EntryKind, EntrySummary};
 use keywarden_core::search::Filter;
 use keywarden_core::tr;
@@ -107,6 +108,7 @@ pub(crate) enum Page {
     Create(Create),
     Seed(SeedView),
     Guide,
+    Transfer(TransferForm),
 }
 
 pub struct WalletWindow {
@@ -150,6 +152,8 @@ pub struct WalletWindow {
     /// фокус только что отдан полю ввода, которого ещё нет на экране: кадр его не трогаем
     pub(crate) input_focused: bool,
     pub(crate) tasks: Vec<Task<()>>,
+    /// подписка на события текущего хранилища; при смене хранилища заменяется
+    pub(crate) events: Option<Task<()>>,
 }
 
 impl WalletWindow {
@@ -181,12 +185,8 @@ impl WalletWindow {
             focus: cx.focus_handle(),
             input_focused: false,
             tasks: vec![],
+            events: None,
         };
-        this.tasks.push(client::subscribe(cx, |this, e, cx| {
-            if matches!(e, Event::Locked | Event::Unlocked | Event::Changed) {
-                this.load(cx);
-            }
-        }));
         // Tor поднимается в своём потоке: следим за ним и начинаем запросы, как только готов
         this.tasks.push(cx.spawn(async move |this, cx| {
             loop {
@@ -215,7 +215,7 @@ impl WalletWindow {
                 }
             }
         }));
-        this.load(cx);
+        this.connect(cx);
         this
     }
 

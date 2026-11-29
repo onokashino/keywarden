@@ -29,6 +29,8 @@ impl Default for CoinPrefs {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
+    /// где лежат ключи: "keywarden" (и пусто) или "own", своё хранилище кошелька
+    pub storage: String,
     /// свой сервер сети (id сети -> адрес); нет записи: сервер по умолчанию
     pub servers: BTreeMap<String, String>,
     /// сети, которые не показываются и не опрашиваются
@@ -51,6 +53,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            storage: String::new(),
             servers: BTreeMap::new(),
             hidden: vec![],
             hide_balances: false,

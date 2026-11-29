@@ -378,6 +378,7 @@ impl WalletWindow {
                         v_flex()
                             .p_6()
                             .gap_6()
+                            .child(self.storage_panel(cx))
                             .child(test_panel)
                             .child(networks)
                             .child(tor_panel)

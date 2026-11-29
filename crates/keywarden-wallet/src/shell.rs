@@ -86,30 +86,6 @@ impl WalletWindow {
         }
     }
 
-    fn notice(icon: IconName, title: String, text: String, cx: &App) -> Div {
-        let theme = cx.theme();
-        v_flex()
-            .size_full()
-            .items_center()
-            .justify_center()
-            .gap_3()
-            .child(ui::icon_tile(icon, 48., theme))
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(title),
-            )
-            .child(
-                div()
-                    .max_w(px(420.))
-                    .text_center()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(text),
-            )
-    }
-
     pub(crate) fn tor_text(&self, theme: &Theme) -> (Hsla, String) {
         match &self.tor_status {
             Status::Starting => (theme.warning, tr!("Tor подключается").to_string()),
@@ -544,13 +520,7 @@ impl Render for WalletWindow {
         let content = match &self.state {
             State::Loading => div().size_full().into_any_element(),
             State::Locked => self.unlock_page(cx),
-            State::Unavailable(e) => Self::notice(
-                IconName::Wallet,
-                tr!("Keywarden не отвечает").into(),
-                e.clone(),
-                cx,
-            )
-            .into_any_element(),
+            State::Unavailable(e) => self.unavailable_page(e, cx),
             State::Ready => {
                 let page = match &self.page {
                     Page::Wallet => self.wallet_page(cx),
@@ -558,6 +528,7 @@ impl Render for WalletWindow {
                     Page::Create(form) => self.create_page(form, cx),
                     Page::Seed(view) => self.seed_page(view, cx),
                     Page::Guide => self.guide_page(cx),
+                    Page::Transfer(form) => self.transfer_page(form, cx),
                 };
                 v_flex()
                     .size_full()
