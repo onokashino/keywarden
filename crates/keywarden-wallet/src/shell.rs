@@ -260,6 +260,8 @@ impl WalletWindow {
                 .text_xl()
                 .font_weight(FontWeight::SEMIBOLD)
                 .font_family(theme.mono_font_family.clone())
+                // пустые сети приглушены: взгляд сразу находит те, где есть деньги
+                .when(f.units == 0, |d| d.text_color(theme.muted_foreground))
                 .child(self.money(f.units, coin))
                 .into_any_element(),
             (_, Balance::Failed(e)) => div()
@@ -447,11 +449,10 @@ impl WalletWindow {
         }
         let shown = self.networks.len();
         let sub = keywarden_core::i18n::plural(shown as u64, "сеть", "сети", "сетей");
-        let cards: Vec<_> = self
-            .networks
-            .iter()
-            .map(|n| self.asset_card(n, cx))
-            .collect();
+        // сети с деньгами первыми, порядок внутри групп прежний
+        let mut order: Vec<&Network> = self.networks.iter().collect();
+        order.sort_by_key(|n| !matches!(&n.balance, Balance::Ready(f) if f.units > 0));
+        let cards: Vec<_> = order.into_iter().map(|n| self.asset_card(n, cx)).collect();
         v_flex()
             .id("home")
             .size_full()
@@ -598,10 +599,46 @@ impl Render for WalletWindow {
                 this.set_testnet(!this.config.testnet, cx)
             }))
             .size_full()
+            .relative()
             .bg(theme.background)
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .child(content)
+            .when_some(self.toast.clone(), |d, (text, id)| {
+                d.child(
+                    div()
+                        .absolute()
+                        .bottom(px(28.))
+                        .left_0()
+                        .right_0()
+                        .flex()
+                        .justify_center()
+                        .child(
+                            h_flex()
+                                .gap_2()
+                                .px_3()
+                                .py_1p5()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(theme.primary.opacity(0.5))
+                                .bg(theme.popover)
+                                .shadow_lg()
+                                .text_sm()
+                                .child(
+                                    gpui_kit::component::Icon::new(IconName::Check)
+                                        .small()
+                                        .text_color(theme.primary),
+                                )
+                                .child(text)
+                                .with_animation(
+                                    ("toast", id as usize),
+                                    Animation::new(std::time::Duration::from_millis(140))
+                                        .with_easing(ease_out_quint()),
+                                    |el, t| el.opacity(t).mt(px(4. * (1. - t))),
+                                ),
+                        ),
+                )
+            })
     }
 }
 

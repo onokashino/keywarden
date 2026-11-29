@@ -1,5 +1,6 @@
-//! Рекомендации на главной: что стоит сделать с этим кошельком прямо сейчас. Каждая
-//! выводится из состояния, а не показывается всем подряд; прочитанную можно убрать.
+//! Рекомендации на главной: только то, что касается сохранности денег или мешает работе.
+//! Каждая выводится из состояния кошелька; прочитанную можно убрать. Советы «как лучше»
+//! живут в справке.
 
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -13,7 +14,6 @@ use keywarden_kit::ui;
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum Act {
     Settings,
-    Guide,
     Seed,
     MainNetworks,
     SpendAuth,
@@ -37,12 +37,7 @@ pub(crate) struct Facts<'a> {
     pub tor_failed: bool,
     pub testnet: bool,
     /// `None`: Keywarden ещё не ответил
-    pub pin_set: Option<bool>,
     pub spend_auth: Option<bool>,
-    pub own_servers: bool,
-    /// все балансы получены и равны нулю
-    pub empty: bool,
-    pub tor_rotates: bool,
     pub wallet: Option<&'a str>,
 }
 
@@ -110,77 +105,15 @@ pub(crate) fn advice_for(f: &Facts) -> Vec<Advice> {
             false,
         );
     }
-    if f.pin_set == Some(false) {
-        add(
-            "pin".into(),
-            IconName::Lock,
-            false,
-            tr!("Задайте PIN в Keywarden"),
-            tr!(
-                "Тогда показ фразы и переводы подтверждаются коротким PIN, а мастер-пароль вводится реже"
-            ),
-            None,
-            false,
-        );
-    }
-    if !f.own_servers && !f.testnet {
-        add(
-            "servers".into(),
-            IconName::Server,
-            false,
-            tr!("Балансы спрашиваются у публичных серверов"),
-            tr!("Ваш IP они не видят, но адреса видят. Свой узел надёжнее и быстрее"),
-            Some((tr!("Серверы"), Act::Settings)),
-            false,
-        );
-    }
-    if !f.tor_rotates {
-        add(
-            "rotate".into(),
-            IconName::RefreshCw,
-            false,
-            tr!("Меняйте личность Tor по расписанию"),
-            tr!("Тогда долгие сеансы не идут через одни и те же узлы"),
-            Some((tr!("Настройки"), Act::Settings)),
-            false,
-        );
-    }
-    if f.empty && !f.testnet {
-        add(
-            "empty".into(),
-            IconName::QrCode,
-            false,
-            tr!("Кошелёк пуст"),
-            tr!(
-                "Откройте нужную сеть и покажите отправителю QR-код или адрес. Для пробы без риска есть проверочные сети"
-            ),
-            Some((tr!("Как получить перевод"), Act::Guide)),
-            false,
-        );
-    }
     out
 }
 
 impl WalletWindow {
     pub(crate) fn advice(&self) -> Vec<Advice> {
-        let empty = !self.networks.is_empty()
-            && self
-                .networks
-                .iter()
-                .all(|n| matches!(&n.balance, Balance::Ready(f) if f.units == 0));
-        let test = self.config.testnet;
         let facts = Facts {
             tor_failed: matches!(self.tor_status, crate::tor::Status::Failed(_)),
-            testnet: test,
-            pin_set: self.prefs.as_ref().map(|p| p.pin_set),
+            testnet: self.config.testnet,
             spend_auth: self.prefs.as_ref().map(|p| p.wallet_spend_auth),
-            own_servers: self
-                .config
-                .servers
-                .keys()
-                .any(|k| k.ends_with(":test") == test),
-            empty,
-            tor_rotates: self.config.tor_rotate_minutes > 0,
             wallet: self.selected.as_deref(),
         };
         advice_for(&facts)
@@ -200,7 +133,6 @@ impl WalletWindow {
     fn act(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         match act {
             Act::Settings => self.open_settings(window, cx),
-            Act::Guide => self.open_guide(cx),
             Act::Seed => self.open_seed(window, cx),
             Act::MainNetworks => self.set_testnet(false, cx),
             Act::SpendAuth => self.set_spend_auth(true, cx),
@@ -300,46 +232,23 @@ mod tests {
     #[test]
     fn a_tidy_wallet_gets_no_advice() {
         let f = Facts {
-            pin_set: Some(true),
             spend_auth: Some(true),
-            own_servers: true,
-            tor_rotates: true,
             ..Default::default()
         };
         assert!(ids(&f).is_empty());
+        // пока Keywarden не ответил, про PIN перед переводом не гадаем
+        assert!(ids(&Facts::default()).is_empty());
     }
 
     #[test]
     fn advice_follows_the_state() {
         let f = Facts {
             tor_failed: true,
-            pin_set: Some(false),
-            spend_auth: Some(false),
-            empty: true,
-            wallet: Some("w1"),
-            ..Default::default()
-        };
-        assert_eq!(
-            ids(&f),
-            [
-                "tor",
-                "spend-auth",
-                "backup:w1",
-                "pin",
-                "servers",
-                "rotate",
-                "empty"
-            ]
-        );
-        // пока Keywarden не ответил, про PIN не гадаем
-        assert!(!ids(&Facts::default()).contains(&"pin".to_string()));
-        // в проверочных сетях про пустой кошелёк и публичные серверы не напоминаем
-        let t = ids(&Facts {
             testnet: true,
-            empty: true,
-            ..Default::default()
-        });
-        assert_eq!(t, ["testnet", "rotate"]);
+            spend_auth: Some(false),
+            wallet: Some("w1"),
+        };
+        assert_eq!(ids(&f), ["tor", "testnet", "spend-auth", "backup:w1"]);
     }
 
     #[test]

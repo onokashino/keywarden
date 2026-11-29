@@ -129,6 +129,8 @@ pub struct WalletWindow {
     /// адрес приёма, выбранный человеком вместо первого свободного
     pub(crate) receive_at: Option<u32>,
     pub(crate) copied: Option<String>,
+    /// короткое сообщение внизу окна и его номер (по нему оно само гаснет)
+    pub(crate) toast: Option<(String, u64)>,
     pub(crate) page: Page,
     /// форма разблокировки: живёт, пока база закрыта
     pub(crate) unlock: Option<UnlockForm>,
@@ -165,6 +167,7 @@ impl WalletWindow {
             tab: 0,
             receive_at: None,
             copied: None,
+            toast: None,
             page: Page::Wallet,
             unlock: None,
             config: Config::load(),
@@ -688,6 +691,24 @@ impl WalletWindow {
     pub(crate) fn copy(&mut self, address: String, cx: &mut Context<Self>) {
         cx.write_to_clipboard(ClipboardItem::new_string(address.clone()));
         self.copied = Some(address);
+        self.flash(tr!("Адрес скопирован"), cx);
+    }
+
+    /// Показать короткое сообщение внизу окна; через пару секунд оно гаснет само.
+    pub(crate) fn flash(&mut self, text: impl Into<String>, cx: &mut Context<Self>) {
+        let id = self.toast.as_ref().map_or(0, |t| t.1) + 1;
+        self.toast = Some((text.into(), id));
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(Duration::from_millis(1800))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.toast.as_ref().is_some_and(|t| t.1 == id) {
+                    this.toast = None;
+                    cx.notify();
+                }
+            });
+        }));
         cx.notify();
     }
 
