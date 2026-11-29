@@ -1461,6 +1461,7 @@ impl MainWindow {
             cx,
             Request::CopyText {
                 value: text.clone().into(),
+                remember: false,
             },
             move |this, res, cx| match res {
                 Ok(_) => {
@@ -3518,6 +3519,7 @@ impl MainWindow {
             cx,
             Request::CopyText {
                 value: value.into(),
+                remember: false,
             },
             |this, res, cx| match res {
                 Ok(_) => {

@@ -1456,6 +1456,8 @@ fn run(cli: Cli) -> Result<()> {
                     &mut c,
                     Request::CopyText {
                         value: generated.value.clone(),
+                        // буфер очистится сам: без истории несохранённый пароль пропал бы
+                        remember: true,
                     },
                 )?;
                 term::ok(tr!(

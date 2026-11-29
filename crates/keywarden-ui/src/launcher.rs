@@ -502,7 +502,10 @@ impl Launcher {
                         Some(a) => this.tasks.push(client::call_on(
                             cx,
                             origin,
-                            Request::CopyText { value: a.into() },
+                            Request::CopyText {
+                                value: a.into(),
+                                remember: false,
+                            },
                             |this, res, cx| match res {
                                 Ok(_) => cx.quit(),
                                 Err(e) => {

@@ -305,7 +305,10 @@ impl AttachmentView {
         };
         self.tasks.push(client::call(
             cx,
-            Request::CopyText { value },
+            Request::CopyText {
+                value,
+                remember: false,
+            },
             |this, res, cx| {
                 this.status = Some(match res {
                     Ok(_) => tr!("Скопировано, буфер очистится сам").into(),

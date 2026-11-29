@@ -9,7 +9,9 @@ use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use keywarden_core::generator::{Generate, Generated, PassphraseOptions, PasswordOptions};
+use keywarden_core::generator::{
+    Generate, Generated, PassphraseOptions, PasswordOptions, Remembered,
+};
 use keywarden_core::ipc::{Request, Response};
 use keywarden_core::tr;
 use serde::{Deserialize, Serialize};
@@ -46,6 +48,12 @@ pub struct GeneratorPanel {
     words: Entity<SliderState>,
     current: Option<Generated>,
     status: Option<SharedString>,
+    /// скопированные раньше пароли (из базы): буфер очищается, а они остаются
+    history: Vec<Remembered>,
+    show_history: bool,
+    /// какие строки истории показаны открыто
+    revealed: std::collections::HashSet<usize>,
+    history_task: Option<Task<()>>,
     tasks: Vec<Task<()>>,
     _subs: Vec<Subscription>,
 }
@@ -92,9 +100,14 @@ impl GeneratorPanel {
             words,
             current: None,
             status: None,
+            history: vec![],
+            show_history: false,
+            revealed: Default::default(),
+            history_task: None,
             tasks: vec![],
             _subs: subs,
         };
+        this.load_history(false, cx);
         this.generate(cx);
         this
     }
@@ -175,21 +188,154 @@ impl GeneratorPanel {
         ));
     }
 
+    /// История генератора из базы. `clear`: стереть её.
+    fn load_history(&mut self, clear: bool, cx: &mut Context<Self>) {
+        // отдельно от `tasks`: те сбрасываются при каждом новом варианте
+        self.history_task = Some(client::call(
+            cx,
+            Request::GeneratorHistory { clear },
+            |this, res, cx| {
+                if let Ok(Response::GeneratorHistory { items }) = res {
+                    this.history = items;
+                    this.revealed.clear();
+                    cx.notify();
+                }
+            },
+        ));
+    }
+
+    /// Скопировать текущий вариант. Он сохраняется в истории в базе: буфер очистится сам,
+    /// и без этого пароль, который ещё не вписали в запись, пропал бы.
     fn copy(&mut self, cx: &mut Context<Self>) {
         let Some(g) = &self.current else { return };
         self.tasks.push(client::call(
             cx,
             Request::CopyText {
                 value: g.value.clone(),
+                remember: true,
             },
             |this, res, cx| {
                 this.status = Some(match res {
-                    Ok(_) => tr!("Скопировано, буфер очистится сам").into(),
+                    Ok(_) => tr!("Скопировано. Буфер очистится, пароль останется в истории").into(),
+                    Err(e) => e.message().into(),
+                });
+                this.load_history(false, cx);
+                cx.notify();
+            },
+        ));
+    }
+
+    fn copy_remembered(&mut self, ix: usize, cx: &mut Context<Self>) {
+        let Some(item) = self.history.get(ix) else {
+            return;
+        };
+        self.tasks.push(client::call(
+            cx,
+            Request::CopyText {
+                value: item.value.clone(),
+                remember: false,
+            },
+            |this, res, cx| {
+                this.status = Some(match res {
+                    Ok(_) => tr!("Скопировано из истории").into(),
                     Err(e) => e.message().into(),
                 });
                 cx.notify();
             },
         ));
+    }
+
+    /// Раздел истории: когда скопирован, сам пароль (скрыт, пока не попросят) и кнопки.
+    fn history_section(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        v_flex()
+            .gap_1()
+            .child(
+                h_flex()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr!(
+                                "Скопированные раньше пароли. Хранятся в базе, а не в буфере"
+                            )),
+                    )
+                    .child(
+                        Button::new("history-clear")
+                            .ghost()
+                            .xsmall()
+                            .label(tr!("Очистить"))
+                            .on_click(cx.listener(|this, _, _, cx| this.load_history(true, cx))),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .id("generator-history")
+                    .max_h(px(168.))
+                    .overflow_y_scroll()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .children(self.history.iter().enumerate().map(|(ix, item)| {
+                        let shown = self.revealed.contains(&ix);
+                        h_flex()
+                            .h(px(34.))
+                            .flex_shrink_0()
+                            .gap_2()
+                            .px_2p5()
+                            .when(ix > 0, |d| {
+                                d.border_t_1().border_color(theme.table_row_border)
+                            })
+                            .child(
+                                div()
+                                    .w(px(112.))
+                                    .flex_shrink_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(item.at.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(if shown {
+                                        item.value.expose().to_string()
+                                    } else {
+                                        "••••••••••••".to_string()
+                                    }),
+                            )
+                            .child(
+                                Button::new(("history-eye", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(if shown {
+                                        IconName::EyeOff
+                                    } else {
+                                        IconName::Eye
+                                    })
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !this.revealed.remove(&ix) {
+                                            this.revealed.insert(ix);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new(("history-copy", ix))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Copy)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.copy_remembered(ix, cx)
+                                    })),
+                            )
+                    })),
+            )
     }
 
     fn switch(
@@ -381,6 +527,9 @@ impl Render for GeneratorPanel {
                                     |t, v| t.phrase.number = v,
                                 )),
                         )
+                    })
+                    .when(self.show_history && !self.history.is_empty(), |d| {
+                        d.child(self.history_section(cx))
                     }),
             )
             .child(
@@ -391,9 +540,21 @@ impl Render for GeneratorPanel {
                             .text_xs()
                             .text_color(theme.muted_foreground)
                             .child(self.status.clone().unwrap_or_else(|| {
-                                tr!("Скопированное очистится из буфера само").into()
+                                tr!("Буфер очистится сам, а пароль останется в истории").into()
                             })),
                     )
+                    .when(!self.history.is_empty(), |d| {
+                        d.child(
+                            Button::new("history")
+                                .icon(IconName::List)
+                                .label(tr!("История · {n}", n = self.history.len()))
+                                .ghost()
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.show_history = !this.show_history;
+                                    cx.notify();
+                                })),
+                        )
+                    })
                     .child(
                         Button::new("regen")
                             .icon(IconName::RotateCcwClock)

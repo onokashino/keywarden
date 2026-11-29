@@ -289,9 +289,37 @@ impl Daemon {
                 }
                 Response::Ok
             }
-            Request::CopyText { value } => {
-                self.to_clipboard(value).await?;
+            Request::CopyText { value, remember } => {
+                self.to_clipboard(value.clone()).await?;
+                if remember {
+                    let at = chrono::Local::now().format("%Y-%m-%d %H:%M").to_string();
+                    // пароль уже в буфере; если база закрыта, человек должен узнать, что
+                    // в истории его нет и буфер это единственная копия
+                    self.mutate(|db| {
+                        keywarden_core::generator::remember(db, &value, &at);
+                        Ok(())
+                    })
+                    .await
+                    .map_err(|_| {
+                        Response::error(
+                            ErrorCode::Locked,
+                            tr!("Скопировано, но база закрыта: в истории генератора пароль не сохранён"),
+                        )
+                    })?;
+                }
                 Response::Ok
+            }
+            Request::GeneratorHistory { clear } => {
+                if clear {
+                    self.mutate(|db| {
+                        keywarden_core::generator::clear_history(db);
+                        Ok(())
+                    })
+                    .await?;
+                }
+                Response::GeneratorHistory {
+                    items: self.read(|db| Ok(keywarden_core::generator::history(db)))?,
+                }
             }
             Request::Groups => Response::Groups {
                 groups: self.read(|db| Ok(model::groups(db)))?,

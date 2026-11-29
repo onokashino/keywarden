@@ -58,7 +58,10 @@ impl SeedGen {
         let value = Secret::new(self.words.join(" "));
         self.tasks.push(crate::client::call(
             cx,
-            keywarden_core::ipc::Request::CopyText { value },
+            keywarden_core::ipc::Request::CopyText {
+                value,
+                remember: false,
+            },
             |this, res, cx| {
                 this.status = Some(match res {
                     Ok(_) => tr!("Скопировано, буфер очистится сам").into(),

@@ -60,9 +60,17 @@ pub enum Request {
         id: String,
         field: String,
     },
-    /// Скопировать произвольный секрет (например, сгенерированный пароль)
+    /// Скопировать произвольный секрет (например, сгенерированный пароль). `remember`:
+    /// сохранить его в истории генератора в базе; буфер очистится сам, а пароль не пропадёт.
     CopyText {
         value: Secret,
+        #[serde(default)]
+        remember: bool,
+    },
+    /// История генератора: последние скопированные из него пароли. `clear`: стереть её.
+    GeneratorHistory {
+        #[serde(default)]
+        clear: bool,
     },
     Totp {
         id: String,
@@ -730,6 +738,7 @@ impl Request {
             Self::Get { .. } => "get",
             Self::Copy { .. } => "copy",
             Self::CopyText { .. } => "copy_text",
+            Self::GeneratorHistory { .. } => "generator_history",
             Self::Totp { .. } => "totp",
             Self::Add { .. } => "add",
             Self::Update { .. } => "update",
@@ -883,6 +892,9 @@ pub enum Response {
     },
     Generated {
         generated: Generated,
+    },
+    GeneratorHistory {
+        items: Vec<crate::generator::Remembered>,
     },
     Event(Event),
     Imported {

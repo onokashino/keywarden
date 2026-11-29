@@ -155,6 +155,69 @@ fn shuffle<T>(v: &mut [T]) {
     }
 }
 
+/// Скопированный из генератора пароль. Буфер обмена очищается сам, и без этой записи
+/// пароль, который ещё не успели сохранить, пропал бы насовсем.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Remembered {
+    pub value: crate::secret::Secret,
+    /// когда скопирован, «2026-11-29 22:10»
+    pub at: String,
+}
+
+/// История генератора лежит в самой базе (зашифрованные служебные данные).
+const HISTORY_KEY: &str = "KEYWARDEN_GENERATOR_HISTORY";
+/// Сколько последних паролей помним.
+pub const HISTORY_KEEP: usize = 20;
+
+pub fn history(db: &keepass::Database) -> Vec<Remembered> {
+    match db
+        .meta
+        .custom_data
+        .get(HISTORY_KEY)
+        .and_then(|c| c.value.as_ref())
+    {
+        Some(keepass::db::CustomDataValue::String(s)) if !s.is_empty() => {
+            serde_json::from_str(s).unwrap_or_default()
+        }
+        _ => vec![],
+    }
+}
+
+fn set_history(db: &mut keepass::Database, items: &[Remembered]) {
+    // пустое значение, а не удаление ключа: при слиянии копий удалённый ключ вернулся бы
+    let value = if items.is_empty() {
+        String::new()
+    } else {
+        serde_json::to_string(items).expect("сериализация строк")
+    };
+    db.meta.custom_data.insert(
+        HISTORY_KEY.into(),
+        keepass::db::CustomDataItem {
+            value: Some(keepass::db::CustomDataValue::String(value)),
+            last_modification_time: Some(keepass::db::Times::now()),
+        },
+    );
+}
+
+/// Запомнить скопированный пароль: новые сверху, повтор поднимается наверх.
+pub fn remember(db: &mut keepass::Database, value: &crate::secret::Secret, at: &str) {
+    let mut items = history(db);
+    items.retain(|i| i.value.expose() != value.expose());
+    items.insert(
+        0,
+        Remembered {
+            value: value.clone(),
+            at: at.into(),
+        },
+    );
+    items.truncate(HISTORY_KEEP);
+    set_history(db, &items);
+}
+
+pub fn clear_history(db: &mut keepass::Database) {
+    set_history(db, &[]);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -202,5 +265,27 @@ mod tests {
         );
         assert!(p.value.expose().chars().any(|c| c.is_ascii_digit()));
         assert!(p.entropy_bits > 64.0);
+    }
+
+    #[test]
+    fn copied_passwords_stay_in_the_vault() {
+        let mut db = keepass::Database::new();
+        assert!(history(&db).is_empty());
+        remember(&mut db, &"first".into(), "2026-11-29 22:10");
+        remember(&mut db, &"second".into(), "2026-11-29 22:11");
+        // повтор не дублируется, а поднимается наверх с новым временем
+        remember(&mut db, &"first".into(), "2026-11-29 22:12");
+        let h = history(&db);
+        assert_eq!(h.len(), 2);
+        assert_eq!(
+            (h[0].value.expose(), h[0].at.as_str()),
+            ("first", "2026-11-29 22:12")
+        );
+        for i in 0..HISTORY_KEEP + 5 {
+            remember(&mut db, &format!("p{i}").into(), "t");
+        }
+        assert_eq!(history(&db).len(), HISTORY_KEEP);
+        clear_history(&mut db);
+        assert!(history(&db).is_empty());
     }
 }
