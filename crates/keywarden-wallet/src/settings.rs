@@ -10,7 +10,8 @@ use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use keywarden_core::ipc::{Request, Response};
+use keywarden_core::ipc::{Prefs, Request, Response};
+use keywarden_core::model::{EntryPatch, FieldSet};
 use keywarden_core::tr;
 use keywarden_core::wallet_derive::Coin;
 use keywarden_kit::client;
@@ -20,9 +21,15 @@ pub(crate) struct SettingsForm {
     servers: Vec<(Coin, Entity<InputState>)>,
     /// что сказать после «Сохранить»: текст и удача ли это
     note: Option<(String, bool)>,
+    /// название открытого кошелька
+    title: Entity<InputState>,
+    /// «Удалить кошелёк» нажато: ждём подтверждения
+    deleting: bool,
 }
 
 const SEED_SECONDS: [u64; 3] = [15, 30, 60];
+/// Через сколько минут простоя хранилище блокируется; 0: не блокировать.
+const AUTOLOCK_MINUTES: [u64; 4] = [0, 5, 15, 60];
 
 impl WalletWindow {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -47,9 +54,17 @@ impl WalletWindow {
                 (coin, input)
             })
             .collect();
+        let name = self.wallet_title();
+        let title = cx.new(|cx| {
+            let mut s = InputState::new(window, cx).placeholder(tr!("Название кошелька"));
+            s.set_value(name, window, cx);
+            s
+        });
         self.page = Page::Settings(SettingsForm {
             servers,
             note: None,
+            title,
+            deleting: false,
         });
         cx.notify();
     }
@@ -100,12 +115,69 @@ impl WalletWindow {
         self.rebuild_networks(cx);
     }
 
+    fn rename_wallet(&mut self, cx: &mut Context<Self>) {
+        let (Some(id), Page::Settings(form)) = (self.selected.clone(), &self.page) else {
+            return;
+        };
+        let title = form.title.read(cx).value().trim().to_string();
+        if title.is_empty() || title == self.wallet_title() {
+            return;
+        }
+        let patch = EntryPatch {
+            set: vec![FieldSet::new("Title", title)],
+            ..Default::default()
+        };
+        self.tasks.push(client::call(
+            cx,
+            Request::Update { id, patch },
+            |this, res, cx| match res {
+                Ok(_) => {
+                    this.flash(tr!("Кошелёк переименован"), cx);
+                    this.load(cx);
+                }
+                Err(e) => this.flash(e.message(), cx),
+            },
+        ));
+    }
+
+    /// Убрать кошелёк из хранилища. Монеты остаются в сети: доступ к ним даёт сид-фраза.
+    fn delete_wallet(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.tasks.push(client::call(
+            cx,
+            Request::Delete { id },
+            |this, res, cx| match res {
+                Ok(_) => {
+                    this.page = Page::Wallet;
+                    this.selected = None;
+                    this.flash(tr!("Кошелёк удалён: запись лежит в корзине хранилища"), cx);
+                    this.load(cx);
+                }
+                Err(e) => this.flash(e.message(), cx),
+            },
+        ));
+    }
+
+    fn set_autolock(&mut self, minutes: u64, cx: &mut Context<Self>) {
+        let Some(mut prefs) = self.prefs.clone() else {
+            return;
+        };
+        prefs.autolock_minutes = minutes;
+        self.save_prefs(prefs, cx);
+    }
+
     /// Настройка Keywarden на этом компьютере: PIN или мастер-пароль перед переводом.
     pub(crate) fn set_spend_auth(&mut self, on: bool, cx: &mut Context<Self>) {
         let Some(mut prefs) = self.prefs.clone() else {
             return;
         };
         prefs.wallet_spend_auth = on;
+        self.save_prefs(prefs, cx);
+    }
+
+    fn save_prefs(&mut self, prefs: Prefs, cx: &mut Context<Self>) {
         self.tasks.push(client::call(
             cx,
             Request::Prefs { set: Some(prefs) },
@@ -298,6 +370,73 @@ impl WalletWindow {
                 &theme,
             ));
         let spend_auth = self.prefs.as_ref().map(|p| p.wallet_spend_auth);
+        let autolock = self.prefs.as_ref().map(|p| p.autolock_minutes);
+        let wallet = self.selected.is_some().then(|| {
+            ui::panel(&theme)
+                .child(ui::section(
+                    tr!("Этот кошелёк"),
+                    tr!("Название видно только вам. Удаление убирает запись из хранилища, монеты остаются в сети"),
+                    &theme,
+                ))
+                .child(ui::row(
+                    tr!("Название"),
+                    h_flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w_0().child(Input::new(&form.title)))
+                        .child(
+                            Button::new("wallet-rename")
+                                .outline()
+                                .label(tr!("Переименовать"))
+                                .on_click(cx.listener(|this, _, _, cx| this.rename_wallet(cx))),
+                        ),
+                    &theme,
+                ))
+                .child(ui::row(
+                    tr!("Удаление"),
+                    if form.deleting {
+                        v_flex()
+                            .gap_2()
+                            .child(div().text_sm().text_color(theme.danger).child(tr!(
+                                "Без записанной сид-фразы доступ к монетам пропадёт. Удалить?"
+                            )))
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("wallet-delete-yes")
+                                            .danger()
+                                            .label(tr!("Удалить кошелёк"))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.delete_wallet(cx)),
+                                            ),
+                                    )
+                                    .child(
+                                        Button::new("wallet-delete-no")
+                                            .outline()
+                                            .label(tr!("Отмена"))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                if let Page::Settings(form) = &mut this.page {
+                                                    form.deleting = false;
+                                                }
+                                                cx.notify();
+                                            })),
+                                    ),
+                            )
+                    } else {
+                        v_flex().child(hug(Button::new("wallet-delete")
+                            .outline()
+                            .icon(IconName::Trash)
+                            .label(tr!("Удалить кошелёк"))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Page::Settings(form) = &mut this.page {
+                                    form.deleting = true;
+                                }
+                                cx.notify();
+                            }))))
+                    },
+                    &theme,
+                ))
+        });
         let seconds = SEED_SECONDS
             .iter()
             .position(|s| *s == self.config.seed_seconds)
@@ -317,6 +456,35 @@ impl WalletWindow {
                         .on_change(cx.listener(|this, v: &bool, _, cx| {
                             this.set_spend_auth(*v, cx)
                         })),
+                    &theme,
+                ))
+            })
+            .when_some(autolock, |p, minutes| {
+                p.child(ui::row(
+                    tr!("Блокировка при простое"),
+                    hug(ui::segmented(
+                        "autolock",
+                        AUTOLOCK_MINUTES
+                            .iter()
+                            .map(|m| {
+                                (
+                                    None,
+                                    if *m == 0 {
+                                        tr!("Выкл").to_string()
+                                    } else {
+                                        tr!("{n} мин", n = m)
+                                    },
+                                )
+                            })
+                            .collect(),
+                        // своё значение из основной программы: ни одна кнопка не выбрана
+                        AUTOLOCK_MINUTES
+                            .iter()
+                            .position(|m| *m == minutes)
+                            .unwrap_or(usize::MAX),
+                        cx,
+                        |this, ix, _, cx| this.set_autolock(AUTOLOCK_MINUTES[ix], cx),
+                    )),
                     &theme,
                 ))
             })
@@ -379,6 +547,7 @@ impl WalletWindow {
                             .p_6()
                             .gap_6()
                             .child(self.storage_panel(cx))
+                            .children(wallet)
                             .child(test_panel)
                             .child(networks)
                             .child(tor_panel)

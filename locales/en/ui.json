@@ -690,5 +690,15 @@
   "Отправлено: ресурсы обновятся через несколько секунд": "Sent: resources will update in a few seconds",
   "комиссия от {low} до {high}": "fee {low} to {high}",
   "комиссия зависит от ресурсов адреса": "the fee depends on the address resources",
-  "новому адресу ещё до 1.1 TRX": "up to 1.1 TRX more for a new address"
+  "новому адресу ещё до 1.1 TRX": "up to 1.1 TRX more for a new address",
+  "Название кошелька": "Wallet name",
+  "Кошелёк переименован": "Wallet renamed",
+  "Кошелёк удалён: запись лежит в корзине хранилища": "Wallet deleted: the entry is in the vault's recycle bin",
+  "Этот кошелёк": "This wallet",
+  "Название видно только вам. Удаление убирает запись из хранилища, монеты остаются в сети": "Only you see the name. Deleting removes the entry from the vault, the coins stay on the network",
+  "Удаление": "Deletion",
+  "Без записанной сид-фразы доступ к монетам пропадёт. Удалить?": "Without a written seed phrase access to the coins is lost. Delete?",
+  "Удалить кошелёк": "Delete wallet",
+  "Блокировка при простое": "Lock when idle",
+  "Выкл": "Off"
 }
