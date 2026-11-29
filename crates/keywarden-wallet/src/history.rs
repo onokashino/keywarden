@@ -1,4 +1,4 @@
-//! История операций Bitcoin и карта связей между адресами кошелька.
+//! История операций Bitcoin и Litecoin и карта связей между адресами кошелька.
 //!
 //! История собирается из транзакций самого кошелька: сколько пришло на его адреса и сколько
 //! с них ушло. Карта связей показывает то же глазами постороннего наблюдателя: блокчейн
@@ -78,9 +78,6 @@ pub fn entries(txs: &[(Transaction, i32)], scripts: &HashMap<Vec<u8>, Place>) ->
 
 /// Транзакции кошелька с сервера Electrum и история из них.
 pub fn load(net: &dyn Net, q: &Query, found: &Found) -> Result<Vec<Entry>, String> {
-    if !electrum::is_electrum(q.server) {
-        return Err(tr!("историю отдаёт только сервер Electrum: укажите его в настройках").into());
-    }
     let key = parse_xpub(q.xpub.ok_or(tr!("неожиданный ответ Keywarden"))?)?;
     let mut scripts = HashMap::new();
     let mut heights: BTreeMap<String, i32> = BTreeMap::new();
@@ -92,6 +89,9 @@ pub fn load(net: &dyn Net, q: &Query, found: &Found) -> Result<Vec<Entry>, Strin
         for (txid, height) in &a.txs {
             heights.insert(txid.clone(), *height);
         }
+    }
+    if !electrum::is_electrum(q.server) {
+        return explorer(net, q.server, found, &scripts);
     }
     if heights.is_empty() {
         return Ok(vec![]);
@@ -118,6 +118,45 @@ pub fn load(net: &dyn Net, q: &Query, found: &Found) -> Result<Vec<Entry>, Strin
         })
         .collect();
     Ok(entries(&txs, &scripts))
+}
+
+/// То же у обозревателя Esplora: он не помнит транзакции при обходе адресов, поэтому
+/// список спрашивается по каждому адресу с операциями (последние 25), а сами транзакции
+/// по одной.
+fn explorer(
+    net: &dyn Net,
+    server: &str,
+    found: &Found,
+    scripts: &HashMap<Vec<u8>, Place>,
+) -> Result<Vec<Entry>, String> {
+    let server = server.trim_end_matches('/');
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let mut heights: BTreeMap<String, i32> = BTreeMap::new();
+    for a in found.addresses.iter().filter(|a| a.used) {
+        let url = format!("{server}/address/{}/txs", a.address);
+        let list = crate::chains::get_json(net, &a.address, &url)?;
+        for t in list.as_array().ok_or_else(bad)? {
+            let height = t["status"]["block_height"].as_i64().unwrap_or(0) as i32;
+            heights.insert(t["txid"].as_str().ok_or_else(bad)?.to_string(), height);
+        }
+    }
+    // ponytail: транзакции спрашиваются по одной; у кошелька с сотнями операций это минуты.
+    // Если станет мешать: сервер Electrum отдаёт их одним запросом.
+    let mut txs = vec![];
+    for (id, height) in &heights {
+        let hex = crate::chains::get_text(net, id, &format!("{server}/tx/{id}/hex"))?;
+        // транзакции особого вида (скрытые суммы Litecoin) не разбираются: в истории их нет
+        let Ok(tx) = bitcoin::consensus::encode::deserialize_hex::<Transaction>(hex.trim()) else {
+            tracing::debug!("транзакция {id} не разобрана");
+            continue;
+        };
+        // чужая транзакция под видом своей исказила бы историю
+        if tx.compute_txid().to_string() != *id {
+            return Err(bad());
+        }
+        txs.push((tx, *height));
+    }
+    Ok(entries(&txs, scripts))
 }
 
 /// Событие, после которого наблюдатель знает, что адреса принадлежат одному человеку.

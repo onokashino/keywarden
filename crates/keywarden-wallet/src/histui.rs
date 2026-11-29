@@ -322,6 +322,7 @@ impl WalletWindow {
 
     /// У каких сетей есть история: её отдаёт сервер Electrum, а он по умолчанию у Bitcoin.
     pub(crate) fn has_history(&self, coin: Coin) -> bool {
-        coin == Coin::Btc
+        // у Dogecoin сервер с жёстким лимитом запросов: история потребовала бы их десятки
+        matches!(coin, Coin::Btc | Coin::Ltc)
     }
 }
