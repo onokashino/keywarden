@@ -581,8 +581,13 @@ impl Daemon {
                 script,
                 account,
             } => return self.wallet_account(id, coin, network, script, account),
-            Request::WalletSign { id, network, psbt } => {
-                return self.wallet_sign(id, network, psbt).await;
+            Request::WalletSign {
+                id,
+                coin,
+                network,
+                psbt,
+            } => {
+                return self.wallet_sign(id, coin, network, psbt).await;
             }
             Request::Duplicate { id } => Response::Created {
                 id: self.mutate(|db| model::duplicate_entry(db, &id)).await?,

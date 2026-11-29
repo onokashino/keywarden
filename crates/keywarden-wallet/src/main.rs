@@ -116,10 +116,14 @@ fn probe(args: &[String]) -> i32 {
                 used,
                 asked.elapsed().as_secs_f32()
             );
-            // у Bitcoin заодно то, что нужно отправке: монеты к трате и комиссии
-            if coin == Coin::Btc {
+            // заодно то, что нужно отправке: монеты к трате и комиссии
+            if chains::sendable(coin) {
                 let asked = std::time::Instant::now();
-                let path = if test { "84'/1'/0'" } else { "84'/0'/0'" };
+                let path = match (test, coin) {
+                    (true, _) => "84'/1'/0'",
+                    (_, Coin::Ltc) => "84'/2'/0'",
+                    _ => "84'/0'/0'",
+                };
                 let ready = send::Keys::new(what, "00000000", path, chains::script(coin, ""), test)
                     .and_then(|keys| btc::prepare(&*tor, &server, &keys, &f));
                 match ready {

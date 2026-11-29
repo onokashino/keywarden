@@ -219,5 +219,8 @@
   "неверный адрес: {e}": "invalid address: {e}",
   "нужен https: по http пароль от сервера уйдёт открытым текстом (http можно только в своей сети)": "https is required: over http the server password travels in plain text (http is allowed only on your own network)",
   "другой компьютер не подтвердил ключ базы": "the other computer did not prove the vault key",
-  "Тип карты": "Card type"
+  "Тип карты": "Card type",
+  "у этой сети другой вид адресов": "this network uses a different kind of address",
+  "этот адрес из другой сети": "this address belongs to another network",
+  "адрес получателя не распознан": "the recipient address was not recognised"
 }

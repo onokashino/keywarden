@@ -202,8 +202,6 @@
   "Всего спишется {spend}": "Total leaving the wallet: {spend}",
   "Комиссия {fee}": "Fee {fee}",
   "Отправка отклонена": "Sending was declined",
-  "Отправка с кошелька «{title}»": "Sending from wallet \"{title}\"",
-  "Отправка с кошелька «{title}», сеть {network}": "Sending from wallet \"{title}\", network {network}",
   "Перевод самому себе": "Transfer to yourself",
   "адреса Taproot пока не поддерживаются": "Taproot addresses are not supported yet",
   "в записи нет сид-фразы": "the entry has no seed phrase",
@@ -227,5 +225,8 @@
   "у этой сети одна проверочная сеть: testnet": "this network has a single test network: testnet",
   "Скопировано, но база закрыта: в истории генератора пароль не сохранён": "Copied, but the vault is locked: the password was not saved in the generator history",
   "это одна и та же запись": "this is the same entry",
-  "у записи уже есть 2FA: сначала отделите или уберите её": "the entry already has 2FA: detach or remove it first"
+  "у записи уже есть 2FA: сначала отделите или уберите её": "the entry already has 2FA: detach or remove it first",
+  "Отправка {coin} с кошелька «{title}»": "Sending {coin} from wallet \"{title}\"",
+  "Отправка {coin} с кошелька «{title}», сеть {network}": "Sending {coin} from wallet \"{title}\", network {network}",
+  "отправка в этой сети пока не поддерживается": "sending on this network is not supported yet"
 }

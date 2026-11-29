@@ -44,14 +44,14 @@ pub(crate) struct SendForm {
 }
 
 impl WalletWindow {
-    /// Счёт Bitcoin открытой сети: ключи для сборки перевода.
+    /// Счёт открытой сети (Bitcoin или Litecoin): ключи для сборки перевода.
     fn send_keys(&self) -> Result<Keys, String> {
-        let n = self.network(Coin::Btc).ok_or(tr!("сеть скрыта"))?;
+        let n = self.network(self.coin).ok_or(tr!("сеть скрыта"))?;
         let Some(Ok(a)) = &n.account else {
             return Err(tr!("неожиданный ответ Keywarden").into());
         };
         let id = self.selected.as_deref().unwrap_or_default();
-        let kind = chains::script(Coin::Btc, &self.config.coin(id, "btc").script);
+        let kind = chains::script(self.coin, &self.config.coin(id, self.coin.id()).script);
         Keys::new(
             a.xpub.as_deref().unwrap_or_default(),
             &a.fingerprint,
@@ -113,13 +113,13 @@ impl WalletWindow {
         let Some(Network {
             balance: Balance::Ready(found),
             ..
-        }) = self.network(Coin::Btc)
+        }) = self.network(self.coin)
         else {
             return;
         };
         let (found, server, tor, epoch) = (
             found.clone(),
-            self.server(Coin::Btc),
+            self.server(self.coin),
             self.tor.clone(),
             self.epoch,
         );
@@ -153,7 +153,7 @@ impl WalletWindow {
         }
         Some((|| {
             let keys = self.send_keys()?;
-            let to = send::recipient(&to, self.config.testnet)?;
+            let to = send::recipient(&to, self.coin, self.config.testnet)?;
             let amount = if form.all {
                 None
             } else {
@@ -189,7 +189,7 @@ impl WalletWindow {
         ) else {
             return;
         };
-        let (server, tor, epoch) = (self.server(Coin::Btc), self.tor.clone(), self.epoch);
+        let (server, tor, epoch) = (self.server(self.coin), self.tor.clone(), self.epoch);
         self.send_stage(Stage::Busy(tr!("Собираю перевод").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let built = cx
@@ -222,6 +222,7 @@ impl WalletWindow {
         );
         let req = Request::WalletSign {
             id,
+            coin: self.coin.id().into(),
             network: if self.config.testnet {
                 "testnet"
             } else {
@@ -281,7 +282,7 @@ impl WalletWindow {
 
     fn send_broadcast(&mut self, psbt: String, cx: &mut Context<Self>) {
         let Ok(keys) = self.send_keys() else { return };
-        let (server, tor) = (self.server(Coin::Btc), self.tor.clone());
+        let (server, tor) = (self.server(self.coin), self.tor.clone());
         self.send_stage(Stage::Busy(tr!("Отправляю в сеть").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let sent = cx
@@ -297,7 +298,7 @@ impl WalletWindow {
                 Ok(id) => {
                     this.send_stage(Stage::Done(id), cx);
                     this.flash(tr!("Перевод отправлен"), cx);
-                    this.fetch(Coin::Btc, true, cx);
+                    this.fetch(this.coin, true, cx);
                 }
                 Err(e) => this.send_fail(e, cx),
             });
@@ -432,15 +433,15 @@ impl WalletWindow {
                 "{} · {} · {}",
                 tr!(
                     "получателю {amount}",
-                    amount = chains::amount(u128::from(plan.amount), Coin::Btc, test)
+                    amount = chains::amount(u128::from(plan.amount), n.coin, test)
                 ),
                 tr!(
                     "комиссия {fee}",
-                    fee = chains::amount(u128::from(plan.fee), Coin::Btc, test)
+                    fee = chains::amount(u128::from(plan.fee), n.coin, test)
                 ),
                 tr!(
                     "всего {total}",
-                    total = chains::amount(u128::from(plan.amount + plan.fee), Coin::Btc, test)
+                    total = chains::amount(u128::from(plan.amount + plan.fee), n.coin, test)
                 ),
             )),
             _ => None,

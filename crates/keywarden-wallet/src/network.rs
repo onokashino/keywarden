@@ -532,8 +532,8 @@ impl WalletWindow {
             ),
         ];
         let mut tabs = tabs;
-        // отправка пока есть только у Bitcoin: его переводы Keywarden уже умеет проверять
-        if coin == Coin::Btc {
+        // отправка есть там, где Keywarden уже умеет сам проверить перевод
+        if chains::sendable(coin) {
             tabs.push((Some(IconName::ExternalLink), tr!("Отправить").to_string()));
         }
         let section = self.section.min(tabs.len() - 1);

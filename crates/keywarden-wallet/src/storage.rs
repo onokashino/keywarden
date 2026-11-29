@@ -706,7 +706,12 @@ mod tests {
             chain: 0,
             index: 2,
         };
-        let to = recipient("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", true).unwrap();
+        let to = recipient(
+            "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+            keywarden_core::wallet_derive::Coin::Btc,
+            true,
+        )
+        .unwrap();
         let change = keys.script(1, 0).unwrap();
         let p = plan(
             std::slice::from_ref(&coin),
@@ -724,6 +729,7 @@ mod tests {
             None,
             Request::WalletSign {
                 id: wallet.into(),
+                coin: "btc".into(),
                 network: "testnet".into(),
                 psbt: psbt.to_string(),
             },

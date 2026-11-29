@@ -205,7 +205,16 @@ impl Keys {
 }
 
 /// Адрес получателя: существует ли такой и из этой ли он сети.
-pub fn recipient(text: &str, test: bool) -> Result<ScriptBuf, String> {
+pub fn recipient(
+    text: &str,
+    coin: keywarden_core::wallet_derive::Coin,
+    test: bool,
+) -> Result<ScriptBuf, String> {
+    use keywarden_core::wallet_derive::{Coin, address_script};
+    // у Litecoin своя запись адресов; у Bitcoin разбор библиотечный
+    if coin != Coin::Btc {
+        return address_script(coin, test, text).map(ScriptBuf::from_bytes);
+    }
     let address = Address::from_str(text.trim())
         .map_err(|_| tr!("адрес получателя не распознан").to_string())?;
     let net = if test {
@@ -332,7 +341,7 @@ mod tests {
     use super::{Keys, Plan, Utxo, build, finalize, parse_amount, plan, recipient};
     use bitcoin::hashes::Hash as _;
     use bitcoin::{Amount, ScriptBuf, Transaction, TxOut, Txid};
-    use keywarden_core::wallet_derive::Script;
+    use keywarden_core::wallet_derive::{Coin, Script};
     use std::collections::HashMap;
 
     // BIP84, фраза «abandon ... about», счёт m/84'/0'/0'
@@ -353,7 +362,12 @@ mod tests {
     }
 
     fn to() -> ScriptBuf {
-        recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", false).unwrap()
+        recipient(
+            "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+            Coin::Btc,
+            false,
+        )
+        .unwrap()
     }
 
     #[test]
@@ -369,11 +383,57 @@ mod tests {
 
     #[test]
     fn recipient_must_be_from_the_same_network() {
-        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", false).is_ok());
-        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq", true).is_err());
-        assert!(recipient("tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx", true).is_ok());
+        assert!(
+            recipient(
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                Coin::Btc,
+                false
+            )
+            .is_ok()
+        );
+        assert!(
+            recipient(
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                Coin::Btc,
+                true
+            )
+            .is_err()
+        );
+        assert!(
+            recipient(
+                "tb1qw508d6qejxtdg4y5r3zarvary0c5xw7kxpjzsx",
+                Coin::Btc,
+                true
+            )
+            .is_ok()
+        );
+        // у Litecoin свои адреса, чужие не проходят
+        assert!(
+            recipient(
+                "ltc1qcr8te4kr609gcawutmrza0j4xv80jy8zqplrmf",
+                Coin::Ltc,
+                false
+            )
+            .is_ok()
+                || recipient("LajyQBeZaBA1NkZDeY8YT5RYYVRkXMvb2T", Coin::Ltc, false).is_ok()
+        );
+        assert!(
+            recipient(
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq",
+                Coin::Ltc,
+                false
+            )
+            .is_err()
+        );
         // опечатка в адресе ловится контрольной суммой
-        assert!(recipient("bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx", false).is_err());
+        assert!(
+            recipient(
+                "bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdx",
+                Coin::Btc,
+                false
+            )
+            .is_err()
+        );
     }
 
     #[test]

@@ -576,6 +576,83 @@ impl Xpub {
     }
 }
 
+/// Как сеть записывает адреса: приставка bech32, версии P2PKH и P2SH (первая для записи,
+/// все для чтения: у Litecoin старые адреса P2SH начинаются с «3», как у Bitcoin).
+fn address_params(coin: Coin, test: bool) -> Option<(Option<&'static str>, u8, &'static [u8])> {
+    Some(match (coin, test) {
+        (Coin::Btc, false) => (Some("bc"), 0x00, &[0x05]),
+        (Coin::Btc, true) => (Some("tb"), 0x6f, &[0xc4]),
+        (Coin::Ltc, false) => (Some("ltc"), 0x30, &[0x32, 0x05]),
+        (Coin::Ltc, true) => (Some("tltc"), 0x6f, &[0x3a, 0xc4]),
+        (Coin::Doge, false) => (None, 0x1e, &[0x16]),
+        (Coin::Doge, true) => (None, 0x71, &[0xc4]),
+        _ => return None,
+    })
+}
+
+/// Адрес по скрипту выхода (scriptPubKey): то, что человек видит в окне подтверждения
+/// перевода. `None`: скрипт нестандартный или у сети нет таких адресов.
+pub fn script_address(coin: Coin, test: bool, script: &[u8]) -> Option<String> {
+    let (hrp, p2pkh, p2sh) = address_params(coin, test)?;
+    match script {
+        [0x76, 0xa9, 0x14, hash @ .., 0x88, 0xac] if hash.len() == 20 => {
+            Some(base58check(&[p2pkh], hash))
+        }
+        [0xa9, 0x14, hash @ .., 0x87] if hash.len() == 20 => Some(base58check(&[p2sh[0]], hash)),
+        // SegWit: версия (0 или 0x51..0x60) и программа в 2..40 байт
+        [version, len, program @ ..]
+            if *len as usize == program.len()
+                && (2..=40).contains(&program.len())
+                && (*version == 0 || (0x51..=0x60).contains(version)) =>
+        {
+            let v = if *version == 0 { 0 } else { version - 0x50 };
+            let hrp = bech32::Hrp::parse(hrp?).ok()?;
+            bech32::segwit::encode(hrp, bech32::Fe32::try_from(v).ok()?, program).ok()
+        }
+        _ => None,
+    }
+}
+
+/// Скрипт выхода по адресу получателя. Ошибка, если адрес с опечаткой или из другой сети.
+pub fn address_script(coin: Coin, test: bool, address: &str) -> Result<Vec<u8>, String> {
+    let (hrp, p2pkh, p2sh) =
+        address_params(coin, test).ok_or(crate::tr!("у этой сети другой вид адресов"))?;
+    let a = address.trim();
+    let foreign = || crate::tr!("этот адрес из другой сети").to_string();
+    if let Ok((found, version, program)) = bech32::segwit::decode(a) {
+        if hrp.and_then(|h| bech32::Hrp::parse(h).ok()) != Some(found) {
+            return Err(foreign());
+        }
+        let v = version.to_u8();
+        let mut out = vec![if v == 0 { 0 } else { 0x50 + v }, program.len() as u8];
+        out.extend_from_slice(&program);
+        return Ok(out);
+    }
+    let bytes = bs58::decode(a)
+        .with_check(None)
+        .into_vec()
+        .map_err(|_| crate::tr!("адрес получателя не распознан"))?;
+    let [version, hash @ ..] = bytes.as_slice() else {
+        return Err(crate::tr!("адрес получателя не распознан").into());
+    };
+    if hash.len() != 20 {
+        return Err(crate::tr!("адрес получателя не распознан").into());
+    }
+    let mut out = Vec::with_capacity(25);
+    if *version == p2pkh {
+        out.extend_from_slice(&[0x76, 0xa9, 0x14]);
+        out.extend_from_slice(hash);
+        out.extend_from_slice(&[0x88, 0xac]);
+    } else if p2sh.contains(version) {
+        out.extend_from_slice(&[0xa9, 0x14]);
+        out.extend_from_slice(hash);
+        out.push(0x87);
+    } else {
+        return Err(foreign());
+    }
+    Ok(out)
+}
+
 /// Сети, к которым подходит приватный ключ (по формату).
 pub fn key_coins(text: &str) -> Vec<Coin> {
     match wallet::private_key_format(text) {
@@ -760,6 +837,70 @@ mod xpub_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn addresses_and_scripts_convert_both_ways() {
+        let hex = |b: &[u8]| data_encoding::HEXLOWER.encode(b);
+        // первый адрес BIP84 фразы «abandon ... about»
+        let spk = address_script(
+            Coin::Btc,
+            false,
+            "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu",
+        )
+        .unwrap();
+        assert_eq!(hex(&spk), "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2");
+        assert_eq!(
+            script_address(Coin::Btc, false, &spk).as_deref(),
+            Some("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
+        );
+        // тот же скрипт в Litecoin и её проверочной сети: другая запись адреса
+        let ltc = script_address(Coin::Ltc, false, &spk).unwrap();
+        assert!(ltc.starts_with("ltc1q"), "{ltc}");
+        assert_eq!(address_script(Coin::Ltc, false, &ltc).unwrap(), spk);
+        let tltc = script_address(Coin::Ltc, true, &spk).unwrap();
+        assert!(tltc.starts_with("tltc1q"), "{tltc}");
+        // адрес чужой сети и адрес с опечаткой отвергаются
+        assert!(
+            address_script(
+                Coin::Ltc,
+                false,
+                "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu"
+            )
+            .is_err()
+        );
+        assert!(address_script(Coin::Btc, false, &ltc).is_err());
+        assert!(
+            address_script(
+                Coin::Btc,
+                false,
+                "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyv"
+            )
+            .is_err()
+        );
+        // старые адреса: P2PKH и P2SH, у Litecoin читаются оба вида P2SH
+        for (coin, address) in [
+            (Coin::Btc, "1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa"),
+            (Coin::Btc, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy"),
+            (Coin::Ltc, "LajyQBeZaBA1NkZDeY8YT5RYYVRkXMvb2T"),
+            (Coin::Doge, "DH5yaieqoZN36fDVciNyRueRGvGLR3mr7L"),
+        ] {
+            let spk = address_script(coin, false, address).unwrap();
+            assert_eq!(script_address(coin, false, &spk).as_deref(), Some(address));
+        }
+        let old_p2sh =
+            address_script(Coin::Ltc, false, "3J98t1WpEZ73CNmQviecrnyiWrnqRhWNLy").unwrap();
+        assert!(
+            script_address(Coin::Ltc, false, &old_p2sh)
+                .unwrap()
+                .starts_with('M')
+        );
+        // Taproot: bech32m
+        let tr = "bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr";
+        let spk = address_script(Coin::Btc, false, tr).unwrap();
+        assert_eq!(spk[..2], [0x51, 0x20]);
+        assert_eq!(script_address(Coin::Btc, false, &spk).as_deref(), Some(tr));
+        assert!(script_address(Coin::Eth, false, &spk).is_none());
+    }
 
     #[test]
     fn script_pubkey_matches_the_address() {

@@ -658,7 +658,7 @@ impl WalletWindow {
 
     /// Следующая вкладка страницы сети. Вкладка «Отправить» пока есть только у Bitcoin.
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = if self.coin == Coin::Btc { 3 } else { 2 };
+        let count = if chains::sendable(self.coin) { 3 } else { 2 };
         self.set_section((self.section + 1) % count, window, cx);
     }
 

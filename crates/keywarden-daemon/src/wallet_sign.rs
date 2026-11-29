@@ -1,4 +1,4 @@
-//! Подпись транзакций Bitcoin для приложения-кошелька.
+//! Подпись транзакций Bitcoin и Litecoin для приложения-кошелька.
 //!
 //! Кошелёк собирает PSBT и присылает его сюда; сид из демона не выходит. Тому, что кошелёк
 //! говорит о транзакции, здесь не верят: получатели, суммы, сдача и комиссия считаются заново
@@ -25,9 +25,36 @@ pub fn parse_network(name: &str) -> Result<Network, String> {
     }
 }
 
-/// Тип монеты в пути: у настоящей сети 0, у всех проверочных 1.
-fn coin_type(net: Network) -> u32 {
-    if net == Network::Bitcoin { 0 } else { 1 }
+/// Тип монеты в пути для сети семейства Bitcoin (SLIP-44); у проверочных сетей он общий.
+fn slip44(coin: Coin, net: Network) -> u32 {
+    match coin {
+        _ if net != Network::Bitcoin => 1,
+        Coin::Ltc => 2,
+        Coin::Doge => 3,
+        _ => 0,
+    }
+}
+
+/// Как называть монету в окне подтверждения: в проверочной сети с приставкой «t».
+fn unit(coin: Coin, net: Network) -> String {
+    let name = match coin {
+        Coin::Ltc => "LTC",
+        Coin::Doge => "DOGE",
+        _ => "BTC",
+    };
+    if net == Network::Bitcoin {
+        name.into()
+    } else {
+        format!("t{name}")
+    }
+}
+
+/// Сумма без привязки к Bitcoin: число и название монеты этой сети.
+fn money(amount: Amount, unit: &str) -> String {
+    format!(
+        "{} {unit}",
+        amount.to_string_in(bitcoin::Denomination::Bitcoin)
+    )
 }
 
 pub fn master(seed: &[u8], net: Network) -> Result<Xpriv, String> {
@@ -132,11 +159,11 @@ pub struct Review {
 }
 
 /// Стандартный путь адреса: вид/монета/аккаунт усиленные, затем приём или сдача и номер.
-fn standard(steps: &[ChildNumber], net: Network) -> bool {
+fn standard(steps: &[ChildNumber], net: Network, coin: Coin) -> bool {
     let hard = |c: &ChildNumber, ok: &dyn Fn(u32) -> bool| matches!(c, ChildNumber::Hardened { index } if ok(*index));
     steps.len() == 5
         && hard(&steps[0], &|i| [44, 49, 84].contains(&i))
-        && hard(&steps[1], &|i| i == coin_type(net))
+        && hard(&steps[1], &|i| i == slip44(coin, net))
         && hard(&steps[2], &|_| true)
         && matches!(steps[3], ChildNumber::Normal { index: 0 | 1 })
         && matches!(steps[4], ChildNumber::Normal { .. })
@@ -167,7 +194,18 @@ fn owns(
     .contains(script)
 }
 
+#[cfg(test)]
 pub fn review(psbt: &Psbt, master: &Xpriv, net: Network) -> Result<Review, String> {
+    review_coin(psbt, master, net, Coin::Btc)
+}
+
+/// То же для сети семейства Bitcoin: у Litecoin свой тип монеты в путях и своя запись адресов.
+pub fn review_coin(
+    psbt: &Psbt,
+    master: &Xpriv,
+    net: Network,
+    coin: Coin,
+) -> Result<Review, String> {
     let secp = Secp256k1::new();
     let fingerprint = master.fingerprint(&secp);
     let tx = &psbt.unsigned_tx;
@@ -211,7 +249,7 @@ pub fn review(psbt: &Psbt, master: &Xpriv, net: Network) -> Result<Review, Strin
                 continue;
             }
             let steps: &[ChildNumber] = path.as_ref();
-            if !standard(steps, net) {
+            if !standard(steps, net, coin) {
                 return Err(tr!("вход с нестандартным путём или из другой сети").into());
             }
             if !owns(&secp, master, net, key, path, &utxo.script_pubkey) {
@@ -236,16 +274,28 @@ pub fn review(psbt: &Psbt, master: &Xpriv, net: Network) -> Result<Review, Strin
         let ours = meta.bip32_derivation.iter().any(|(key, (f, path))| {
             let steps: &[ChildNumber] = path.as_ref();
             *f == fingerprint
-                && standard(steps, net)
+                && standard(steps, net, coin)
                 && accounts.contains(&&steps[..3])
                 && owns(&secp, master, net, key, path, &out.script_pubkey)
         });
         if ours {
             change = change.checked_add(out.value).ok_or_else(too_big)?;
         } else {
-            let to = match Address::from_script(&out.script_pubkey, net) {
-                Ok(a) => a.to_string(),
-                Err(_) => tr!(
+            // адрес получателя пишем так, как его пишет эта сеть
+            let address = if coin == Coin::Btc {
+                Address::from_script(&out.script_pubkey, net)
+                    .ok()
+                    .map(|a| a.to_string())
+            } else {
+                wallet_derive::script_address(
+                    coin,
+                    net != Network::Bitcoin,
+                    out.script_pubkey.as_bytes(),
+                )
+            };
+            let to = match address {
+                Some(a) => a,
+                None => tr!(
                     "нестандартный выход {script}",
                     script = out.script_pubkey.to_hex_string()
                 ),
@@ -266,27 +316,27 @@ pub fn review(psbt: &Psbt, master: &Xpriv, net: Network) -> Result<Review, Strin
 }
 
 /// Текст для окна подтверждения.
-pub fn describe(r: &Review) -> String {
+pub fn describe(r: &Review, unit: &str) -> String {
     const SHOWN: usize = 3;
     let mut lines: Vec<String> = r
         .recipients
         .iter()
         .take(SHOWN)
-        .map(|(to, amount)| tr!("{amount} на {to}", amount = amount, to = to))
+        .map(|(to, amount)| tr!("{amount} на {to}", amount = money(*amount, unit), to = to))
         .collect();
     if r.recipients.len() > SHOWN {
         let rest: Amount = r.recipients[SHOWN..].iter().map(|(_, a)| *a).sum();
         lines.push(tr!(
             "и ещё получателей: {n}, им {amount}",
             n = r.recipients.len() - SHOWN,
-            amount = rest
+            amount = money(rest, unit)
         ));
     }
     if r.recipients.is_empty() {
         lines.push(tr!("Перевод самому себе").into());
     }
-    lines.push(tr!("Комиссия {fee}", fee = r.fee));
-    lines.push(tr!("Всего спишется {spend}", spend = r.spend));
+    lines.push(tr!("Комиссия {fee}", fee = money(r.fee, unit)));
+    lines.push(tr!("Всего спишется {spend}", spend = money(r.spend, unit)));
     lines.join("\n")
 }
 
@@ -372,16 +422,26 @@ impl Daemon {
     pub(crate) async fn wallet_sign(
         &self,
         id: String,
+        coin: String,
         network: String,
         psbt: String,
     ) -> Reply<Response> {
         let net = parse_network(&network).map_err(invalid)?;
+        // Dogecoin и остальные сети подписываются иначе: их переводы сюда не принимаются
+        let coin = match coin.as_str() {
+            "btc" => Coin::Btc,
+            "ltc" => Coin::Ltc,
+            _ => return Err(invalid(tr!("отправка в этой сети пока не поддерживается"))),
+        };
+        if coin != Coin::Btc && !matches!(net, Network::Bitcoin | Network::Testnet) {
+            return Err(invalid(tr!("у этой сети одна проверочная сеть: testnet")));
+        }
         let mut psbt: Psbt = psbt
             .trim()
             .parse()
             .map_err(|_| invalid(tr!("транзакция не разобрана")))?;
         let (mut key, title) = self.wallet_master(&id, net)?;
-        let reviewed = review(&psbt, &key, net);
+        let reviewed = review_coin(&psbt, &key, net, coin);
         key.private_key.non_secure_erase();
         // перевод не слабее показа сид-фразы: тоже за PIN или мастер-паролем
         if self.config().wallet_spend_auth {
@@ -390,15 +450,20 @@ impl Daemon {
         let reviewed = reviewed.map_err(invalid)?;
         let prompt = Prompt {
             title: if net == Network::Bitcoin {
-                tr!("Отправка с кошелька «{title}»", title = title)
+                tr!(
+                    "Отправка {coin} с кошелька «{title}»",
+                    coin = coin.label(),
+                    title = title
+                )
             } else {
                 tr!(
-                    "Отправка с кошелька «{title}», сеть {network}",
+                    "Отправка {coin} с кошелька «{title}», сеть {network}",
+                    coin = coin.label(),
                     title = title,
                     network = network
                 )
             },
-            text: describe(&reviewed),
+            text: describe(&reviewed, &unit(coin, net)),
             allow_always: false,
             always_minutes: None,
         };
@@ -742,6 +807,7 @@ mod tests {
         let ask = || {
             d.handle(Request::WalletSign {
                 id: id.clone(),
+                coin: "btc".into(),
                 network: "regtest".into(),
                 psbt: p.to_string(),
             })
@@ -792,5 +858,94 @@ mod tests {
             ),
             "{r:?}"
         );
+    }
+
+    /// Litecoin: свой тип монеты в путях, адрес получателя в её записи, сумма в LTC.
+    #[test]
+    fn litecoin_is_reviewed_with_its_own_paths_and_addresses() {
+        let m = master(&[7; 32], Network::Bitcoin).unwrap();
+        let secp = Secp256k1::new();
+        let at = |path: &str| {
+            let path: DerivationPath = path.parse().unwrap();
+            let public = m
+                .derive_priv(&secp, &path)
+                .unwrap()
+                .to_priv()
+                .public_key(&secp);
+            let script = ScriptBuf::new_p2wpkh(&CompressedPublicKey(public.inner).wpubkey_hash());
+            (public, path, script)
+        };
+        let build = |coin_step: &str| {
+            let (pk, path, script) = at(&format!("m/84'/{coin_step}'/0'/0/0"));
+            let (change_pk, change_path, change) = at(&format!("m/84'/{coin_step}'/0'/1/0"));
+            let prev = Transaction {
+                version: Version::TWO,
+                lock_time: LockTime::ZERO,
+                input: vec![],
+                output: vec![TxOut {
+                    value: Amount::from_sat(100_000),
+                    script_pubkey: script,
+                }],
+            };
+            let tx = Transaction {
+                version: Version::TWO,
+                lock_time: LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: OutPoint {
+                        txid: prev.compute_txid(),
+                        vout: 0,
+                    },
+                    script_sig: ScriptBuf::new(),
+                    sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                    witness: Witness::new(),
+                }],
+                output: vec![
+                    TxOut {
+                        value: Amount::from_sat(60_000),
+                        // чужой адрес: скрипт P2WPKH с произвольным хешем
+                        script_pubkey: ScriptBuf::from_bytes(
+                            [&[0x00, 0x14][..], &[9u8; 20][..]].concat(),
+                        ),
+                    },
+                    TxOut {
+                        value: Amount::from_sat(39_000),
+                        script_pubkey: change,
+                    },
+                ],
+            };
+            let mut p = Psbt::from_unsigned_tx(tx).unwrap();
+            p.inputs[0].witness_utxo = Some(prev.output[0].clone());
+            p.inputs[0].non_witness_utxo = Some(prev);
+            p.inputs[0]
+                .bip32_derivation
+                .insert(pk.inner, (fp(&m), path));
+            p.outputs[1]
+                .bip32_derivation
+                .insert(change_pk.inner, (fp(&m), change_path));
+            p
+        };
+        let r = review_coin(&build("2"), &m, Network::Bitcoin, Coin::Ltc).unwrap();
+        assert!(
+            r.recipients[0].0.starts_with("ltc1q"),
+            "{}",
+            r.recipients[0].0
+        );
+        assert_eq!(r.change, Amount::from_sat(39_000));
+        let text = describe(&r, &unit(Coin::Ltc, Network::Bitcoin));
+        assert!(
+            text.contains("0.0006 LTC") && !text.contains("BTC"),
+            "{text}"
+        );
+        // ключи Bitcoin под видом Litecoin и наоборот не подписываются
+        assert!(review_coin(&build("0"), &m, Network::Bitcoin, Coin::Ltc).is_err());
+        assert!(review_coin(&build("2"), &m, Network::Bitcoin, Coin::Btc).is_err());
+        // в проверочной сети путь общий, а адрес и название монеты свои
+        let t = review_coin(&build("1"), &m, Network::Testnet, Coin::Ltc).unwrap();
+        assert!(
+            t.recipients[0].0.starts_with("tltc1q"),
+            "{}",
+            t.recipients[0].0
+        );
+        assert_eq!(unit(Coin::Ltc, Network::Testnet), "tLTC");
     }
 }

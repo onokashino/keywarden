@@ -439,6 +439,9 @@ pub enum Request {
     /// разбирает транзакцию и спрашивает подтверждение: получатели, суммы, комиссия.
     WalletSign {
         id: String,
+        /// btc или ltc; подпись в остальных сетях устроена иначе
+        #[serde(default = "default_coin")]
+        coin: String,
         network: String,
         psbt: String,
     },

@@ -38,6 +38,23 @@ fn tidy(mut rates: [f64; 3]) -> [f64; 3] {
     rates
 }
 
+/// Комиссии у обозревателя. Esplora и mempool отдают их по разным адресам; если не ответил
+/// ни один, берётся минимальная: перевод всё равно пройдёт, просто не быстро.
+fn esplora_rates(net: &dyn Net, server: &str) -> [f64; 3] {
+    if let Ok(fees) = chains::get_json(net, "fees", &format!("{server}/fee-estimates")) {
+        return TARGETS.map(|n| fees[n.to_string()].as_f64().unwrap_or(0.0));
+    }
+    match chains::get_json(net, "fees", &format!("{server}/v1/fees/recommended")) {
+        Ok(fees) => {
+            ["economyFee", "halfHourFee", "fastestFee"].map(|k| fees[k].as_f64().unwrap_or(0.0))
+        }
+        Err(e) => {
+            tracing::debug!("комиссии неизвестны: {e}");
+            [0.0; 3]
+        }
+    }
+}
+
 pub fn prepare(
     net: &dyn Net,
     server: &str,
@@ -102,11 +119,7 @@ pub fn prepare(
                 });
             }
         }
-        let fees = chains::get_json(net, "fees", &format!("{server}/fee-estimates"))?;
-        (
-            utxos,
-            TARGETS.map(|n| fees[n.to_string()].as_f64().unwrap_or(0.0)),
-        )
+        (utxos, esplora_rates(net, server))
     };
     Ok(Prepared {
         utxos,
