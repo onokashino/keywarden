@@ -522,10 +522,45 @@ pub fn find(net: &dyn Net, q: &Query, done: &Progress) -> Result<Found, String> 
     }
 }
 
+/// Ссылка с запросом платежа: адрес и сумма в одном QR, приложение отправителя заполнит
+/// перевод само. `None`: сумма не число или у сети нет общепринятого вида такой ссылки.
+pub fn payment_link(coin: Coin, address: &str, amount: &str) -> Option<String> {
+    let units = keywarden_core::evm::parse_units(amount.trim(), decimals(coin)).ok()?;
+    if units == 0 {
+        return None;
+    }
+    let text = keywarden_core::evm::units_text(units, decimals(coin));
+    Some(match coin {
+        Coin::Btc => format!("bitcoin:{address}?amount={text}"),
+        Coin::Ltc => format!("litecoin:{address}?amount={text}"),
+        Coin::Doge => format!("dogecoin:{address}?amount={text}"),
+        // у этих сетей сумма пишется в минимальных единицах; у BNB ещё и номер сети
+        Coin::Eth => format!("ethereum:{address}?value={units}"),
+        Coin::Bnb => format!("ethereum:{address}@56?value={units}"),
+        Coin::Sol => format!("solana:{address}?amount={text}"),
+        Coin::Tron => return None,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::Mutex;
+
+    #[test]
+    fn payment_link_carries_the_amount_the_way_each_network_writes_it() {
+        assert_eq!(
+            payment_link(Coin::Btc, "bc1qxyz", " 0.0150 ").as_deref(),
+            Some("bitcoin:bc1qxyz?amount=0.015")
+        );
+        assert_eq!(
+            payment_link(Coin::Bnb, "0xabc", "1.5").as_deref(),
+            Some("ethereum:0xabc@56?value=1500000000000000000")
+        );
+        assert_eq!(payment_link(Coin::Btc, "bc1qxyz", "0"), None);
+        assert_eq!(payment_link(Coin::Btc, "bc1qxyz", "много"), None);
+        assert_eq!(payment_link(Coin::Tron, "T1", "1"), None);
+    }
 
     // BIP84, фраза «abandon ... about»
     const XPUB: &str = "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V";

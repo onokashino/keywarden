@@ -4,6 +4,7 @@ use crate::chains::{self, Address};
 use crate::shell::{coin_tile, hug, short};
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::{ActiveTheme as _, Sizable as _, Theme, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -110,6 +111,11 @@ impl WalletWindow {
         };
         let copied = self.copied.as_deref() == Some(address.as_str());
         let copy = address.clone();
+        // запрос платежа: с суммой в QR попадает ссылка, а не голый адрес
+        let ask = self.ask.as_ref().filter(|(coin, _)| *coin == n.coin);
+        let link = ask
+            .and_then(|(_, input)| chains::payment_link(n.coin, &address, &input.read(cx).value()));
+        let coin = n.coin;
         ui::panel(&theme)
             .child(ui::section(
                 tr!("Получение"),
@@ -127,7 +133,7 @@ impl WalletWindow {
                     .items_start()
                     .border_t_1()
                     .border_color(theme.table_row_border)
-                    .child(ui::qr_cells_of(&address, 4.))
+                    .child(ui::qr_cells_of(link.as_deref().unwrap_or(&address), 4.))
                     .child(
                         v_flex()
                             .flex_1()
@@ -178,8 +184,68 @@ impl WalletWindow {
                                             .on_click(
                                                 cx.listener(|this, _, _, cx| this.next_address(cx)),
                                             ),
-                                    ),
-                            ),
+                                    )
+                                    .when(ask.is_none() && coin != Coin::Tron, |d| {
+                                        d.child(
+                                            Button::new("ask-amount")
+                                                .ghost()
+                                                .icon(IconName::QrCode)
+                                                .label(tr!("Запросить сумму"))
+                                                .on_click(cx.listener(move |this, _, w, cx| {
+                                                    let input = cx.new(|cx| {
+                                                        InputState::new(w, cx).placeholder("0.01")
+                                                    });
+                                                    cx.subscribe(&input, |_, _, _: &InputEvent, cx| {
+                                                        cx.notify()
+                                                    })
+                                                    .detach();
+                                                    input.update(cx, |i, cx| i.focus(w, cx));
+                                                    this.input_focused = true;
+                                                    this.ask = Some((coin, input));
+                                                    cx.notify();
+                                                })),
+                                        )
+                                    }),
+                            )
+                            .when_some(ask, |d, (_, input)| {
+                                d.child(ui::field_label(tr!("Сумма в запросе"), &theme))
+                                    .child(
+                                        h_flex()
+                                            .gap_2()
+                                            .child(div().w(px(160.)).child(Input::new(input)))
+                                            .when_some(link.clone(), |d, link| {
+                                                d.child(
+                                                    Button::new("copy-link")
+                                                        .outline()
+                                                        .icon(IconName::Copy)
+                                                        .label(tr!("Скопировать ссылку"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                cx.write_to_clipboard(
+                                                                    ClipboardItem::new_string(
+                                                                        link.clone(),
+                                                                    ),
+                                                                );
+                                                                this.flash(
+                                                                    tr!("Ссылка на оплату скопирована"),
+                                                                    cx,
+                                                                );
+                                                            },
+                                                        )),
+                                                )
+                                            }),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(if link.is_some() {
+                                                tr!("QR теперь содержит адрес и сумму: отправителю останется подтвердить")
+                                            } else {
+                                                tr!("Введите сумму: она попадёт в QR вместе с адресом")
+                                            }),
+                                    )
+                            }),
                     ),
             )
     }

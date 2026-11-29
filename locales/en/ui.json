@@ -700,5 +700,11 @@
   "Без записанной сид-фразы доступ к монетам пропадёт. Удалить?": "Without a written seed phrase access to the coins is lost. Delete?",
   "Удалить кошелёк": "Delete wallet",
   "Блокировка при простое": "Lock when idle",
-  "Выкл": "Off"
+  "Выкл": "Off",
+  "Запросить сумму": "Request an amount",
+  "Сумма в запросе": "Requested amount",
+  "Скопировать ссылку": "Copy link",
+  "Ссылка на оплату скопирована": "Payment link copied",
+  "QR теперь содержит адрес и сумму: отправителю останется подтвердить": "The QR now holds the address and the amount: the sender only has to confirm",
+  "Введите сумму: она попадёт в QR вместе с адресом": "Enter an amount: it goes into the QR together with the address"
 }
