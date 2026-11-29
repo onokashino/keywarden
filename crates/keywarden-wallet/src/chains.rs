@@ -165,6 +165,9 @@ pub struct Address {
     pub units: u128,
     /// на адресе была хоть одна операция
     pub used: bool,
+    /// номера транзакций адреса и высота блока (0 и меньше: ещё не подтверждена); знает их
+    /// только сервер Electrum
+    pub txs: Vec<(String, i32)>,
 }
 
 /// Что известно о кошельке в одной сети.
@@ -237,6 +240,7 @@ fn scan(
                     address,
                     units,
                     used,
+                    txs: vec![],
                 });
             }
             start += BATCH;
@@ -261,6 +265,7 @@ fn listed(
             address: address.clone(),
             units,
             used,
+            txs: vec![],
         });
     }
     Ok(found)

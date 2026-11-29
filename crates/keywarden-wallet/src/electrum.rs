@@ -84,6 +84,10 @@ fn walk(client: &Client, q: &Query, done: &Progress) -> Result<Found, String> {
                     address,
                     units,
                     used,
+                    txs: txs
+                        .iter()
+                        .map(|t| (t.tx_hash.to_string(), t.height))
+                        .collect(),
                 });
                 done.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             }

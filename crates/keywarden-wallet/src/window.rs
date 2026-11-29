@@ -100,6 +100,8 @@ pub(crate) struct Network {
     pub balance: Balance,
     /// сколько адресов уже проверено в идущем обходе
     pub progress: Arc<chains::Progress>,
+    /// операции кошелька в этой сети; загружаются, когда открывают историю
+    pub history: Option<Result<Vec<crate::history::Entry>, String>>,
     /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
     pub generation: u64,
 }
@@ -368,6 +370,7 @@ impl WalletWindow {
                 solana: BTreeMap::new(),
                 balance: Balance::Waiting,
                 progress: Arc::default(),
+                history: None,
                 generation: 0,
             })
             .collect();
@@ -393,6 +396,7 @@ impl WalletWindow {
         n.account = None;
         n.solana.clear();
         n.balance = Balance::Waiting;
+        n.history = None;
         n.generation += 1;
         let generation = n.generation;
         // у Solana каждый адрес это отдельный счёт: спрашиваем столько, сколько показываем
@@ -554,6 +558,10 @@ impl WalletWindow {
                 if found.is_ok() {
                     this.updated = Some(chrono::Local::now().format("%H:%M").to_string());
                 }
+                // после нового обхода история могла измениться: при следующем открытии спросим
+                if let Some(n) = this.network_mut(coin) {
+                    n.history = None;
+                }
                 if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {
                         Ok(f) => Balance::Ready(f),
@@ -668,7 +676,13 @@ impl WalletWindow {
 
     /// Следующая вкладка страницы сети. Вкладка «Отправить» пока есть только у Bitcoin.
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = if chains::sendable(self.coin) { 3 } else { 2 };
+        let count = if self.has_history(self.coin) {
+            5
+        } else if chains::sendable(self.coin) {
+            3
+        } else {
+            2
+        };
         self.set_section((self.section + 1) % count, window, cx);
     }
 
@@ -679,6 +693,9 @@ impl WalletWindow {
         cx: &mut Context<Self>,
     ) {
         self.section = section;
+        if section > 2 {
+            self.open_history(cx);
+        }
         if section == 2 {
             if matches!(self.coin, Coin::Eth | Coin::Bnb) {
                 self.open_evm(window, cx);

@@ -13,6 +13,8 @@ mod create;
 mod electrum;
 mod evmui;
 mod guide;
+mod history;
+mod histui;
 mod network;
 mod seed;
 mod send;
@@ -187,6 +189,37 @@ fn probe(args: &[String]) -> i32 {
                     ),
                     Err(e) => {
                         eprintln!("coins and fees: {e}");
+                        return 1;
+                    }
+                }
+            }
+            // история и связи адресов: только у сервера Electrum
+            if coin == Coin::Btc && electrum::is_electrum(&server) {
+                let asked = std::time::Instant::now();
+                let query = chains::Query {
+                    server: &server,
+                    coin,
+                    kind: chains::script(coin, ""),
+                    test,
+                    xpub: Some(what.as_str()),
+                    addresses: &[],
+                };
+                match history::load(&*tor, &query, &f) {
+                    Ok(h) => {
+                        let l = history::links(&h);
+                        println!(
+                            "history: {} transactions, net {} sat; alone {}, groups {}, joins {}, reused {}  {:.1} s",
+                            h.len(),
+                            h.iter().map(|e| e.delta).sum::<i64>(),
+                            l.alone.len(),
+                            l.groups.len(),
+                            l.joins.len(),
+                            l.reused.len(),
+                            asked.elapsed().as_secs_f32()
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!("history: {e}");
                         return 1;
                     }
                 }
