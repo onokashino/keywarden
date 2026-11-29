@@ -581,6 +581,13 @@ impl Daemon {
                 script,
                 account,
             } => return self.wallet_account(id, coin, network, script, account),
+            Request::TronSign {
+                id,
+                test,
+                account,
+                index,
+                raw,
+            } => return self.tron_sign(id, test, account, index, raw).await,
             Request::SolSign {
                 id,
                 test,

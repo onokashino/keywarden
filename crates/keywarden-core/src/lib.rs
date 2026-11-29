@@ -28,6 +28,7 @@ pub mod sync;
 pub mod theme;
 pub mod totp;
 pub mod transfer;
+pub mod tron;
 pub mod twofas;
 pub mod vault;
 pub mod wallet;

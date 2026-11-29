@@ -27,6 +27,7 @@ mod state;
 mod sync;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
+mod tron_sign;
 mod updates;
 mod wallet_sign;
 mod webdav;

@@ -472,6 +472,19 @@ pub enum Request {
         account: u32,
         message: String,
     },
+    /// Подписать перевод TRX ключом адреса `account`/`index` записи-кошелька. `raw`: данные
+    /// транзакции (raw_data) в hex. Подписывается только простой перевод монеты сети.
+    TronSign {
+        id: String,
+        /// проверочная сеть (Nile): влияет только на то, как назвать монету
+        #[serde(default)]
+        test: bool,
+        #[serde(default)]
+        account: u32,
+        #[serde(default)]
+        index: u32,
+        raw: String,
+    },
 }
 
 fn yes() -> bool {
@@ -858,6 +871,7 @@ impl Request {
             Self::WalletSign { .. } => "wallet_sign",
             Self::EvmSign { .. } => "evm_sign",
             Self::SolSign { .. } => "sol_sign",
+            Self::TronSign { .. } => "tron_sign",
         }
     }
 }
@@ -1038,6 +1052,10 @@ pub enum Response {
     },
     /// Подписанная транзакция Solana (base64), готовая к отправке в сеть
     SolSigned {
+        raw: String,
+    },
+    /// Подписанная транзакция TRON (hex), готовая к отправке в сеть
+    TronSigned {
         raw: String,
     },
     /// Подписанный PSBT (base64), ещё не финализированный
