@@ -651,7 +651,6 @@
   "групп нет": "no groups",
   "групп: {groups}, в самой большой адресов: {n}": "{groups} groups, {n} addresses in the largest",
   "ждёт подтверждения": "awaiting confirmation",
-  "историю отдаёт только сервер Electrum: укажите его в настройках": "only an Electrum server provides history: set one in settings",
   "повтор": "reuse",
   "Связи между адресами": "Links between addresses",
   "Блокчейн открыт: по нему видно, какие адреса принадлежат одному человеку": "The blockchain is public: it shows which addresses belong to one person",
@@ -710,6 +709,6 @@
   "Адресат сохранён": "Recipient saved",
   "Забыть": "Forget",
   "Запомнить адресата": "Remember recipient",
-  "Имя": "Name",
-  "Адресаты": "Recipients"
+  "Адресаты": "Recipients",
+  "Имя адресата": "Recipient name"
 }

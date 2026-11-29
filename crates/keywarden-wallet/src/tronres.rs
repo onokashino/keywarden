@@ -285,9 +285,11 @@ impl WalletWindow {
             StakeKind::Unfreeze if a == 0 || a > frozen => {
                 Err(tr!("Столько ради этого ресурса не заморожено").into())
             }
-            _ if u128::from(a) + fee > *balance => {
+            // свободными TRX платится только заморозка; остальным хватит комиссии
+            StakeKind::Freeze if u128::from(a) + fee > *balance => {
                 Err(tr!("не хватает средств вместе с комиссией").into())
             }
+            _ if fee > *balance => Err(tr!("не хватает средств вместе с комиссией").into()),
             _ => Ok(a),
         });
         let amount = match amount {

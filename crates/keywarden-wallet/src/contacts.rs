@@ -203,7 +203,8 @@ impl WalletWindow {
                     .icon(IconName::Plus)
                     .label(tr!("Запомнить адресата"))
                     .on_click(cx.listener(|this, _, w, cx| {
-                        let input = cx.new(|cx| InputState::new(w, cx).placeholder(tr!("Имя")));
+                        let input =
+                            cx.new(|cx| InputState::new(w, cx).placeholder(tr!("Имя адресата")));
                         input.update(cx, |i, cx| i.focus(w, cx));
                         this.input_focused = true;
                         this.contact_name = Some(input);
