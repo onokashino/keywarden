@@ -490,5 +490,9 @@
   "Только этот адрес сайта": "This site address only",
   "Точно эта страница": "Exactly this page",
   "Убрать тег": "Remove tag",
-  "Уже есть в базе:": "Already in the vault:"
+  "Уже есть в базе:": "Already in the vault:",
+  "Кошелёк": "Wallet",
+  "Приложение-кошелёк просит Keywarden подписывать переводы. Сумму и получателя Keywarden всегда показывает сам": "The wallet app asks Keywarden to sign transfers. Keywarden always shows the amount and the recipient itself",
+  "Перевод": "Transfer",
+  "Перед переводом просить PIN или мастер-пароль": "Ask for the PIN or master password before a transfer"
 }

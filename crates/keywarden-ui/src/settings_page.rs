@@ -2568,6 +2568,19 @@ impl SettingsPage {
             .child(
                 panel(&theme)
                     .child(section(
+                        tr!("Кошелёк"),
+                        tr!("Приложение-кошелёк просит Keywarden подписывать переводы. Сумму и получателя Keywarden всегда показывает сам"),
+                        &theme,
+                    ))
+                    .child(row(
+                        tr!("Перевод"),
+                        switch("wallet-spend-auth", p.wallet_spend_auth, tr!("Перед переводом просить PIN или мастер-пароль"), |p, v| p.wallet_spend_auth = v, cx),
+                        &theme,
+                    )),
+            )
+            .child(
+                panel(&theme)
+                    .child(section(
                         tr!("Обозреватели блоков"),
                         tr!("Куда ведёт кнопка у адреса кошелька. {address} заменяется адресом"),
                         &theme,

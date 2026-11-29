@@ -219,6 +219,7 @@ impl Daemon {
                 c.notify_breaches = p.notify_breaches;
                 c.sync_watch = p.sync_watch;
                 c.sync_guard = p.sync_guard;
+                c.wallet_spend_auth = p.wallet_spend_auth;
                 // включили обмен: сеть, в которой это сделали, сразу доверенная
                 if p.lan_sync && !c.lan_sync {
                     crate::lan::trust_current(c);
@@ -286,6 +287,7 @@ impl Daemon {
                 notify_breaches: c.notify_breaches,
                 sync_watch: c.sync_watch,
                 sync_guard: c.sync_guard,
+                wallet_spend_auth: c.wallet_spend_auth,
                 lan_sync: c.lan_sync,
                 kind_order: c.kind_order.clone(),
                 check_updates: c.check_updates,

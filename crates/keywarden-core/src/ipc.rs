@@ -423,6 +423,10 @@ pub enum Request {
     },
 }
 
+fn yes() -> bool {
+    true
+}
+
 fn default_coin() -> String {
     "btc".into()
 }
@@ -619,6 +623,9 @@ pub struct Prefs {
     pub sync_watch: bool,
     /// входящая версия, которая убирает больше 5 записей или 10% базы, ждёт подтверждения
     pub sync_guard: bool,
+    /// перед подписью перевода с кошелька просить PIN или мастер-пароль
+    #[serde(default = "yes")]
+    pub wallet_spend_auth: bool,
     /// обмениваться базой напрямую с компьютерами в той же сети
     #[serde(default)]
     pub lan_sync: bool,
@@ -657,6 +664,7 @@ impl Default for Prefs {
             explorers: crate::wallet::default_explorers(),
             sync_watch: true,
             sync_guard: true,
+            wallet_spend_auth: true,
             lan_sync: false,
             kind_order: vec![],
             ssh_agent: true,

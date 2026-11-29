@@ -42,6 +42,8 @@ pub struct Config {
     pub sync_watch: bool,
     /// массовое удаление из входящей версии ждёт подтверждения
     pub sync_guard: bool,
+    /// перед подписью перевода с кошелька просить PIN или мастер-пароль
+    pub wallet_spend_auth: bool,
     /// обмениваться базой с компьютерами в той же сети (свой выбор у каждого компьютера)
     pub lan_sync: bool,
     /// сети, в которых обмен разрешён; `None`: список ещё не заводили (версии до 0.2.3)
@@ -96,6 +98,7 @@ impl Default for Config {
             explorers: Default::default(),
             sync_watch: true,
             sync_guard: true,
+            wallet_spend_auth: true,
             lan_sync: false,
             lan_networks: None,
             lan_device: None,

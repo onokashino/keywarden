@@ -374,6 +374,10 @@ impl Daemon {
         let (mut key, title) = self.wallet_master(&id, net)?;
         let reviewed = review(&psbt, &key, net);
         key.private_key.non_secure_erase();
+        // перевод не слабее показа сид-фразы: тоже за PIN или мастер-паролем
+        if self.config().wallet_spend_auth {
+            self.require_elevation()?;
+        }
         let reviewed = reviewed.map_err(invalid)?;
         let prompt = Prompt {
             title: if net == Network::Bitcoin {
@@ -717,6 +721,29 @@ mod tests {
                 psbt: p.to_string(),
             })
         };
+        answer("10");
+        // без PIN или мастер-пароля до окна согласия дело не доходит
+        let r = ask().await;
+        assert!(
+            matches!(
+                r,
+                Response::Error {
+                    code: ErrorCode::NeedsAuth,
+                    ..
+                }
+            ),
+            "{r:?}"
+        );
+        let r = d
+            .handle(Request::Elevate {
+                pin: None,
+                key: Some(keywarden_core::ipc::KeySpec {
+                    password: Some("pw".into()),
+                    ..Default::default()
+                }),
+            })
+            .await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
         answer("1");
         let r = ask().await;
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
