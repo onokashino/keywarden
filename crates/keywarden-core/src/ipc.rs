@@ -461,6 +461,17 @@ pub enum Request {
         index: u32,
         tx: String,
     },
+    /// Подписать перевод SOL ключом счёта `account` записи-кошелька. `message`: сообщение
+    /// транзакции в hex. Подписывается только простой перевод монеты сети.
+    SolSign {
+        id: String,
+        /// проверочная сеть (Devnet): влияет только на то, как назвать монету
+        #[serde(default)]
+        test: bool,
+        #[serde(default)]
+        account: u32,
+        message: String,
+    },
 }
 
 fn yes() -> bool {
@@ -846,6 +857,7 @@ impl Request {
             Self::WalletAccount { .. } => "wallet_account",
             Self::WalletSign { .. } => "wallet_sign",
             Self::EvmSign { .. } => "evm_sign",
+            Self::SolSign { .. } => "sol_sign",
         }
     }
 }
@@ -1022,6 +1034,10 @@ pub enum Response {
     },
     /// Подписанная транзакция Ethereum или BNB (hex), готовая к отправке в сеть
     EvmSigned {
+        raw: String,
+    },
+    /// Подписанная транзакция Solana (base64), готовая к отправке в сеть
+    SolSigned {
         raw: String,
     },
     /// Подписанный PSBT (base64), ещё не финализированный

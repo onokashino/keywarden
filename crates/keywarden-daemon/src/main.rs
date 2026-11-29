@@ -21,6 +21,7 @@ mod otp;
 mod prefs;
 #[cfg(target_os = "linux")]
 mod secret_service;
+mod sol_sign;
 mod ssh_agent;
 mod state;
 mod sync;

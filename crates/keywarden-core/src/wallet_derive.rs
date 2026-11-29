@@ -379,6 +379,11 @@ pub fn secret_key(seed: &[u8], path: &str) -> Result<Zeroizing<[u8; 32]>, String
     bip32_key(seed, &parse_path(path)?)
 }
 
+/// Приватный ключ ed25519 по пути из сида (SLIP-10, Solana): для подписи внутри Keywarden.
+pub fn ed25519_secret(seed: &[u8], path: &str) -> Result<Zeroizing<[u8; 32]>, String> {
+    slip10_key(seed, &parse_path(path)?)
+}
+
 /// Адрес по пути из готового сида.
 pub fn derive(seed: &[u8], coin: Coin, script: Script, path: &str) -> Result<String, String> {
     let steps = parse_path(path)?;

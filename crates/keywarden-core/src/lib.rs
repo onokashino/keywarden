@@ -21,6 +21,7 @@ pub mod search;
 pub mod secret;
 pub mod secrets;
 pub mod settings;
+pub mod sol;
 pub mod ssh_hosts;
 pub mod ssh_setup;
 pub mod sync;

@@ -581,6 +581,12 @@ impl Daemon {
                 script,
                 account,
             } => return self.wallet_account(id, coin, network, script, account),
+            Request::SolSign {
+                id,
+                test,
+                account,
+                message,
+            } => return self.sol_sign(id, test, account, message).await,
             Request::EvmSign {
                 id,
                 coin,

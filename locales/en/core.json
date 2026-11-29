@@ -225,5 +225,7 @@
   "адрес получателя не распознан": "the recipient address was not recognised",
   "в адресе опечатка: контрольная сумма не сходится": "the address has a typo: the checksum does not match",
   "сумма: число вроде 0.0015": "amount: a number like 0.0015",
-  "транзакция не разобрана": "the transaction could not be parsed"
+  "транзакция не разобрана": "the transaction could not be parsed",
+  "это не простой перевод SOL: такие транзакции не подписываются": "this is not a plain SOL transfer: such transactions are not signed",
+  "перевод с адреса, которого нет в этом кошельке": "a transfer from an address that is not in this wallet"
 }
