@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=Keywarden Wallet
+GenericName=Crypto wallet
+GenericName[ru]=Криптокошелёк
+Comment=Crypto wallet over Tor, keys stay in Keywarden
+Comment[ru]=Криптокошелёк через Tor, ключи остаются в Keywarden
+Exec=keywarden-wallet
+Icon=keywarden
+Categories=Utility;Finance;
+StartupWMClass=keywarden-wallet
+Keywords=wallet;bitcoin;crypto;tor;
+Keywords[ru]=wallet;bitcoin;crypto;tor;кошелёк;

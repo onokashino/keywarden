@@ -117,6 +117,8 @@ main() {
     for b in keywardend kw keywarden-ui keywarden-host; do
       install -m 0755 "$dir/$b" "$bin/$b"
     done
+    # the wallet is a separate app; archives older than it do not have the binary
+    [ ! -x "$dir/keywarden-wallet" ] || install -m 0755 "$dir/keywarden-wallet" "$bin/keywarden-wallet"
     ok "$(m 'programs in %s' "$bin")"
     parts=${KEYWARDEN_PARTS-browser}
     case " $parts " in *" browser "*)

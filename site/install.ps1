@@ -291,6 +291,18 @@ function Install-Keywarden {
       try { Copy-Item (Join-Path $src "$n.exe") (Join-Path $dir "$n.exe") -Force }
       catch { throw ((M 'cannot replace {0}: close Keywarden (also in the tray) and run this again. If it repeats, an antivirus is holding the file') -f "$n.exe") }
     }
+    # the wallet is a separate app; archives older than it do not have the program
+    $wallet = Join-Path $src 'keywarden-wallet.exe'
+    if (Test-Path $wallet) {
+      Get-Process -Name 'keywarden-wallet' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
+      try { Copy-Item $wallet (Join-Path $dir 'keywarden-wallet.exe') -Force } catch { Warn ((M 'cannot replace {0}: close Keywarden (also in the tray) and run this again. If it repeats, an antivirus is holding the file') -f 'keywarden-wallet.exe') }
+      if ($onWindows) {
+        $ws = (New-Object -ComObject WScript.Shell).CreateShortcut((Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\Keywarden Wallet.lnk'))
+        $ws.TargetPath = Join-Path $dir 'keywarden-wallet.exe'
+        $ws.WorkingDirectory = $dir
+        $ws.Save()
+      }
+    }
     Ok ((M 'programs in {0}') -f $dir)
   }
   finally {

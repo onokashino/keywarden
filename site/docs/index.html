@@ -58,6 +58,7 @@
   <a href="#autotype">Autotype</a>
   <a href="#ssh">SSH agent</a>
   <div class="group">Your data</div>
+  <a href="#wallet">Wallet</a>
   <a href="#sync">Sync</a>
   <a href="#import">Import and export</a>
   <a href="#profiles">Several vaults</a>
@@ -353,6 +354,13 @@ kw ssh-env | Invoke-Expression</code></pre>
 <h3>Connect from the launcher</h3>
 <p>Search for an SSH key with a host and press <kbd>Enter</kbd>: a terminal opens with <code>ssh</code> to that server. Keywarden finds ghostty, kitty, foot, alacritty, WezTerm, GNOME Terminal, Konsole or xterm (Terminal on macOS, Windows Terminal on Windows); pick another one on the SSH tab, Terminal row.</p>
 <p>ed25519, ECDSA and RSA keys are supported; entries keep KeeAgent settings, so KeePassXC sees the same keys.</p>
+
+<h2 id="wallet">Wallet (preview)</h2>
+<p>Keywarden Wallet is a separate app, <code>keywarden-wallet</code>, installed together with Keywarden. It works with Bitcoin, Litecoin, Dogecoin, Ethereum, BNB, Solana and TRON, including USDT and USDC. It is a preview: try it on test networks first (Ctrl+T) and start with small amounts.</p>
+<p><b>Keys stay in the vault.</b> A wallet is an entry of the type Crypto wallet with a seed phrase. The wallet app never sees the phrase or the keys: it prepares a transfer, and Keywarden itself parses it, shows the recipient, the amount and the fee in its own window, asks for your PIN or master password and signs. A transfer that Keywarden cannot fully parse is refused.</p>
+<p><b>Tor is built in.</b> Balances, history and transfers go only through Tor, there is no direct connection to fall back to. Each address is asked over its own circuit, so a server cannot tie your addresses together. You can set your own server for every network in the settings.</p>
+<p><b>What else is there.</b> Receiving with a QR code and an optional amount, a new address after each payment in Bitcoin, Litecoin and Dogecoin, saved recipients, history, a map of which of your addresses an outside observer can already link, TRON resources (bandwidth, energy, freezing TRX), test networks with links to faucets.</p>
+<p><b>Without the main vault.</b> In the settings the wallet can keep its entries in its own vault file with its own password, and copy wallets between the two.</p>
 
 <h2 id="sync">Sync</h2>
 <figure><div class="shot"><img src="../assets/shots/sync.webp" alt="Sync settings" loading="lazy" width="1276" height="771"></div></figure>

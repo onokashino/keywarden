@@ -23,6 +23,9 @@ keeps your devices in step.
 - **2FA codes** like an authenticator app, with QR import and `.2fas` import and export.
 - **SSH agent** with per-use confirmation and `kw ssh`, a terminal server picker by vault folder; **autotype**, **password health** (weak, reused,
   Have I Been Pwned with k-anonymity), Secret Service replacement on Linux.
+- **Wallet** (preview, a separate app `keywarden-wallet`): Bitcoin, Litecoin, Dogecoin, Ethereum,
+  BNB, Solana and TRON over a built-in Tor. Seed phrases and keys stay in the vault: every
+  transfer is parsed, shown and signed by Keywarden itself after your PIN or master password.
 - **Hardened by default**: secrets are zeroized, the process refuses core dumps and debuggers,
   local sockets accept only your own user.
 
@@ -49,7 +52,7 @@ Rust 1.92+ is required. On Linux install the GPUI system libraries first
 (`libxkbcommon`, `wayland`, `vulkan`, `fontconfig`).
 
 ```sh
-cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui
+cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui -p keywarden-wallet
 ```
 
 The project's own checks run in Docker; see [CONTRIBUTING.md](CONTRIBUTING.md).

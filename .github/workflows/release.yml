@@ -53,14 +53,14 @@ jobs:
       - uses: ./.github/actions/linux-deps
         if: runner.os == 'Linux'
       - name: build
-        run: cargo build --release --locked -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui
+        run: cargo build --release --locked -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui -p keywarden-wallet
       - name: archive
         shell: bash
         run: |
           d=keywarden-$TAG-${{ matrix.name }}
           mkdir -p "$d"
           x=; [ "$RUNNER_OS" = Windows ] && x=.exe
-          for b in keywardend kw keywarden-ui keywarden-host; do cp "target/release/$b$x" "$d/"; done
+          for b in keywardend kw keywarden-ui keywarden-host keywarden-wallet; do cp "target/release/$b$x" "$d/"; done
           cp README.md "$d/"
           if [ "$RUNNER_OS" = Linux ]; then
             cp -r dist scripts/install.sh "$d/"

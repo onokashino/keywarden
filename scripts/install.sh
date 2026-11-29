@@ -67,6 +67,11 @@ mkdir -p "$BIN" "$CONF/systemd/user" "$HOME/.local/share/applications" "$CONF/ke
 install -m 0755 "$R/keywardend" "$R/kw" "$R/keywarden-ui" "$R/keywarden-host" "$BIN/"
 install -m 0644 dist/systemd/keywardend.service dist/systemd/keywardend@.service "$CONF/systemd/user/"
 install -m 0644 dist/keywarden.desktop "$HOME/.local/share/applications/"
+# the wallet is a separate app; archives older than it do not have the binary
+if [ -x "$R/keywarden-wallet" ]; then
+  install -m 0755 "$R/keywarden-wallet" "$BIN/"
+  install -m 0644 dist/keywarden-wallet.desktop "$HOME/.local/share/applications/"
+fi
 install -Dm644 dist/icons/keywarden.svg "$HOME/.local/share/icons/hicolor/scalable/apps/keywarden.svg"
 # a cache older than the theme folder is ignored; without this a stale one hides the new icon
 touch "$HOME/.local/share/icons/hicolor"
