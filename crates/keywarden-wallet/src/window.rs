@@ -143,6 +143,8 @@ pub struct WalletWindow {
     /// адресаты открытого кошелька и поле с именем нового
     pub(crate) contacts: Vec<crate::contacts::Contact>,
     pub(crate) contact_name: Option<Entity<gpui_kit::component::input::InputState>>,
+    /// правка сервера прямо на странице сети: сеть и поле с адресом
+    pub(crate) server_edit: Option<(Coin, Entity<gpui_kit::component::input::InputState>)>,
     /// запрос платежа: сеть и поле с суммой, которая попадёт в QR вместе с адресом
     pub(crate) ask: Option<(Coin, Entity<gpui_kit::component::input::InputState>)>,
     pub(crate) copied: Option<String>,
@@ -190,6 +192,7 @@ impl WalletWindow {
             receive_at: None,
             contacts: vec![],
             contact_name: None,
+            server_edit: None,
             ask: None,
             copied: None,
             toast: None,

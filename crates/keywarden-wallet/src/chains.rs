@@ -105,6 +105,14 @@ pub fn server_key(coin: Coin, test: bool) -> String {
     }
 }
 
+/// Годится ли адрес как сервер этой сети. Через Tor допустим и http: у onion-адресов
+/// шифрование своё. Серверы Electrum (ssl://, tcp://) есть только у Bitcoin и Litecoin.
+pub fn server_ok(coin: Coin, url: &str) -> bool {
+    url.starts_with("https://")
+        || url.starts_with("http://")
+        || (matches!(coin, Coin::Btc | Coin::Ltc) && crate::electrum::is_electrum(url))
+}
+
 /// Запасной сервер того же вида: только пока человек не указал свой.
 fn spare_server(coin: Coin, test: bool, server: &str) -> Option<&'static str> {
     (coin == Coin::Btc && test && server == default_server(coin, test))

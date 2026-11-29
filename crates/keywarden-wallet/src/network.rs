@@ -60,10 +60,19 @@ impl WalletWindow {
                     .flex_1()
                     .min_w_0()
                     .child(
-                        div()
-                            .text_xl()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(n.coin.label()),
+                        h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(n.coin.label()),
+                            )
+                            // какая это сеть: основная или проверочная (и какая именно)
+                            .child(match net {
+                                Some(name) => ui::badge(name, theme.warning),
+                                None => ui::badge(tr!("основная сеть"), theme.success),
+                            }),
                     )
                     .child(
                         div()
@@ -97,6 +106,108 @@ impl WalletWindow {
                         )
                     }),
             )
+    }
+
+    /// Сервер, через который кошелёк видит эту сеть, и его замена на свой.
+    fn server_row(&self, coin: Coin, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let test = self.config.testnet;
+        let key = chains::server_key(coin, test);
+        let own = self.config.servers.get(&key).cloned();
+        let row = h_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .text_xs()
+            .text_color(theme.muted_foreground);
+        if let Some((_, input)) = self.server_edit.as_ref().filter(|(c, _)| *c == coin) {
+            return row
+                .child(tr!("Сервер"))
+                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
+                .child(div().child(chains::server_kind(coin)))
+                .child(
+                    Button::new("server-save")
+                        .primary()
+                        .small()
+                        .label(tr!("Сохранить"))
+                        .on_click(cx.listener(move |this, _, _, cx| this.save_server(coin, cx))),
+                )
+                .child(
+                    Button::new("server-cancel")
+                        .ghost()
+                        .small()
+                        .label(tr!("Отмена"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.server_edit = None;
+                            cx.notify();
+                        })),
+                );
+        }
+        let shown = own
+            .clone()
+            .unwrap_or_else(|| chains::default_server(coin, test).into());
+        row.child(tr!("Сервер"))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(shown.clone()),
+            )
+            .child(if own.is_some() {
+                ui::badge(tr!("свой"), theme.accent_foreground)
+            } else {
+                ui::badge(tr!("по умолчанию"), theme.muted_foreground)
+            })
+            .child(
+                Button::new("server-edit")
+                    .ghost()
+                    .small()
+                    .icon(IconName::SlidersHorizontal)
+                    .label(tr!("Сменить"))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        let input = cx.new(|cx| {
+                            let mut s = InputState::new(w, cx)
+                                .placeholder(chains::default_server(coin, test));
+                            if let Some(own) = &own {
+                                s.set_value(own.clone(), w, cx);
+                            }
+                            s
+                        });
+                        input.update(cx, |i, cx| i.focus(w, cx));
+                        this.input_focused = true;
+                        this.server_edit = Some((coin, input));
+                        cx.notify();
+                    })),
+            )
+    }
+
+    /// Пустое поле возвращает сервер по умолчанию.
+    fn save_server(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        let Some((_, input)) = &self.server_edit else {
+            return;
+        };
+        let url = input.read(cx).value().trim().to_string();
+        let key = chains::server_key(coin, self.config.testnet);
+        if url.is_empty() {
+            self.config.servers.remove(&key);
+        } else if chains::server_ok(coin, &url) {
+            self.config.servers.insert(key, url);
+        } else {
+            return self.flash(
+                tr!(
+                    "{network}: адрес сервера начинается с https:// или http://, у Electrum с ssl:// или tcp://",
+                    network = coin.label()
+                ),
+                cx,
+            );
+        }
+        self.config.save();
+        self.server_edit = None;
+        self.send = None;
+        self.evm = None;
+        self.acct = None;
+        self.fetch(coin, true, cx);
+        cx.notify();
     }
 
     fn receive_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
@@ -559,26 +670,29 @@ impl WalletWindow {
             return base;
         };
         let coin = n.coin;
+        let server_row = self.server_row(coin, cx);
         let ok = matches!(n.account, Some(Ok(_)));
         let failed = matches!(n.balance, Balance::Failed(_));
-        let base = base.child(
-            h_flex()
-                .flex_shrink_0()
-                .items_start()
-                .gap_3()
-                .child(self.hero(n, &theme).flex_1().min_w_0())
-                .when(failed, |d| {
-                    d.child(
-                        Button::new("retry-hero")
-                            .outline()
-                            .icon(IconName::RefreshCw)
-                            .label(tr!("Повторить"))
-                            .on_click(
-                                cx.listener(move |this, _, _, cx| this.fetch(coin, true, cx)),
-                            ),
-                    )
-                }),
-        );
+        let base = base
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .items_start()
+                    .gap_3()
+                    .child(self.hero(n, &theme).flex_1().min_w_0())
+                    .when(failed, |d| {
+                        d.child(
+                            Button::new("retry-hero")
+                                .outline()
+                                .icon(IconName::RefreshCw)
+                                .label(tr!("Повторить"))
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.fetch(coin, true, cx)),
+                                ),
+                        )
+                    }),
+            )
+            .child(server_row);
         if !ok {
             return base;
         }

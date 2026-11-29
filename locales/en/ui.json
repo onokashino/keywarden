@@ -384,7 +384,6 @@
   "Обновить": "Refresh",
   "нет связи через Tor": "no connection over Tor",
   "12 или 24 слова через пробел": "12 or 24 words separated by spaces",
-  "{network}: адрес сервера начинается с https:// или http://": "{network}: a server address starts with https:// or http://",
   "{n} с": "{n} s",
   "Адрес появится, когда Keywarden ответит": "The address appears once Keywarden replies",
   "Адреса этого кошелька в сети. Нажатие копирует адрес": "This wallet's addresses on the network. Click to copy an address",
@@ -464,7 +463,6 @@
   "Кошелёк берёт ключи из Keywarden": "The wallet takes its keys from Keywarden",
   "После ввода коснитесь YubiKey": "Touch your YubiKey after typing",
   "Разблокировать": "Unlock",
-  "проверочные сети": "test networks",
   "Тестовые монеты": "Test coins",
   "Кран раздаёт их бесплатно. Сайт откроется в обычном браузере, не через Tor": "A faucet gives them away for free. The site opens in your regular browser, not over Tor",
   "Кран": "Faucet",
@@ -710,5 +708,14 @@
   "Забыть": "Forget",
   "Запомнить адресата": "Remember recipient",
   "Адресаты": "Recipients",
-  "Имя адресата": "Recipient name"
+  "Имя адресата": "Recipient name",
+  "{network}: адрес сервера начинается с https:// или http://, у Electrum с ssl:// или tcp://": "{network}: a server address starts with https:// or http://, an Electrum one with ssl:// or tcp://",
+  "Основные сети": "Main networks",
+  "Проверочные": "Test",
+  "основная сеть": "main network",
+  "Сервер": "Server",
+  "свой": "custom",
+  "по умолчанию": "default",
+  "Сменить": "Change",
+  "проверочные сети": "test networks"
 }

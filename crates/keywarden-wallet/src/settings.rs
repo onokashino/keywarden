@@ -83,11 +83,10 @@ impl WalletWindow {
                 servers.remove(&key);
                 continue;
             }
-            // через Tor допустим и http: у onion-адресов шифрование своё
-            if !(url.starts_with("https://") || url.starts_with("http://")) {
+            if !chains::server_ok(*coin, &url) {
                 form.note = Some((
                     tr!(
-                        "{network}: адрес сервера начинается с https:// или http://",
+                        "{network}: адрес сервера начинается с https:// или http://, у Electrum с ssl:// или tcp://",
                         network = coin.label()
                     ),
                     false,
