@@ -546,6 +546,15 @@ impl Daemon {
             }
             Request::LanOffer { on } => return self.lan_offer(on).await,
             Request::LanReceive { code, dir } => return self.lan_receive(code, dir).await,
+            Request::WalletAccount {
+                id,
+                network,
+                script,
+                account,
+            } => return self.wallet_account(id, network, script, account),
+            Request::WalletSign { id, network, psbt } => {
+                return self.wallet_sign(id, network, psbt).await;
+            }
             Request::Duplicate { id } => Response::Created {
                 id: self.mutate(|db| model::duplicate_entry(db, &id)).await?,
             },
@@ -1139,12 +1148,12 @@ impl From<String> for DaemonErr {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use keywarden_core::model::{EntryPatch, FieldSet};
     use keywarden_core::vault::{Cipher, test_kdf};
 
-    async fn unlocked(dir: &std::path::Path) -> Arc<Daemon> {
+    pub(crate) async fn unlocked(dir: &std::path::Path) -> Arc<Daemon> {
         let db = dir.join("t.kdbx");
         Vault::create(
             &db,

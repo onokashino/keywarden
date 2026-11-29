@@ -26,6 +26,7 @@ mod sync;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
 mod updates;
+mod wallet_sign;
 mod webdav;
 
 use anyhow::{Context, Result};

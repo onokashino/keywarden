@@ -400,6 +400,28 @@ pub enum Request {
         code: crate::secret::Secret,
         dir: String,
     },
+    /// Аккаунт Bitcoin записи-кошелька для приложения-кошелька: только открытый ключ, сид
+    /// из демона не выходит. `network`: bitcoin, testnet, signet, regtest; `script`: segwit,
+    /// nested, legacy.
+    WalletAccount {
+        id: String,
+        network: String,
+        #[serde(default = "default_script")]
+        script: String,
+        #[serde(default)]
+        account: u32,
+    },
+    /// Подписать транзакцию Bitcoin (PSBT в base64) ключами записи-кошелька. Демон сам
+    /// разбирает транзакцию и спрашивает подтверждение: получатели, суммы, комиссия.
+    WalletSign {
+        id: String,
+        network: String,
+        psbt: String,
+    },
+}
+
+fn default_script() -> String {
+    "segwit".into()
 }
 
 /// Состояние синхронизации без папки.
@@ -759,6 +781,8 @@ impl Request {
             Self::LanCheck => "lan_check",
             Self::LanOffer { .. } => "lan_offer",
             Self::LanReceive { .. } => "lan_receive",
+            Self::WalletAccount { .. } => "wallet_account",
+            Self::WalletSign { .. } => "wallet_sign",
         }
     }
 }
@@ -921,6 +945,16 @@ pub enum Response {
         /// это сам keywardend
         active: bool,
         group: String,
+    },
+    /// Аккаунт Bitcoin: xpub, отпечаток корневого ключа и путь аккаунта («84'/0'/0'»)
+    WalletAccount {
+        xpub: String,
+        fingerprint: String,
+        path: String,
+    },
+    /// Подписанный PSBT (base64), ещё не финализированный
+    WalletSigned {
+        psbt: String,
     },
     /// ответ для расширения (keywarden-ext::protocol::OuterReply)
     Browser {

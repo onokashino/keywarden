@@ -39,6 +39,8 @@ rqrr = "0.9"
 # проверка утечек паролей (Have I Been Pwned), только по запросу пользователя
 ureq = "2"
 chrono = "0.4"
+# разбор и подпись транзакций Bitcoin для приложения-кошелька
+bitcoin = { version = "0.32", features = ["base64"] }
 
 # буфер обмена вне Wayland с data-control: X11, GNOME, macOS, Windows
 arboard = { version = "3.6", default-features = false, features = ["image-data"] }

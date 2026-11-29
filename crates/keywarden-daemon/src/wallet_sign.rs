@@ -1,0 +1,650 @@
+//! Подпись транзакций Bitcoin для приложения-кошелька.
+//!
+//! Кошелёк собирает PSBT и присылает его сюда; сид из демона не выходит. Тому, что кошелёк
+//! говорит о транзакции, здесь не верят: получатели, суммы, сдача и комиссия считаются заново
+//! из самого PSBT, и именно их видит человек в окне подтверждения.
+
+use crate::confirm::{Decision, Prompt};
+use crate::state::{Daemon, Reply, model_err};
+use bitcoin::bip32::{ChildNumber, DerivationPath, Xpriv, Xpub};
+use bitcoin::psbt::Psbt;
+use bitcoin::secp256k1::{All, Secp256k1};
+use bitcoin::{Address, Amount, CompressedPublicKey, EcdsaSighashType, Network, ScriptBuf};
+use keywarden_core::ipc::{ErrorCode, Response};
+use keywarden_core::model::{self, EntryKind, ModelError};
+use keywarden_core::{tr, wallet, wallet_derive};
+
+pub fn parse_network(name: &str) -> Result<Network, String> {
+    match name {
+        "bitcoin" => Ok(Network::Bitcoin),
+        "testnet" => Ok(Network::Testnet),
+        "signet" => Ok(Network::Signet),
+        "regtest" => Ok(Network::Regtest),
+        _ => Err(tr!("неизвестная сеть «{name}»", name = name)),
+    }
+}
+
+/// Тип монеты в пути: у настоящей сети 0, у всех проверочных 1.
+fn coin_type(net: Network) -> u32 {
+    if net == Network::Bitcoin { 0 } else { 1 }
+}
+
+pub fn master(seed: &[u8], net: Network) -> Result<Xpriv, String> {
+    Xpriv::new_master(net, seed).map_err(|e| e.to_string())
+}
+
+pub struct Account {
+    pub xpub: String,
+    pub fingerprint: String,
+    pub path: String,
+}
+
+/// Открытый ключ аккаунта: из него кошелёк сам выводит адреса и следит за балансом.
+pub fn account_key(
+    master: &Xpriv,
+    net: Network,
+    script: &str,
+    account: u32,
+) -> Result<Account, String> {
+    let purpose = match script {
+        "segwit" => 84,
+        "nested" => 49,
+        "legacy" => 44,
+        _ => return Err(tr!("неизвестный вид адреса «{script}»", script = script)),
+    };
+    let secp = Secp256k1::new();
+    let path = format!("{purpose}'/{}'/{account}'", coin_type(net));
+    let steps: DerivationPath = format!("m/{path}")
+        .parse()
+        .map_err(|_| tr!("неверный номер аккаунта"))?;
+    let key = master
+        .derive_priv(&secp, &steps)
+        .map_err(|e| e.to_string())?;
+    Ok(Account {
+        xpub: Xpub::from_priv(&secp, &key).to_string(),
+        fingerprint: master.fingerprint(&secp).to_string(),
+        path,
+    })
+}
+
+/// Что на самом деле делает транзакция, с точки зрения этого кошелька.
+#[derive(Debug, PartialEq)]
+pub struct Review {
+    /// чужие выходы: адрес и сумма
+    pub recipients: Vec<(String, Amount)>,
+    /// возвращается на адреса этого же кошелька
+    pub change: Amount,
+    pub fee: Amount,
+    /// уходит из кошелька: его входы минус сдача (получатели и комиссия)
+    pub spend: Amount,
+}
+
+/// Стандартный путь адреса: вид/монета/аккаунт усиленные, затем приём или сдача и номер.
+fn standard(steps: &[ChildNumber], net: Network) -> bool {
+    let hard = |c: &ChildNumber, ok: &dyn Fn(u32) -> bool| matches!(c, ChildNumber::Hardened { index } if ok(*index));
+    steps.len() == 5
+        && hard(&steps[0], &|i| [44, 49, 84].contains(&i))
+        && hard(&steps[1], &|i| i == coin_type(net))
+        && hard(&steps[2], &|_| true)
+        && matches!(steps[3], ChildNumber::Normal { index: 0 | 1 })
+        && matches!(steps[4], ChildNumber::Normal { .. })
+}
+
+/// Ключ по этому пути действительно наш и платит на этот скрипт.
+fn owns(
+    secp: &Secp256k1<All>,
+    master: &Xpriv,
+    net: Network,
+    key: &bitcoin::secp256k1::PublicKey,
+    path: &DerivationPath,
+    script: &ScriptBuf,
+) -> bool {
+    let Ok(derived) = master.derive_priv(secp, path) else {
+        return false;
+    };
+    let public = derived.to_priv().public_key(secp);
+    if public.inner != *key {
+        return false;
+    }
+    let compressed = CompressedPublicKey(public.inner);
+    [
+        Address::p2wpkh(&compressed, net).script_pubkey(),
+        Address::p2shwpkh(&compressed, net).script_pubkey(),
+        Address::p2pkh(public, net).script_pubkey(),
+    ]
+    .contains(script)
+}
+
+pub fn review(psbt: &Psbt, master: &Xpriv, net: Network) -> Result<Review, String> {
+    let secp = Secp256k1::new();
+    let fingerprint = master.fingerprint(&secp);
+    let tx = &psbt.unsigned_tx;
+    let too_big = || tr!("сумма в транзакции больше, чем существует биткоинов").to_string();
+    let mut total_in = Amount::ZERO;
+    let mut ours_in = Amount::ZERO;
+    // аккаунты, с которых транзакция тратит: сдачей считается только возврат на них же
+    let mut accounts: Vec<&[ChildNumber]> = Vec::new();
+
+    for (input, txin) in psbt.inputs.iter().zip(&tx.input) {
+        if input.tap_internal_key.is_some() || !input.tap_key_origins.is_empty() {
+            return Err(tr!("адреса Taproot пока не поддерживаются").into());
+        }
+        // подпись не на всю транзакцию позволила бы потом подменить получателей
+        if let Some(t) = input.sighash_type
+            && t.ecdsa_hash_ty() != Ok(EcdsaSighashType::All)
+        {
+            return Err(tr!("транзакция просит подпись, которая не закрепляет получателей").into());
+        }
+        let prev = txin.previous_output;
+        let utxo = match (&input.non_witness_utxo, &input.witness_utxo) {
+            (Some(tx), witness) => {
+                // сумму входа берём только из той транзакции, которую он на самом деле тратит
+                let out = tx
+                    .output
+                    .get(prev.vout as usize)
+                    .filter(|_| tx.compute_txid() == prev.txid)
+                    .ok_or(tr!("данные о входе не совпадают с транзакцией"))?;
+                if witness.as_ref().is_some_and(|w| w != out) {
+                    return Err(tr!("данные о входе не совпадают с транзакцией").into());
+                }
+                out
+            }
+            (None, Some(w)) => w,
+            (None, None) => return Err(tr!("в транзакции нет данных о входе").into()),
+        };
+        total_in = total_in.checked_add(utxo.value).ok_or_else(too_big)?;
+        let mut mine = false;
+        for (key, (f, path)) in &input.bip32_derivation {
+            if *f != fingerprint {
+                continue;
+            }
+            let steps: &[ChildNumber] = path.as_ref();
+            if !standard(steps, net) {
+                return Err(tr!("вход с нестандартным путём или из другой сети").into());
+            }
+            if !owns(&secp, master, net, key, path, &utxo.script_pubkey) {
+                return Err(tr!("вход не принадлежит этому кошельку").into());
+            }
+            accounts.push(&steps[..3]);
+            mine = true;
+        }
+        if mine {
+            ours_in = ours_in.checked_add(utxo.value).ok_or_else(too_big)?;
+        }
+    }
+    if accounts.is_empty() {
+        return Err(tr!("в транзакции нет входов этого кошелька").into());
+    }
+
+    let mut total_out = Amount::ZERO;
+    let mut change = Amount::ZERO;
+    let mut recipients = Vec::new();
+    for (out, meta) in tx.output.iter().zip(&psbt.outputs) {
+        total_out = total_out.checked_add(out.value).ok_or_else(too_big)?;
+        let ours = meta.bip32_derivation.iter().any(|(key, (f, path))| {
+            let steps: &[ChildNumber] = path.as_ref();
+            *f == fingerprint
+                && standard(steps, net)
+                && accounts.contains(&&steps[..3])
+                && owns(&secp, master, net, key, path, &out.script_pubkey)
+        });
+        if ours {
+            change = change.checked_add(out.value).ok_or_else(too_big)?;
+        } else {
+            let to = match Address::from_script(&out.script_pubkey, net) {
+                Ok(a) => a.to_string(),
+                Err(_) => tr!(
+                    "нестандартный выход {script}",
+                    script = out.script_pubkey.to_hex_string()
+                ),
+            };
+            recipients.push((to, out.value));
+        }
+    }
+    let fee = total_in
+        .checked_sub(total_out)
+        .ok_or(tr!("выходы транзакции больше входов"))?;
+    Ok(Review {
+        recipients,
+        change,
+        fee,
+        // в общей транзакции (несколько участников) сдача может превышать свои входы
+        spend: ours_in.checked_sub(change).unwrap_or(Amount::ZERO),
+    })
+}
+
+/// Текст для окна подтверждения.
+pub fn describe(r: &Review) -> String {
+    const SHOWN: usize = 3;
+    let mut lines: Vec<String> = r
+        .recipients
+        .iter()
+        .take(SHOWN)
+        .map(|(to, amount)| tr!("{amount} на {to}", amount = amount, to = to))
+        .collect();
+    if r.recipients.len() > SHOWN {
+        let rest: Amount = r.recipients[SHOWN..].iter().map(|(_, a)| *a).sum();
+        lines.push(tr!(
+            "и ещё получателей: {n}, им {amount}",
+            n = r.recipients.len() - SHOWN,
+            amount = rest
+        ));
+    }
+    if r.recipients.is_empty() {
+        lines.push(tr!("Перевод самому себе").into());
+    }
+    lines.push(tr!("Комиссия {fee}", fee = r.fee));
+    lines.push(tr!("Всего спишется {spend}", spend = r.spend));
+    lines.join("\n")
+}
+
+/// Подписать входы этого кошелька. Вызывать только после `review` и согласия человека.
+pub fn sign(psbt: &mut Psbt, master: &Xpriv) -> Result<(), String> {
+    let secp = Secp256k1::new();
+    let count = |p: &Psbt| p.inputs.iter().map(|i| i.partial_sigs.len()).sum::<usize>();
+    let before = count(psbt);
+    psbt.sign(master, &secp).map_err(|(_, errors)| {
+        errors
+            .into_iter()
+            .next()
+            .map(|(input, e)| tr!("вход {input} не подписан: {e}", input = input, e = e))
+            .unwrap_or_default()
+    })?;
+    if count(psbt) == before {
+        return Err(tr!("в транзакции нет входов этого кошелька").into());
+    }
+    Ok(())
+}
+
+fn invalid(message: impl Into<String>) -> Response {
+    Response::error(ErrorCode::Invalid, message)
+}
+
+impl Daemon {
+    /// Корневой ключ записи-кошелька и её название. Ключ живёт один запрос и затирается.
+    fn wallet_master(&self, id: &str, net: Network) -> Reply<(Xpriv, String)> {
+        self.read(|db| {
+            let entry = db
+                .entry(model::parse_entry_id(id).map_err(model_err)?)
+                .ok_or_else(|| model_err(ModelError::EntryNotFound))?;
+            if model::kind_of(&entry) != EntryKind::CryptoWallet {
+                return Err(invalid(tr!("это не запись кошелька")));
+            }
+            let field = |name| model::field_value(db, id, name).map_err(model_err);
+            let phrase = field(wallet::SEED)?
+                .filter(|p| !p.expose().trim().is_empty())
+                .ok_or_else(|| invalid(tr!("в записи нет сид-фразы")))?;
+            // у Electrum свои пути: по стандартным адреса вышли бы не те, что у человека
+            if wallet::check_seed(phrase.expose()).format == "electrum" {
+                return Err(invalid(tr!("фразы Electrum пока не поддерживаются")));
+            }
+            let passphrase = field(wallet::PASSPHRASE)?;
+            let seed = wallet_derive::seed_bytes(
+                phrase.expose(),
+                passphrase.as_ref().map_or("", |p| p.expose()),
+            )
+            .map_err(invalid)?;
+            let key = master(&seed, net).map_err(invalid)?;
+            Ok((key, model::summary(&entry).title))
+        })
+    }
+
+    pub(crate) fn wallet_account(
+        &self,
+        id: String,
+        network: String,
+        script: String,
+        account: u32,
+    ) -> Reply<Response> {
+        let net = parse_network(&network).map_err(invalid)?;
+        let (mut key, _) = self.wallet_master(&id, net)?;
+        let found = account_key(&key, net, &script, account);
+        key.private_key.non_secure_erase();
+        let a = found.map_err(invalid)?;
+        Ok(Response::WalletAccount {
+            xpub: a.xpub,
+            fingerprint: a.fingerprint,
+            path: a.path,
+        })
+    }
+
+    pub(crate) async fn wallet_sign(
+        &self,
+        id: String,
+        network: String,
+        psbt: String,
+    ) -> Reply<Response> {
+        let net = parse_network(&network).map_err(invalid)?;
+        let mut psbt: Psbt = psbt
+            .trim()
+            .parse()
+            .map_err(|_| invalid(tr!("транзакция не разобрана")))?;
+        let (mut key, title) = self.wallet_master(&id, net)?;
+        let reviewed = review(&psbt, &key, net);
+        key.private_key.non_secure_erase();
+        let reviewed = reviewed.map_err(invalid)?;
+        let prompt = Prompt {
+            title: if net == Network::Bitcoin {
+                tr!("Отправка с кошелька «{title}»", title = title)
+            } else {
+                tr!(
+                    "Отправка с кошелька «{title}», сеть {network}",
+                    title = title,
+                    network = network
+                )
+            },
+            text: describe(&reviewed),
+            allow_always: false,
+            always_minutes: None,
+        };
+        let command = self.config().confirm_command;
+        let decision =
+            tokio::task::spawn_blocking(move || crate::confirm::ask(command.as_deref(), &prompt))
+                .await
+                .unwrap_or(Decision::Deny);
+        if decision == Decision::Deny {
+            tracing::info!("кошелёк «{title}»: отправка отклонена пользователем");
+            return Err(invalid(tr!("Отправка отклонена")));
+        }
+        // пока окно ждало ответа, базу могли закрыть: ключ читается заново
+        let (mut key, _) = self.wallet_master(&id, net)?;
+        let signed = sign(&mut psbt, &key);
+        key.private_key.non_secure_erase();
+        signed.map_err(invalid)?;
+        Ok(Response::WalletSigned {
+            psbt: psbt.to_string(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use bitcoin::absolute::LockTime;
+    use bitcoin::bip32::Fingerprint;
+    use bitcoin::sighash::SighashCache;
+    use bitcoin::transaction::Version;
+    use bitcoin::{OutPoint, Sequence, Transaction, TxIn, TxOut, Witness};
+
+    const NET: Network = Network::Regtest;
+
+    fn key(master: &Xpriv, path: &str) -> (bitcoin::PublicKey, DerivationPath, ScriptBuf) {
+        let secp = Secp256k1::new();
+        let path: DerivationPath = path.parse().unwrap();
+        let public = master
+            .derive_priv(&secp, &path)
+            .unwrap()
+            .to_priv()
+            .public_key(&secp);
+        let script = Address::p2wpkh(&CompressedPublicKey(public.inner), NET).script_pubkey();
+        (public, path, script)
+    }
+
+    fn fp(master: &Xpriv) -> Fingerprint {
+        master.fingerprint(&Secp256k1::new())
+    }
+
+    /// 100 000 сат со своего адреса: 60 000 чужому, 39 000 на `change_path`, 1 000 комиссия.
+    fn psbt(m: &Xpriv, change_path: &str) -> (Psbt, ScriptBuf) {
+        let stranger = master(&[9; 32], NET).unwrap();
+        let (pk, path, script) = key(m, "m/84'/1'/0'/0/0");
+        let (_, _, to) = key(&stranger, "m/84'/1'/0'/0/0");
+        let (change_pk, change_path, change) = key(m, change_path);
+        let prev = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(100_000),
+                script_pubkey: script.clone(),
+            }],
+        };
+        let tx = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: prev.compute_txid(),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            }],
+            output: vec![
+                TxOut {
+                    value: Amount::from_sat(60_000),
+                    script_pubkey: to,
+                },
+                TxOut {
+                    value: Amount::from_sat(39_000),
+                    script_pubkey: change,
+                },
+            ],
+        };
+        let mut p = Psbt::from_unsigned_tx(tx).unwrap();
+        p.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        p.inputs[0].non_witness_utxo = Some(prev);
+        p.inputs[0].bip32_derivation.insert(pk.inner, (fp(m), path));
+        p.outputs[1]
+            .bip32_derivation
+            .insert(change_pk.inner, (fp(m), change_path));
+        (p, script)
+    }
+
+    fn wallet() -> Xpriv {
+        master(&[7; 32], NET).unwrap()
+    }
+
+    #[test]
+    fn review_counts_recipients_change_and_fee() {
+        let m = wallet();
+        let (p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let r = review(&p, &m, NET).unwrap();
+        assert_eq!(r.recipients.len(), 1);
+        assert_eq!(r.recipients[0].1, Amount::from_sat(60_000));
+        assert!(
+            r.recipients[0].0.starts_with("bcrt1q"),
+            "{}",
+            r.recipients[0].0
+        );
+        assert_eq!(r.change, Amount::from_sat(39_000));
+        assert_eq!(r.fee, Amount::from_sat(1_000));
+        assert_eq!(r.spend, Amount::from_sat(61_000));
+    }
+
+    #[test]
+    fn signature_is_valid_and_survives_base64() {
+        let m = wallet();
+        let (p, script) = psbt(&m, "m/84'/1'/0'/1/0");
+        let mut p: Psbt = p.to_string().parse().unwrap();
+        sign(&mut p, &m).unwrap();
+        let (pk, sig) = p.inputs[0]
+            .partial_sigs
+            .iter()
+            .next()
+            .expect("подпись есть");
+        let hash = SighashCache::new(&p.unsigned_tx)
+            .p2wpkh_signature_hash(0, &script, Amount::from_sat(100_000), EcdsaSighashType::All)
+            .unwrap();
+        let msg = bitcoin::secp256k1::Message::from(hash);
+        Secp256k1::new()
+            .verify_ecdsa(&msg, &sig.signature, &pk.inner)
+            .unwrap();
+    }
+
+    #[test]
+    fn change_to_another_account_is_shown_as_a_recipient() {
+        let m = wallet();
+        // ключ наш, но аккаунт другой: человек туда не смотрит, значит это не сдача
+        let (p, _) = psbt(&m, "m/84'/1'/7'/1/0");
+        let r = review(&p, &m, NET).unwrap();
+        assert_eq!(r.recipients.len(), 2);
+        assert_eq!(r.change, Amount::ZERO);
+        assert_eq!(r.spend, Amount::from_sat(100_000));
+    }
+
+    #[test]
+    fn claimed_change_with_a_foreign_script_is_a_recipient() {
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        // путь и ключ наши, а деньги уходят на чужой скрипт
+        p.unsigned_tx.output[1].script_pubkey = p.unsigned_tx.output[0].script_pubkey.clone();
+        let r = review(&p, &m, NET).unwrap();
+        assert_eq!(r.recipients.len(), 2);
+        assert_eq!(r.change, Amount::ZERO);
+    }
+
+    #[test]
+    fn partial_sighash_is_refused() {
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        p.inputs[0].sighash_type = Some(EcdsaSighashType::NonePlusAnyoneCanPay.into());
+        assert!(review(&p, &m, NET).is_err());
+    }
+
+    #[test]
+    fn mainnet_keys_are_not_used_under_a_test_network_label() {
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let (pk, path, script) = key(&m, "m/84'/0'/0'/0/0");
+        let mut prev = p.inputs[0].non_witness_utxo.take().unwrap();
+        prev.output[0].script_pubkey = script;
+        p.unsigned_tx.input[0].previous_output.txid = prev.compute_txid();
+        p.inputs[0].witness_utxo = Some(prev.output[0].clone());
+        p.inputs[0].non_witness_utxo = Some(prev);
+        p.inputs[0].bip32_derivation.clear();
+        p.inputs[0]
+            .bip32_derivation
+            .insert(pk.inner, (fp(&m), path));
+        assert!(review(&p, &m, NET).is_err());
+    }
+
+    #[test]
+    fn lying_about_the_input_amount_is_refused() {
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        p.inputs[0].witness_utxo.as_mut().unwrap().value = Amount::from_sat(61_000);
+        assert!(review(&p, &m, NET).is_err());
+        // и подмена самой прошлой транзакции: её номер перестаёт совпадать
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        p.inputs[0].witness_utxo = None;
+        p.inputs[0].non_witness_utxo.as_mut().unwrap().output[0].value = Amount::from_sat(61_000);
+        assert!(review(&p, &m, NET).is_err());
+    }
+
+    #[test]
+    fn foreign_transaction_is_refused() {
+        let m = wallet();
+        let (p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let other = master(&[8; 32], NET).unwrap();
+        assert!(review(&p, &other, NET).is_err());
+        let mut p = p;
+        assert!(sign(&mut p, &other).is_err());
+    }
+
+    #[test]
+    fn account_matches_bip84_test_vector() {
+        // BIP84: фраза «abandon ... about», аккаунт m/84'/0'/0'
+        let seed = keywarden_core::wallet_derive::seed_bytes(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            "",
+        )
+        .unwrap();
+        let m = master(&seed, Network::Bitcoin).unwrap();
+        let a = account_key(&m, Network::Bitcoin, "segwit", 0).unwrap();
+        assert_eq!(a.path, "84'/0'/0'");
+        assert_eq!(a.fingerprint, "73c5da0a");
+        assert_eq!(
+            a.xpub,
+            "xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V"
+        );
+    }
+
+    #[tokio::test]
+    async fn daemon_signs_only_after_consent() {
+        use keywarden_core::ipc::Request;
+        use keywarden_core::model::{EntryPatch, FieldSet};
+        let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+        let dir = tempfile::tempdir().unwrap();
+        let d = crate::state::tests::unlocked(dir.path()).await;
+        let Response::Created { id } = d
+            .handle(Request::Add {
+                patch: EntryPatch {
+                    kind: Some(EntryKind::CryptoWallet),
+                    set: vec![
+                        FieldSet::new("Title", "Основной"),
+                        FieldSet::new("Seed", phrase),
+                    ],
+                    ..Default::default()
+                },
+            })
+            .await
+        else {
+            panic!()
+        };
+        let m = master(&wallet_derive::seed_bytes(phrase, "").unwrap(), NET).unwrap();
+        let r = d
+            .handle(Request::WalletAccount {
+                id: id.clone(),
+                network: "regtest".into(),
+                script: "segwit".into(),
+                account: 0,
+            })
+            .await;
+        let Response::WalletAccount {
+            path, fingerprint, ..
+        } = r
+        else {
+            panic!("{r:?}")
+        };
+        assert_eq!(
+            (path.as_str(), fingerprint.as_str()),
+            ("84'/1'/0'", "73c5da0a")
+        );
+
+        let (p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let answer = |code: &str| {
+            let cmd = vec![
+                "sh".to_string(),
+                "-c".into(),
+                format!("exit {code}"),
+                "sh".into(),
+            ];
+            d.update_config(|c| {
+                c.confirm_command = Some(cmd);
+                true
+            });
+        };
+        let ask = || {
+            d.handle(Request::WalletSign {
+                id: id.clone(),
+                network: "regtest".into(),
+                psbt: p.to_string(),
+            })
+        };
+        answer("1");
+        let r = ask().await;
+        assert!(matches!(r, Response::Error { .. }), "{r:?}");
+        answer("10");
+        let r = ask().await;
+        let Response::WalletSigned { psbt: signed } = r else {
+            panic!("{r:?}")
+        };
+        let signed: Psbt = signed.parse().unwrap();
+        assert_eq!(signed.inputs[0].partial_sigs.len(), 1);
+        // закрытая база не подписывает
+        d.handle(Request::Lock).await;
+        let r = ask().await;
+        assert!(
+            matches!(
+                r,
+                Response::Error {
+                    code: ErrorCode::Locked,
+                    ..
+                }
+            ),
+            "{r:?}"
+        );
+    }
+}
