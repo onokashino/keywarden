@@ -453,6 +453,7 @@ impl WalletWindow {
         });
         let panel = panel
             .child(ui::row(tr!("Кому"), Input::new(&form.to), &theme))
+            .children(self.contacts_row(n.coin, &form.to, cx))
             .child(ui::row(
                 tr!("Сумма"),
                 h_flex()

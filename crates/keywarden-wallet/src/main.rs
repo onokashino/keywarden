@@ -9,6 +9,7 @@ mod advice;
 mod btc;
 mod chains;
 mod config;
+mod contacts;
 mod create;
 mod electrum;
 mod evmui;

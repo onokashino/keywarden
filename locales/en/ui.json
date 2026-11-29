@@ -706,5 +706,10 @@
   "Скопировать ссылку": "Copy link",
   "Ссылка на оплату скопирована": "Payment link copied",
   "QR теперь содержит адрес и сумму: отправителю останется подтвердить": "The QR now holds the address and the amount: the sender only has to confirm",
-  "Введите сумму: она попадёт в QR вместе с адресом": "Enter an amount: it goes into the QR together with the address"
+  "Введите сумму: она попадёт в QR вместе с адресом": "Enter an amount: it goes into the QR together with the address",
+  "Адресат сохранён": "Recipient saved",
+  "Забыть": "Forget",
+  "Запомнить адресата": "Remember recipient",
+  "Имя": "Name",
+  "Адресаты": "Recipients"
 }

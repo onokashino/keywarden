@@ -140,6 +140,9 @@ pub struct WalletWindow {
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
     pub(crate) receive_at: Option<u32>,
+    /// адресаты открытого кошелька и поле с именем нового
+    pub(crate) contacts: Vec<crate::contacts::Contact>,
+    pub(crate) contact_name: Option<Entity<gpui_kit::component::input::InputState>>,
     /// запрос платежа: сеть и поле с суммой, которая попадёт в QR вместе с адресом
     pub(crate) ask: Option<(Coin, Entity<gpui_kit::component::input::InputState>)>,
     pub(crate) copied: Option<String>,
@@ -185,6 +188,8 @@ impl WalletWindow {
             acct: None,
             tab: 0,
             receive_at: None,
+            contacts: vec![],
+            contact_name: None,
             ask: None,
             copied: None,
             toast: None,
@@ -359,6 +364,8 @@ impl WalletWindow {
         self.copied = None;
         self.receive_at = None;
         self.tab = 0;
+        self.contact_name = None;
+        self.load_contacts(cx);
         self.rebuild_networks(cx);
     }
 
