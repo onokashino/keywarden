@@ -228,5 +228,6 @@
   "транзакция не разобрана": "the transaction could not be parsed",
   "это не простой перевод SOL: такие транзакции не подписываются": "this is not a plain SOL transfer: such transactions are not signed",
   "перевод с адреса, которого нет в этом кошельке": "a transfer from an address that is not in this wallet",
-  "это не простой перевод TRX: такие транзакции не подписываются": "this is not a plain TRX transfer: such transactions are not signed"
+  "это не простой перевод TRX: такие транзакции не подписываются": "this is not a plain TRX transfer: such transactions are not signed",
+  "это не перевод токена: такие вызовы контрактов не подписываются": "this is not a token transfer: such contract calls are not signed"
 }

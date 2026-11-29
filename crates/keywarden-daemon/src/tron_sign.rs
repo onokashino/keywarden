@@ -1,10 +1,11 @@
-//! Подпись перевода TRX для приложения-кошелька. Данные транзакции разбираются здесь заново,
-//! и подписывается только простой перевод монеты сети: его можно показать человеку целиком.
+//! Подпись переводов TRON для приложения-кошелька. Данные транзакции разбираются здесь
+//! заново, и подписываются только перевод монеты сети и перевод токена TRC-20: их можно
+//! показать человеку целиком.
 
 use crate::confirm::{Decision, Prompt};
 use crate::state::{Daemon, Reply};
 use keywarden_core::ipc::{ErrorCode, Response};
-use keywarden_core::tron::{self, Transfer};
+use keywarden_core::tron::{self, Action};
 use keywarden_core::wallet_derive::{self, Coin, Script};
 use keywarden_core::{evm, tr};
 
@@ -13,8 +14,40 @@ fn invalid(message: impl Into<String>) -> Response {
 }
 
 /// Что делает перевод, словами для окна подтверждения.
-pub fn describe(t: &Transfer, test: bool) -> String {
+pub fn describe(action: &Action, test: bool) -> String {
     let unit = if test { "tTRX" } else { "TRX" };
+    let t = match action {
+        Action::Trx(t) => t,
+        Action::Token(t) => {
+            let what = match tron::token_by_contract(test, &t.contract) {
+                Some(token) => tr!(
+                    "{amount} на {to}",
+                    amount = format!(
+                        "{} {}",
+                        evm::units_text(t.amount, token.decimals),
+                        token.symbol
+                    ),
+                    to = tron::address_text(&t.to)
+                ),
+                // имя чужому токену не выдумываем: человек видит контракт и сырое количество
+                None => tr!(
+                    "Токен по контракту {contract}: {amount} минимальных единиц на {to}",
+                    contract = tron::address_text(&t.contract),
+                    amount = t.amount,
+                    to = tron::address_text(&t.to)
+                ),
+            };
+            return [
+                what,
+                tr!("С адреса {from}", from = tron::address_text(&t.from)),
+                tr!(
+                    "Комиссия сети до {fee}",
+                    fee = format!("{} {unit}", evm::units_text(u128::from(t.fee_limit), 6))
+                ),
+            ]
+            .join("\n");
+        }
+    };
     [
         tr!(
             "{amount} на {to}",
@@ -43,14 +76,14 @@ impl Daemon {
         let bytes = data_encoding::HEXLOWER_PERMISSIVE
             .decode(raw.trim().as_bytes())
             .map_err(|_| invalid(tr!("транзакция не разобрана")))?;
-        let transfer = Transfer::parse(&bytes).map_err(invalid)?;
+        let transfer = Action::parse(&bytes).map_err(invalid)?;
         let path = wallet_derive::default_path(Coin::Tron, Script::Legacy, account, index);
         let key = |seed: &[u8]| wallet_derive::secret_key(seed, &path).map_err(invalid);
         let (seed, title) = self.wallet_seed(&id)?;
         // подписывать можно только перевод со своего адреса: проверяем до вопроса человеку
         let own = tron::address_of(&*key(&seed)?).map_err(invalid)?;
         drop(seed);
-        if own != transfer.from {
+        if own != *transfer.from() {
             return Err(invalid(tr!(
                 "перевод с адреса, которого нет в этом кошельке"
             )));
@@ -124,7 +157,7 @@ mod tests {
         });
         // первый адрес TRON этой фразы
         let from = tron::parse_address("TUEZSdKsoDHQMeZwihtdoBiN46zxhGWYdH").unwrap();
-        let mut t = Transfer {
+        let mut t = tron::Transfer {
             from,
             to: tron::parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7").unwrap(),
             amount: 1_500_000,
@@ -133,12 +166,12 @@ mod tests {
             expiration: 1_800_000_060_000,
             timestamp: 1_800_000_000_000,
         };
-        let text = describe(&t, false);
+        let text = describe(&Action::Trx(t.clone()), false);
         assert!(
             text.contains("1.5 TRX на TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
             "{text}"
         );
-        let sign = |t: &Transfer| {
+        let sign = |t: &tron::Transfer| {
             d.handle(Request::TronSign {
                 id: id.clone(),
                 test: false,
@@ -156,5 +189,32 @@ mod tests {
         t.from[20] ^= 1;
         let r = sign(&t).await;
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    }
+
+    #[test]
+    fn token_transfer_is_named_and_capped() {
+        let t = tron::TokenTransfer {
+            from: [0x41; 21],
+            contract: tron::parse_address("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t").unwrap(),
+            to: tron::parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7").unwrap(),
+            amount: 12_500_000,
+            fee_limit: 30_000_000,
+            ref_block_bytes: [1, 2],
+            ref_block_hash: [9; 8],
+            expiration: 2,
+            timestamp: 1,
+        };
+        let text = describe(&Action::Token(t.clone()), false);
+        assert!(
+            text.contains("12.5 USDT на TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7"),
+            "{text}"
+        );
+        assert!(text.contains("30 TRX"), "{text}");
+        // в проверочной сети этот контракт не известен: имя не показывается
+        let text = describe(&Action::Token(t), true);
+        assert!(
+            text.contains("12500000") && !text.contains("USDT"),
+            "{text}"
+        );
     }
 }

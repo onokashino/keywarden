@@ -1,7 +1,8 @@
 //! Перевод TRX: данные транзакции (protobuf), их разбор и подпись.
 //!
-//! Понимается одна операция: перевод монеты сети (TransferContract). Вызовы контрактов, в том
-//! числе переводы токенов TRC-20, пока не подписываются: их содержание здесь не разбирается.
+//! Понимаются две операции: перевод монеты сети (TransferContract) и перевод токена TRC-20
+//! (вызов `transfer(адрес, количество)` контракта токена). Прочие вызовы контрактов не
+//! подписываются: показать человеку, что они делают, здесь нельзя.
 
 use sha2::Digest as _;
 
@@ -31,15 +32,79 @@ fn varint(mut v: u64, out: &mut Vec<u8>) {
 }
 
 /// Поле с байтами: номер поля, длина, содержимое.
-fn bytes_field(field: u8, data: &[u8], out: &mut Vec<u8>) {
-    out.push((field << 3) | 2);
+fn bytes_field(field: u32, data: &[u8], out: &mut Vec<u8>) {
+    varint(u64::from((field << 3) | 2), out);
     varint(data.len() as u64, out);
     out.extend_from_slice(data);
 }
 
-fn int_field(field: u8, v: u64, out: &mut Vec<u8>) {
-    out.push(field << 3);
+fn int_field(field: u32, v: u64, out: &mut Vec<u8>) {
+    varint(u64::from(field << 3), out);
     varint(v, out);
+}
+
+/// Прочитать одно поле: номер, число (у числовых) и содержимое (у байтовых).
+fn field<'a>(data: &mut &'a [u8]) -> Option<(u32, u64, &'a [u8])> {
+    fn number(data: &mut &[u8]) -> Option<u64> {
+        let mut v = 0u64;
+        let mut shift = 0;
+        loop {
+            let (&b, rest) = data.split_first()?;
+            *data = rest;
+            v |= u64::from(b & 0x7f) << shift;
+            if b & 0x80 == 0 {
+                return Some(v);
+            }
+            shift += 7;
+            if shift > 63 {
+                return None;
+            }
+        }
+    }
+    let tag = number(data)?;
+    let n = u32::try_from(tag >> 3).ok()?;
+    match tag & 7 {
+        0 => Some((n, number(data)?, &[])),
+        2 => {
+            let len = usize::try_from(number(data)?).ok()?;
+            let (body, rest) = (data.get(..len)?, data.get(len..)?);
+            *data = rest;
+            Some((n, 0, body))
+        }
+        _ => None,
+    }
+}
+
+/// Вложенное сообщение из поля №2: так устроены и Contract (в нём Any), и Any (в нём сама
+/// операция).
+fn inner(mut data: &[u8]) -> Option<&[u8]> {
+    let mut found = None;
+    while !data.is_empty() {
+        let (n, _, body) = field(&mut data)?;
+        if n == 2 {
+            found = Some(body);
+        }
+    }
+    found
+}
+
+/// Подписать данные транзакции ключом отправителя и собрать готовую транзакцию.
+fn sign_raw(raw: &[u8], from: &[u8; 21], secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+    let key = k256::ecdsa::SigningKey::from_slice(secret)
+        .map_err(|_| crate::tr!("неверный приватный ключ").to_string())?;
+    if address_of(secret)? != *from {
+        return Err(crate::tr!("перевод с адреса, которого нет в этом кошельке").into());
+    }
+    let id: [u8; 32] = sha2::Sha256::digest(raw).into();
+    let (sig, recovery) = key
+        .sign_prehash_recoverable(&id)
+        .map_err(|e| e.to_string())?;
+    let mut signature = sig.to_bytes().to_vec();
+    signature.push(recovery.to_byte());
+    let mut tx = vec![];
+    bytes_field(1, raw, &mut tx);
+    bytes_field(2, &signature, &mut tx);
+    Ok(tx)
 }
 
 impl Transfer {
@@ -68,39 +133,6 @@ impl Transfer {
     /// любое отличие (другая операция, лишнее поле) это отказ.
     pub fn parse(raw: &[u8]) -> Result<Self, String> {
         let bad = || crate::tr!("транзакция не разобрана").to_string();
-        // читаем поля подряд; после сборки заново сравниваем целиком, поэтому здесь
-        // достаточно достать значения
-        fn field<'a>(data: &mut &'a [u8]) -> Option<(u8, u64, &'a [u8])> {
-            let (&tag, rest) = data.split_first()?;
-            let mut v = 0u64;
-            let mut shift = 0;
-            let mut rest = rest;
-            loop {
-                let (&b, r) = rest.split_first()?;
-                rest = r;
-                v |= u64::from(b & 0x7f) << shift;
-                shift += 7;
-                if b & 0x80 == 0 {
-                    break;
-                }
-                if shift > 63 {
-                    return None;
-                }
-            }
-            match tag & 7 {
-                0 => {
-                    *data = rest;
-                    Some((tag >> 3, v, &[]))
-                }
-                2 => {
-                    let n = usize::try_from(v).ok()?;
-                    let (body, rest) = (rest.get(..n)?, rest.get(n..)?);
-                    *data = rest;
-                    Some((tag >> 3, 0, body))
-                }
-                _ => None,
-            }
-        }
         let mut t = Self {
             from: [0; 21],
             to: [0; 21],
@@ -120,21 +152,7 @@ impl Transfer {
                 14 => t.timestamp = v,
                 11 => {
                     // Contract -> Any -> TransferContract
-                    let mut contract = body;
-                    let mut any: &[u8] = &[];
-                    while !contract.is_empty() {
-                        let (n, _, body) = field(&mut contract).ok_or_else(bad)?;
-                        if n == 2 {
-                            any = body;
-                        }
-                    }
-                    let mut transfer: &[u8] = &[];
-                    while !any.is_empty() {
-                        let (n, _, body) = field(&mut any).ok_or_else(bad)?;
-                        if n == 2 {
-                            transfer = body;
-                        }
-                    }
+                    let mut transfer = inner(body).and_then(inner).ok_or_else(bad)?;
                     while !transfer.is_empty() {
                         let (n, v, body) = field(&mut transfer).ok_or_else(bad)?;
                         match n {
@@ -164,21 +182,180 @@ impl Transfer {
 
     /// Подписать и собрать готовую транзакцию: данные и подпись.
     pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
-        let key = k256::ecdsa::SigningKey::from_slice(secret)
-            .map_err(|_| crate::tr!("неверный приватный ключ").to_string())?;
-        if address_of(secret)? != self.from {
-            return Err(crate::tr!("перевод с адреса, которого нет в этом кошельке").into());
-        }
-        let (sig, recovery) = key
-            .sign_prehash_recoverable(&self.id())
-            .map_err(|e| e.to_string())?;
-        let mut signature = sig.to_bytes().to_vec();
-        signature.push(recovery.to_byte());
-        let mut tx = vec![];
-        bytes_field(1, &self.raw(), &mut tx);
-        bytes_field(2, &signature, &mut tx);
-        Ok(tx)
+        sign_raw(&self.raw(), &self.from, secret)
     }
+}
+
+/// Перевод токена TRC-20: вызов `transfer(адрес, количество)` контракта токена.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TokenTransfer {
+    pub from: [u8; 21],
+    /// контракт токена
+    pub contract: [u8; 21],
+    pub to: [u8; 21],
+    /// количество в минимальных единицах токена
+    pub amount: u128,
+    /// сколько sun сеть может списать за выполнение, не больше
+    pub fee_limit: u64,
+    pub ref_block_bytes: [u8; 2],
+    pub ref_block_hash: [u8; 8],
+    pub expiration: u64,
+    pub timestamp: u64,
+}
+
+const TRIGGER_URL: &str = "type.googleapis.com/protocol.TriggerSmartContract";
+
+impl TokenTransfer {
+    /// Данные вызова: `transfer(адрес, количество)`, адрес без служебного байта 0x41.
+    pub fn call_data(to: &[u8; 21], amount: u128) -> Vec<u8> {
+        crate::evm::Tx::token_data(to[1..].try_into().expect("20 байт"), amount)
+    }
+
+    pub fn raw(&self) -> Vec<u8> {
+        let mut trigger = vec![];
+        bytes_field(1, &self.from, &mut trigger);
+        bytes_field(2, &self.contract, &mut trigger);
+        bytes_field(4, &Self::call_data(&self.to, self.amount), &mut trigger);
+        let mut any = vec![];
+        bytes_field(1, TRIGGER_URL.as_bytes(), &mut any);
+        bytes_field(2, &trigger, &mut any);
+        let mut contract = vec![];
+        int_field(1, 31, &mut contract); // вид операции: TriggerSmartContract
+        bytes_field(2, &any, &mut contract);
+        let mut raw = vec![];
+        bytes_field(1, &self.ref_block_bytes, &mut raw);
+        bytes_field(4, &self.ref_block_hash, &mut raw);
+        int_field(8, self.expiration, &mut raw);
+        bytes_field(11, &contract, &mut raw);
+        int_field(14, self.timestamp, &mut raw);
+        int_field(18, self.fee_limit, &mut raw);
+        raw
+    }
+
+    /// Разобрать данные, присланные кошельком. Принимается только то, что собрал бы `raw`:
+    /// другой вызов, приложенные монеты или лишнее поле это отказ.
+    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+        let bad = || crate::tr!("транзакция не разобрана").to_string();
+        let mut t = Self {
+            from: [0; 21],
+            contract: [0; 21],
+            to: [0x41; 21],
+            amount: 0,
+            fee_limit: 0,
+            ref_block_bytes: [0; 2],
+            ref_block_hash: [0; 8],
+            expiration: 0,
+            timestamp: 0,
+        };
+        let mut data = raw;
+        while !data.is_empty() {
+            let (n, v, body) = field(&mut data).ok_or_else(bad)?;
+            match n {
+                1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
+                4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
+                8 => t.expiration = v,
+                14 => t.timestamp = v,
+                18 => t.fee_limit = v,
+                11 => {
+                    let mut trigger = inner(body).and_then(inner).ok_or_else(bad)?;
+                    while !trigger.is_empty() {
+                        let (n, _, body) = field(&mut trigger).ok_or_else(bad)?;
+                        match n {
+                            1 => t.from = body.try_into().map_err(|_| bad())?,
+                            2 => t.contract = body.try_into().map_err(|_| bad())?,
+                            4 => {
+                                // a9059cbb, 32 байта адреса и 32 байта количества
+                                if body.len() != 68 || body[36..52] != [0; 16] {
+                                    return Err(bad());
+                                }
+                                t.to[1..].copy_from_slice(&body[16..36]);
+                                t.amount =
+                                    u128::from_be_bytes(body[52..68].try_into().expect("16"));
+                            }
+                            _ => return Err(bad()),
+                        }
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if t.raw() != raw {
+            return Err(crate::tr!(
+                "это не перевод токена: такие вызовы контрактов не подписываются"
+            )
+            .into());
+        }
+        Ok(t)
+    }
+
+    pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+        sign_raw(&self.raw(), &self.from, secret)
+    }
+}
+
+/// Что просят подписать: перевод монеты сети или перевод токена.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Action {
+    Trx(Transfer),
+    Token(TokenTransfer),
+}
+
+impl Action {
+    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+        match Transfer::parse(raw) {
+            Ok(t) => Ok(Self::Trx(t)),
+            Err(_) => TokenTransfer::parse(raw).map(Self::Token),
+        }
+    }
+
+    pub fn from(&self) -> &[u8; 21] {
+        match self {
+            Self::Trx(t) => &t.from,
+            Self::Token(t) => &t.from,
+        }
+    }
+
+    pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+        match self {
+            Self::Trx(t) => t.sign(secret),
+            Self::Token(t) => t.sign(secret),
+        }
+    }
+}
+
+/// Известный токен TRC-20: как его показать человеку.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Token {
+    pub symbol: &'static str,
+    pub decimals: u32,
+    pub contract: &'static str,
+}
+
+/// Токены, которые кошелёк и Keywarden называют по имени. `test`: проверочная сеть Nile.
+pub fn tokens(test: bool) -> &'static [Token] {
+    const MAIN: &[Token] = &[
+        Token {
+            symbol: "USDT",
+            decimals: 6,
+            contract: "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t",
+        },
+        Token {
+            symbol: "USDC",
+            decimals: 6,
+            contract: "TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8",
+        },
+    ];
+    const NILE: &[Token] = &[Token {
+        symbol: "USDT",
+        decimals: 6,
+        contract: "TXYZopYRdj2D9XRtbG411XZZ3kM5VkAeBf",
+    }];
+    if test { NILE } else { MAIN }
+}
+
+pub fn token_by_contract(test: bool, contract: &[u8; 21]) -> Option<Token> {
+    let text = address_text(contract);
+    tokens(test).iter().copied().find(|t| t.contract == text)
 }
 
 /// Адрес, которому принадлежит приватный ключ: 0x41 и 20 байт хеша открытого ключа.
@@ -266,5 +443,51 @@ mod tests {
         // опечатка ловится контрольной суммой, чужой вид адреса не подходит
         assert!(parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU8").is_err());
         assert!(parse_address("1A1zP1eP5QGefi2DMPTfTL5SLmv7DivfNa").is_err());
+    }
+
+    fn token() -> TokenTransfer {
+        TokenTransfer {
+            from: address_of(&[3; 32]).unwrap(),
+            contract: parse_address("TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t").unwrap(),
+            to: parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7").unwrap(),
+            amount: 12_500_000,
+            fee_limit: 30_000_000,
+            ref_block_bytes: [0x12, 0x34],
+            ref_block_hash: [9; 8],
+            expiration: 1_800_000_060_000,
+            timestamp: 1_800_000_000_000,
+        }
+    }
+
+    #[test]
+    fn token_transfer_roundtrips_and_is_told_apart_from_a_coin_transfer() {
+        let t = token();
+        let raw = t.raw();
+        assert_eq!(TokenTransfer::parse(&raw).unwrap(), t);
+        assert_eq!(Action::parse(&raw).unwrap(), Action::Token(t.clone()));
+        assert_eq!(
+            Action::parse(&transfer().raw()).unwrap(),
+            Action::Trx(transfer())
+        );
+        let known = token_by_contract(false, &t.contract).unwrap();
+        assert_eq!((known.symbol, known.decimals), ("USDT", 6));
+        // тот же контракт в проверочной сети не известен
+        assert!(token_by_contract(true, &t.contract).is_none());
+        assert!(t.sign(&[3; 32]).is_ok() && t.sign(&[4; 32]).is_err());
+    }
+
+    #[test]
+    fn other_contract_calls_are_refused() {
+        let raw = token().raw();
+        // другой вызов того же контракта: approve вместо transfer
+        let at = raw
+            .windows(4)
+            .position(|w| w == [0xa9, 0x05, 0x9c, 0xbb])
+            .unwrap();
+        let mut approve = raw.clone();
+        approve[at..at + 4].copy_from_slice(&[0x09, 0x5e, 0xa7, 0xb3]);
+        assert!(Action::parse(&approve).is_err());
+        // обрезанные данные
+        assert!(Action::parse(&raw[..raw.len() - 2]).is_err());
     }
 }
