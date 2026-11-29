@@ -4,10 +4,7 @@
 //! всего (layer-shell на Wayland, иначе всплывающее окно); его вешают на горячую клавишу
 //! (niri, настройки клавиатуры GNOME и KDE, ярлык Windows, «Быстрые команды» macOS).
 
-mod assets;
 mod attachment_view;
-mod brands;
-mod client;
 mod confirm;
 mod editor;
 mod generator;
@@ -16,13 +13,11 @@ mod main_window;
 mod otp_wizard;
 mod seed_gen;
 mod settings_page;
-mod smooth_scroll;
 mod ssh_migrate;
 mod ssh_new;
-mod theme;
-mod ui;
 
 use gpui_kit::*;
+use keywarden_kit::{assets, brands, client, smooth_scroll, theme, ui};
 
 fn main() {
     keywarden_core::platform::no_core_dumps();

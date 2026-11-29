@@ -5,7 +5,7 @@ key t -k Return
 sleep 2
 printf '{"name":"keywarden","features":["kdbx","2fa"],"nested":{"ok":true,"n":42}}' > $W/config.json
 printf '# Заметки\n\n- **жирный** пункт\n- `код` в строке\n\n```rust\nfn main() {}\n```\n\n| поле | значение |\n|---|---|\n| логин | octo |\n' > $W/README.md
-cp crates/keywarden-ui/src/brands.rs $W/brands.rs
+cp crates/keywarden-kit/src/brands.rs $W/brands.rs
 grim -g "300,170 360x120" $W/logo.png
 # у записей разные первые вложения: Ctrl+O открывает первое
 $B/kw add --title "A код" -u a >/dev/null; $B/kw attach "A код" $W/brands.rs --name brands.rs >/dev/null

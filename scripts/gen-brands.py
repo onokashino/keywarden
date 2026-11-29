@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Сборка crates/keywarden-ui/assets/brands.tsv.gz из пакета simple-icons (npm, CC0).
+"""Сборка crates/keywarden-kit/assets/brands.tsv.gz из пакета simple-icons (npm, CC0).
 
 Использование: python3 -I scripts/gen-brands.py <распакованный package/> <выходной .tsv.gz>
 Строка: slug, цвет, название, псевдонимы через запятую, d пути (иконки 24x24, один путь).
