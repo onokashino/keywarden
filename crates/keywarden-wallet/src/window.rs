@@ -50,6 +50,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("left", PrevNetwork, Some(CONTEXT)),
         KeyBinding::new("enter", OpenAsset, Some(CONTEXT)),
         KeyBinding::new("tab", NextSection, Some(CONTEXT)),
+        // из поля ввода Tab уходит в форму: вкладки листает и Ctrl+Tab
+        KeyBinding::new("ctrl-tab", NextSection, Some(CONTEXT)),
         KeyBinding::new("up", PrevNetwork, Some(CONTEXT)),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
         KeyBinding::new("alt-down", NextWallet, Some(CONTEXT)),

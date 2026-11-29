@@ -159,7 +159,7 @@ impl WalletWindow {
             )
             // в каких сетях кошелёк сейчас, видно с любого экрана и меняется одним нажатием:
             // в проверочных монеты не настоящие
-            .child(ui::segmented(
+            .child(hug(ui::segmented(
                 "net-mode",
                 vec![
                     (None, tr!("Основные сети").to_string()),
@@ -168,7 +168,7 @@ impl WalletWindow {
                 usize::from(self.config.testnet),
                 cx,
                 |this, ix, _, cx| this.set_testnet(ix == 1, cx),
-            ))
+            )))
             .child(
                 h_flex()
                     .flex_shrink_0()
