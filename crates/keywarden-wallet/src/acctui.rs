@@ -21,6 +21,9 @@ use keywarden_kit::client::{self, CallError};
 use keywarden_kit::ui;
 use serde_json::json;
 
+/// Перевод из формы: кому, сколько в минимальных единицах и какой токен (если не монета сети).
+type Planned = (String, u128, Option<tron::Token>);
+
 pub(crate) struct AcctForm {
     to: Entity<InputState>,
     amount: Entity<InputState>,
@@ -31,6 +34,10 @@ pub(crate) struct AcctForm {
     index: u32,
     /// сколько на адресе, в минимальных единицах
     balance: Option<Result<u128, String>>,
+    /// 0: монета сети; дальше токены TRON по порядку из `tokens`
+    asset: usize,
+    /// известные токены и сколько их на адресе (приходят от сети после открытия формы)
+    tokens: Vec<(tron::Token, u128)>,
     stage: Stage,
     error: Option<String>,
     _subs: Vec<Subscription>,
@@ -90,6 +97,102 @@ pub(crate) fn tron_raw(
     if t.from != tron::parse_address(from)?
         || t.to != tron::parse_address(to)?
         || t.amount != amount
+    {
+        return Err(tr!("сервер собрал не тот перевод: отправка остановлена").into());
+    }
+    Ok(hex.to_lowercase())
+}
+
+/// Сколько sun сеть может списать за перевод токена, не больше: 30 TRX. Обычно уходит меньше.
+const TOKEN_FEE_LIMIT: u64 = 30_000_000;
+
+/// Аргументы вызова контракта: адрес (без служебного байта) и число, по 32 байта.
+fn abi_address(address: &str) -> Result<String, String> {
+    let a = tron::parse_address(address)?;
+    Ok(format!(
+        "{}{}",
+        "0".repeat(24),
+        data_encoding::HEXLOWER.encode(&a[1..])
+    ))
+}
+
+/// Балансы известных токенов на адресе. Токен, о котором сеть не ответила, не предлагается.
+fn tron_tokens(net: &dyn Net, server: &str, from: &str, test: bool) -> Vec<(tron::Token, u128)> {
+    let Ok(owner) = abi_address(from) else {
+        return vec![];
+    };
+    let url = format!(
+        "{}/wallet/triggerconstantcontract",
+        server.trim_end_matches('/')
+    );
+    tron::tokens(test)
+        .iter()
+        .filter_map(|token| {
+            let reply = chains::post_json(
+                net,
+                from,
+                &url,
+                json!({
+                    "owner_address": from,
+                    "contract_address": token.contract,
+                    "function_selector": "balanceOf(address)",
+                    "parameter": owner,
+                    "visible": true,
+                }),
+            )
+            .ok()?;
+            let word = reply["constant_result"][0].as_str()?;
+            let tail = &word[word.len().saturating_sub(32)..];
+            Some((*token, u128::from_str_radix(tail, 16).ok()?))
+        })
+        .collect()
+}
+
+/// Перевод токена TRC-20: данные транзакции для подписи (hex). Как и перевод монеты, их
+/// собирает узел, а ответ разбирается и сверяется с тем, что просили.
+pub(crate) fn tron_token_raw(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    to: &str,
+    contract: &str,
+    amount: u128,
+) -> Result<String, String> {
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let reply = chains::post_json(
+        net,
+        from,
+        &format!(
+            "{}/wallet/triggersmartcontract",
+            server.trim_end_matches('/')
+        ),
+        json!({
+            "owner_address": from,
+            "contract_address": contract,
+            "function_selector": "transfer(address,uint256)",
+            "parameter": format!("{}{amount:064x}", abi_address(to)?),
+            "fee_limit": TOKEN_FEE_LIMIT,
+            "call_value": 0,
+            "visible": true,
+        }),
+    )?;
+    if reply["result"]["result"].as_bool() != Some(true) {
+        let reason = reply["result"]["message"].as_str().unwrap_or_default();
+        tracing::debug!("TRON: {reply}");
+        return Err(tr!("сеть отклонила запрос: {reason}", reason = reason));
+    }
+    let hex = reply["transaction"]["raw_data_hex"]
+        .as_str()
+        .ok_or_else(bad)?;
+    let raw = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(hex.as_bytes())
+        .map_err(|_| bad())?;
+    let t = tron::TokenTransfer::parse(&raw)?;
+    if t.from != tron::parse_address(from)?
+        || t.to != tron::parse_address(to)?
+        || t.contract != tron::parse_address(contract)?
+        || t.amount != amount
+        || t.fee_limit > TOKEN_FEE_LIMIT
     {
         return Err(tr!("сервер собрал не тот перевод: отправка остановлена").into());
     }
@@ -211,15 +314,44 @@ impl WalletWindow {
             from,
             index,
             balance,
+            asset: 0,
+            tokens: vec![],
             stage: Stage::Edit,
             error: None,
             _subs: subs,
         });
+        if self.coin == Coin::Tron {
+            self.acct_tokens(cx);
+        }
         cx.notify();
     }
 
-    /// Сколько уйдёт получателю из введённого, в минимальных единицах.
-    fn acct_plan(&self, form: &AcctForm, cx: &App) -> Option<Result<(String, u64), String>> {
+    /// Балансы известных токенов TRON на адресе отправителя.
+    fn acct_tokens(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.acct else { return };
+        let (server, tor, from, test, epoch) = (
+            self.acct_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.config.testnet,
+            self.epoch,
+        );
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let tokens = cx
+                .background_spawn(async move { tron_tokens(&*tor, &server, &from, test) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let (true, Some(form)) = (this.epoch == epoch, &mut this.acct) {
+                    form.tokens = tokens;
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Что уйдёт получателю из введённого: адрес, количество в минимальных единицах и токен
+    /// (если переводится не монета сети).
+    fn acct_plan(&self, form: &AcctForm, cx: &App) -> Option<Result<Planned, String>> {
         let Some(Ok(balance)) = &form.balance else {
             return None;
         };
@@ -231,6 +363,18 @@ impl WalletWindow {
         Some((|| {
             check_address(self.coin, &to)?;
             let short = || tr!("не хватает средств вместе с комиссией").to_string();
+            if form.asset > 0 {
+                let (token, have) = form.tokens.get(form.asset - 1).ok_or_else(short)?;
+                let value = if form.all {
+                    *have
+                } else {
+                    keywarden_core::evm::parse_units(&amount, token.decimals)?
+                };
+                if value == 0 || value > *have {
+                    return Err(tr!("столько этого токена на адресе нет").into());
+                }
+                return Ok((to, value, Some(*token)));
+            }
             let fee = u128::from(fee(self.coin));
             let value = if form.all {
                 balance
@@ -243,7 +387,7 @@ impl WalletWindow {
             if value == 0 || value + fee > *balance {
                 return Err(short());
             }
-            Ok((to, u64::try_from(value).map_err(|_| short())?))
+            Ok((to, value, None))
         })())
     }
 
@@ -252,7 +396,7 @@ impl WalletWindow {
         if !matches!(form.stage, Stage::Edit) {
             return;
         }
-        let (to, value) = match self.acct_plan(form, cx) {
+        let (to, value, token) = match self.acct_plan(form, cx) {
             Some(Ok(p)) => p,
             Some(Err(e)) => return self.acct_fail(e, cx),
             None => return self.acct_fail(tr!("Укажите адрес и сумму").into(), cx),
@@ -268,10 +412,14 @@ impl WalletWindow {
         self.tasks.push(cx.spawn(async move |this, cx| {
             let message = cx
                 .background_spawn(async move {
-                    if coin == Coin::Sol {
-                        sol_message(&*tor, &server, &from, &to, value)
-                    } else {
-                        tron_raw(&*tor, &server, &from, &to, value)
+                    let coins = u64::try_from(value)
+                        .map_err(|_| tr!("не хватает средств вместе с комиссией").to_string());
+                    match (coin, token) {
+                        (Coin::Sol, _) => sol_message(&*tor, &server, &from, &to, coins?),
+                        (_, None) => tron_raw(&*tor, &server, &from, &to, coins?),
+                        (_, Some(t)) => {
+                            tron_token_raw(&*tor, &server, &from, &to, t.contract, value)
+                        }
                     }
                 })
                 .await;
@@ -500,11 +648,26 @@ impl WalletWindow {
         let planned = self.acct_plan(form, cx);
         let busy = matches!(form.stage, Stage::Busy(_) | Stage::NeedAuth(_));
         let summary = match &planned {
-            Some(Ok((_, value))) => Some(format!(
+            Some(Ok((_, value, Some(token)))) => Some(format!(
                 "{} · {}",
                 tr!(
                     "получателю {amount}",
-                    amount = chains::amount(u128::from(*value), n.coin, test)
+                    amount = format!(
+                        "{} {}",
+                        keywarden_core::evm::units_text(*value, token.decimals),
+                        token.symbol
+                    )
+                ),
+                tr!(
+                    "комиссия до {fee}",
+                    fee = chains::amount(u128::from(TOKEN_FEE_LIMIT), n.coin, test)
+                ),
+            )),
+            Some(Ok((_, value, None))) => Some(format!(
+                "{} · {}",
+                tr!(
+                    "получателю {amount}",
+                    amount = chains::amount(*value, n.coin, test)
                 ),
                 if n.coin == Coin::Sol {
                     tr!(
@@ -546,6 +709,36 @@ impl WalletWindow {
                     ),
                 &theme,
             ))
+            .when(!form.tokens.is_empty(), |p| {
+                let mut assets = vec![(None, chains::amount(balance, n.coin, test))];
+                assets.extend(form.tokens.iter().map(|(t, have)| {
+                    (
+                        None,
+                        format!(
+                            "{} {}",
+                            keywarden_core::evm::units_text(*have, t.decimals),
+                            t.symbol
+                        ),
+                    )
+                }));
+                p.child(ui::row(
+                    tr!("Что"),
+                    crate::shell::hug(ui::segmented(
+                        "acct-asset",
+                        assets,
+                        form.asset,
+                        cx,
+                        |this, ix, _, cx| {
+                            if let Some(form) = &mut this.acct {
+                                form.asset = ix;
+                                form.all = false;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                    &theme,
+                ))
+            })
             .child(ui::row(tr!("Кому"), Input::new(&form.to), &theme))
             .child(ui::row(
                 tr!("Сумма"),

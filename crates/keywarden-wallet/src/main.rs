@@ -144,6 +144,21 @@ fn probe(args: &[String]) -> i32 {
                     }
                 }
             }
+            // и перевод токена: первый известный токен сети, одна минимальная единица
+            if let (Coin::Tron, Some(token)) = (coin, keywarden_core::tron::tokens(test).first()) {
+                let to = "TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7";
+                match acctui::tron_token_raw(&*tor, &server, what, to, token.contract, 1) {
+                    Ok(raw) => println!(
+                        "{} transfer built by the node parses: {} bytes",
+                        token.symbol,
+                        raw.len() / 2
+                    ),
+                    Err(e) => {
+                        eprintln!("token transfer build: {e}");
+                        return 1;
+                    }
+                }
+            }
             // у Ethereum и BNB: счёт, цена газа и известные токены на адресе
             if matches!(coin, Coin::Eth | Coin::Bnb) {
                 let chain = keywarden_core::evm::chain_id(coin == Coin::Bnb, test);
