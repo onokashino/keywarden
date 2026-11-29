@@ -57,13 +57,19 @@ pub fn account_key(
         "legacy" => Script::Legacy,
         _ => return Err(tr!("неизвестный вид адреса «{script}»", script = script)),
     };
-    if coin != Coin::Btc && net != Network::Bitcoin {
-        return Err(tr!("проверочные сети есть только у Bitcoin").into());
+    let test = net != Network::Bitcoin;
+    // свой тип монеты (1) в проверочной сети только у сетей с обходом адресов; у остальных
+    // адреса там те же, что и в настоящей
+    let own_test_path = test && matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge);
+    if test && coin != Coin::Btc && !matches!(net, Network::Testnet) {
+        return Err(tr!("у этой сети одна проверочная сеть: testnet").into());
     }
     let mut first = wallet_derive::default_path(coin, script, account, 0);
-    if net != Network::Bitcoin {
-        // m/84'/0'/... -> m/84'/1'/...
-        first = first.replacen("'/0'/", "'/1'/", 1);
+    if own_test_path {
+        // m/84'/2'/0'/0/0 -> m/84'/1'/0'/0/0
+        let mut steps: Vec<&str> = first.split('/').collect();
+        steps[2] = "1'";
+        first = steps.join("/");
     }
     let secp = Secp256k1::new();
     let mut root = master(seed, net)?;
@@ -84,9 +90,12 @@ pub fn account_key(
             .map_err(|_| tr!("неверный номер аккаунта"))?;
         let key = root.derive_priv(&secp, &steps).map_err(|e| e.to_string())?;
         let xpub = Xpub::from_priv(&secp, &key);
-        let address = if net == Network::Bitcoin {
+        let address = if !own_test_path {
             wallet_derive::derive(seed, coin, script, &first)?
+        } else if coin != Coin::Btc {
+            wallet_derive::parse_xpub(&xpub.to_string())?.address_on(coin, script, 0, 0, true)?
         } else {
+            // у Bitcoin несколько проверочных сетей со своими видами адреса (regtest)
             let zero = ChildNumber::Normal { index: 0 };
             let key = xpub
                 .derive_pub(&secp, &[zero, zero])
@@ -621,7 +630,23 @@ mod tests {
         let t = account_key(&seed, Coin::Btc, Network::Testnet, "segwit", 0).unwrap();
         assert_eq!(t.path, "84'/1'/0'");
         assert!(t.address.starts_with("tb1q"), "{}", t.address);
-        assert!(account_key(&seed, Coin::Eth, Network::Testnet, "segwit", 0).is_err());
+        // у Ethereum адрес в проверочной сети тот же, что в настоящей
+        let main = account_key(&seed, Coin::Eth, Network::Bitcoin, "segwit", 0).unwrap();
+        let test = account_key(&seed, Coin::Eth, Network::Testnet, "segwit", 0).unwrap();
+        assert_eq!(main.address, test.address);
+        // у Litecoin свой тип монеты и свой вид адреса
+        let l = account_key(&seed, Coin::Ltc, Network::Testnet, "segwit", 0).unwrap();
+        assert_eq!(l.path, "84'/1'/0'");
+        assert!(l.address.starts_with("tltc1q"), "{}", l.address);
+        // тот же ключ, что у Bitcoin в проверочной сети: путь один и тот же
+        assert_eq!(
+            wallet_derive::parse_xpub(l.xpub.as_deref().unwrap())
+                .unwrap()
+                .address_on(Coin::Btc, Script::Segwit, 0, 0, true)
+                .unwrap(),
+            t.address
+        );
+        assert!(account_key(&seed, Coin::Ltc, Network::Regtest, "segwit", 0).is_err());
     }
 
     /// У каждой сети адрес из открытого ключа аккаунта совпадает с адресом из сида:

@@ -20,6 +20,13 @@ shot wallet-app-eth 2
 key -M ctrl h -m ctrl
 shot wallet-app-hidden 1
 key -M ctrl h -m ctrl
+# test networks: other addresses and servers, a faucet card, no Dogecoin
+key -M ctrl t -m ctrl
+shot wallet-app-testnet ${TEST_WAIT:-60}
+key -k Down
+shot wallet-app-testnet-ltc 2
+key -M ctrl t -m ctrl
+sleep 2
 # seed phrase: asks for the master password first
 key -M ctrl -M shift r -m shift -m ctrl
 shot wallet-app-seed-auth 2

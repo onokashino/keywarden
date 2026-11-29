@@ -332,14 +332,26 @@ fn secp_address(coin: Coin, script: Script, secret: &[u8; 32]) -> Result<String,
 }
 
 fn pubkey_address(coin: Coin, script: Script, pk: &k256::PublicKey) -> Result<String, String> {
+    pubkey_address_on(coin, script, pk, false)
+}
+
+/// `test`: вид адреса проверочной сети. Он свой только у Bitcoin, Litecoin и Dogecoin;
+/// у остальных сетей адреса в проверочной и настоящей сети одинаковые.
+fn pubkey_address_on(
+    coin: Coin,
+    script: Script,
+    pk: &k256::PublicKey,
+    test: bool,
+) -> Result<String, String> {
     let compressed = pk.to_encoded_point(true);
     let h = || hash160(compressed.as_bytes());
     Ok(match coin {
         Coin::Btc | Coin::Ltc => {
-            let (hrp, p2pkh, p2sh) = if coin == Coin::Btc {
-                ("bc", 0x00u8, 0x05u8)
-            } else {
-                ("ltc", 0x30, 0x32)
+            let (hrp, p2pkh, p2sh) = match (coin, test) {
+                (Coin::Btc, false) => ("bc", 0x00u8, 0x05u8),
+                (Coin::Btc, true) => ("tb", 0x6f, 0xc4),
+                (_, false) => ("ltc", 0x30, 0x32),
+                (_, true) => ("tltc", 0x6f, 0x3a),
             };
             match script {
                 Script::Segwit => bech32::segwit::encode_v0(
@@ -355,7 +367,7 @@ fn pubkey_address(coin: Coin, script: Script, pk: &k256::PublicKey) -> Result<St
                 Script::Legacy => base58check(&[p2pkh], &h()),
             }
         }
-        Coin::Doge => base58check(&[0x1e], &h()),
+        Coin::Doge => base58check(&[if test { 0x71 } else { 0x1e }], &h()),
         Coin::Eth | Coin::Bnb => eip55(&keccak20(pk.to_encoded_point(false).as_bytes())),
         Coin::Tron => base58check(&[0x41], &keccak20(pk.to_encoded_point(false).as_bytes())),
         Coin::Sol => return Err(crate::tr!("Solana на другой кривой").into()),
@@ -453,7 +465,8 @@ pub fn parse_xpub(text: &str) -> Result<Xpub, String> {
         return Err(crate::tr!("не похоже на xpub: неверная длина").into());
     }
     let (coin, script) = match u32::from_be_bytes(b[..4].try_into().expect("4")) {
-        0x0488_B21E => (Coin::Btc, None),
+        // xpub и tpub (проверочные сети): сам ключ от сети не зависит
+        0x0488_B21E | 0x0435_87CF => (Coin::Btc, None),
         0x049D_7CB2 => (Coin::Btc, Some(Script::Nested)),
         0x04B2_4746 => (Coin::Btc, Some(Script::Segwit)),
         0x019D_A462 => (Coin::Ltc, Some(Script::Legacy)),
@@ -485,6 +498,18 @@ impl Xpub {
         change: u32,
         index: u32,
     ) -> Result<String, String> {
+        self.address_on(coin, script, change, index, false)
+    }
+
+    /// То же для проверочной сети (`test`): у Bitcoin, Litecoin и Dogecoin там свой вид адреса.
+    pub fn address_on(
+        &self,
+        coin: Coin,
+        script: Script,
+        change: u32,
+        index: u32,
+        test: bool,
+    ) -> Result<String, String> {
         if coin == Coin::Sol {
             return Err(crate::tr!("xpub только для сетей на secp256k1").into());
         }
@@ -509,7 +534,7 @@ impl Xpub {
                 .map_err(|_| crate::tr!("неудачный шаг деривации: возьмите следующий номер"))?;
             chain.copy_from_slice(&i[32..]);
         }
-        pubkey_address(coin, self.script.unwrap_or(script), &key)
+        pubkey_address_on(coin, self.script.unwrap_or(script), &key, test)
     }
 }
 

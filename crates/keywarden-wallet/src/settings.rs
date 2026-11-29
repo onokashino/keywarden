@@ -25,13 +25,19 @@ const SEED_SECONDS: [u64; 3] = [15, 30, 60];
 
 impl WalletWindow {
     pub(crate) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let test = self.config.testnet;
         let servers = Coin::ALL
             .into_iter()
+            .filter(|c| !test || chains::test_network(*c).is_some())
             .map(|coin| {
-                let own = self.config.servers.get(coin.id()).cloned();
+                let own = self
+                    .config
+                    .servers
+                    .get(&chains::server_key(coin, test))
+                    .cloned();
                 let input = cx.new(|cx| {
                     let mut s =
-                        InputState::new(window, cx).placeholder(chains::default_server(coin));
+                        InputState::new(window, cx).placeholder(chains::default_server(coin, test));
                     if let Some(own) = own {
                         s.set_value(own, window, cx);
                     }
@@ -51,10 +57,14 @@ impl WalletWindow {
         let Page::Settings(form) = &mut self.page else {
             return;
         };
-        let mut servers = std::collections::BTreeMap::new();
+        // серверы другого режима (настоящие или проверочные сети) остаются как были
+        let test = self.config.testnet;
+        let mut servers = self.config.servers.clone();
         for (coin, input) in &form.servers {
+            let key = chains::server_key(*coin, test);
             let url = input.read(cx).value().trim().to_string();
             if url.is_empty() {
+                servers.remove(&key);
                 continue;
             }
             // через Tor допустим и http: у onion-адресов шифрование своё
@@ -69,7 +79,7 @@ impl WalletWindow {
                 cx.notify();
                 return;
             }
-            servers.insert(coin.id().to_string(), url);
+            servers.insert(key, url);
         }
         form.note = Some((tr!("Сохранено, балансы спрашиваются заново").into(), true));
         self.config.servers = servers;
@@ -105,6 +115,12 @@ impl WalletWindow {
                 }
             },
         ));
+    }
+
+    /// Переключить проверочные сети из настроек: поля серверов у режимов свои.
+    fn switch_testnet(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_testnet(on, cx);
+        self.open_settings(window, cx);
     }
 
     fn new_identity(&mut self, cx: &mut Context<Self>) {
@@ -168,6 +184,20 @@ impl WalletWindow {
                             .on_click(cx.listener(|this, _, _, cx| this.save_servers(cx))),
                     ),
             );
+        let test_panel = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Проверочные сети"),
+                tr!("Для пробы без риска: монеты там ничего не стоят, их бесплатно раздают краны"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Режим"),
+                Switch::new("testnet")
+                    .checked(self.config.testnet)
+                    .label(tr!("Работать в проверочных сетях"))
+                    .on_change(cx.listener(|this, v: &bool, w, cx| this.switch_testnet(*v, w, cx))),
+                &theme,
+            ));
         let tor_panel = ui::panel(&theme)
             .child(ui::section(
                 "Tor",
@@ -284,6 +314,7 @@ impl WalletWindow {
                             .max_w(px(860.))
                             .p_6()
                             .gap_6()
+                            .child(test_panel)
                             .child(networks)
                             .child(tor_panel)
                             .child(security),

@@ -34,6 +34,8 @@ pub struct Config {
     /// сети, которые не показываются и не опрашиваются
     pub hidden: Vec<String>,
     pub hide_balances: bool,
+    /// кошелёк работает в проверочных сетях: монеты там ничего не стоят
+    pub testnet: bool,
     /// через сколько секунд показанная сид-фраза прячется сама
     pub seed_seconds: u64,
     /// id записи -> id сети -> выбор
@@ -46,6 +48,7 @@ impl Default for Config {
             servers: BTreeMap::new(),
             hidden: vec![],
             hide_balances: false,
+            testnet: false,
             seed_seconds: 30,
             wallets: BTreeMap::new(),
         }

@@ -468,5 +468,15 @@
   "спрашиваю сеть через Tor": "asking the network over Tor",
   "Кошелёк берёт ключи из Keywarden": "The wallet takes its keys from Keywarden",
   "После ввода коснитесь YubiKey": "Touch your YubiKey after typing",
-  "Разблокировать": "Unlock"
+  "Разблокировать": "Unlock",
+  "проверочные сети": "test networks",
+  "Тестовые монеты": "Test coins",
+  "Кран раздаёт их бесплатно. Сайт откроется в обычном браузере, не через Tor": "A faucet gives them away for free. The site opens in your regular browser, not over Tor",
+  "Кран": "Faucet",
+  "Скопировать адрес и открыть": "Copy address and open",
+  "Проверочные сети": "Test networks",
+  "Для пробы без риска: монеты там ничего не стоят, их бесплатно раздают краны": "For trying things without risk: coins there are worth nothing and faucets give them away",
+  "Режим": "Mode",
+  "Работать в проверочных сетях": "Work on test networks",
+  "проверено адресов: {n}": "addresses checked: {n}"
 }

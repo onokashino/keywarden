@@ -33,7 +33,8 @@ actions!(
         NewWallet,
         ToggleBalances,
         ShowSeed,
-        Confirm
+        Confirm,
+        ToggleTestnet
     ]
 );
 pub(crate) const CONTEXT: &str = "Wallet";
@@ -51,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-n", NewWallet, Some(CONTEXT)),
         KeyBinding::new("ctrl-h", ToggleBalances, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-r", ShowSeed, Some(CONTEXT)),
+        KeyBinding::new("ctrl-t", ToggleTestnet, Some(CONTEXT)),
         KeyBinding::new("escape", Back, Some("WalletForm")),
         KeyBinding::new("enter", Confirm, Some("WalletForm")),
     ]);
@@ -85,6 +87,8 @@ pub(crate) struct Network {
     /// Solana: адреса счетов по номерам (у неё нет открытого ключа аккаунта)
     pub solana: BTreeMap<u32, String>,
     pub balance: Balance,
+    /// сколько адресов уже проверено в идущем обходе
+    pub progress: Arc<chains::Progress>,
     /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
     pub generation: u64,
 }
@@ -167,6 +171,14 @@ impl WalletWindow {
                         this.fetch_all(false, cx);
                         cx.notify();
                     }
+                    // пока идёт обход, счётчик проверенных адресов на экране должен расти
+                    if this
+                        .networks
+                        .iter()
+                        .any(|n| matches!(n.balance, Balance::Loading))
+                    {
+                        cx.notify();
+                    }
                 });
                 if alive.is_err() {
                     return;
@@ -246,6 +258,20 @@ impl WalletWindow {
 
     pub(crate) fn visible(&self, coin: Coin) -> bool {
         !self.config.hidden.iter().any(|h| h == coin.id())
+            && (!self.config.testnet || chains::test_network(coin).is_some())
+    }
+
+    /// Перейти в проверочные сети или обратно: адреса и балансы там другие.
+    pub(crate) fn set_testnet(&mut self, on: bool, cx: &mut Context<Self>) {
+        if self.config.testnet == on {
+            return;
+        }
+        self.config.testnet = on;
+        self.config.save();
+        self.epoch += 1;
+        self.receive_at = None;
+        self.copied = None;
+        self.rebuild_networks(cx);
     }
 
     pub(crate) fn network(&self, coin: Coin) -> Option<&Network> {
@@ -276,6 +302,7 @@ impl WalletWindow {
                 account: None,
                 solana: BTreeMap::new(),
                 balance: Balance::Waiting,
+                progress: Arc::default(),
                 generation: 0,
             })
             .collect();
@@ -313,7 +340,12 @@ impl WalletWindow {
             let req = Request::WalletAccount {
                 id: id.clone(),
                 coin: coin.id().into(),
-                network: "bitcoin".into(),
+                network: if self.config.testnet {
+                    "testnet"
+                } else {
+                    "bitcoin"
+                }
+                .into(),
                 script: chains::script_id(chains::script(coin, &prefs.script)).into(),
                 account,
             };
@@ -364,7 +396,16 @@ impl WalletWindow {
         }
         let key = parse_xpub(account.xpub.as_deref()?).ok()?;
         (0..count)
-            .map(|i| key.address(n.coin, chains::script(n.coin, ""), 0, i).ok())
+            .map(|i| {
+                key.address_on(
+                    n.coin,
+                    chains::script(n.coin, ""),
+                    0,
+                    i,
+                    self.config.testnet,
+                )
+                .ok()
+            })
             .collect()
     }
 
@@ -402,15 +443,18 @@ impl WalletWindow {
             }
         };
         let kind = chains::script(coin, &self.config.coin(&id, coin.id()).script);
+        let test = self.config.testnet;
         let server = self
             .config
             .servers
-            .get(coin.id())
+            .get(&chains::server_key(coin, test))
             .cloned()
-            .unwrap_or_else(|| chains::default_server(coin).into());
+            .unwrap_or_else(|| chains::default_server(coin, test).into());
         let mut generation = 0;
+        let progress: Arc<chains::Progress> = Arc::default();
         if let Some(n) = self.network_mut(coin) {
             n.balance = Balance::Loading;
+            n.progress = progress.clone();
             generation = n.generation;
         }
         let tor = self.tor.clone();
@@ -420,11 +464,15 @@ impl WalletWindow {
                 .background_spawn(async move {
                     chains::find(
                         &|key| tor.agent(key),
-                        &server,
-                        coin,
-                        kind,
-                        account.xpub.as_deref(),
-                        &addresses,
+                        &chains::Query {
+                            server: &server,
+                            coin,
+                            kind,
+                            test,
+                            xpub: account.xpub.as_deref(),
+                            addresses: &addresses,
+                        },
+                        &progress,
                     )
                 })
                 .await;

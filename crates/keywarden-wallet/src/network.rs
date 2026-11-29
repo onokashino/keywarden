@@ -23,11 +23,13 @@ impl WalletWindow {
             (_, Script::Nested) => Some("Nested SegWit"),
             (_, Script::Legacy) => Some("Legacy"),
         };
+        let net = chains::test_network(n.coin).filter(|_| self.config.testnet);
         let sub = match &n.account {
-            Some(Ok(a)) => match kind {
-                Some(k) => format!("m/{} · {k}", a.path),
-                None => format!("m/{}", a.path),
-            },
+            Some(Ok(a)) => [net, Some(&format!("m/{}", a.path)[..]), kind]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
             Some(Err(e)) => e.clone(),
             None => String::new(),
         };
@@ -37,7 +39,10 @@ impl WalletWindow {
                 "…".into(),
                 Some((
                     theme.muted_foreground,
-                    tr!("спрашиваю сеть через Tor").into(),
+                    match n.progress.load(std::sync::atomic::Ordering::Relaxed) {
+                        0 => tr!("спрашиваю сеть через Tor").into(),
+                        done => tr!("проверено адресов: {n}", n = done),
+                    },
                 )),
             ),
             Balance::Waiting => (
@@ -361,6 +366,52 @@ impl WalletWindow {
         )
     }
 
+    /// Кран проверочной сети. Раздать монеты из самого кошелька нельзя: все краны просят
+    /// капчу или вход, поэтому кнопка копирует адрес и открывает сайт крана.
+    fn faucet_panel(&self, n: &Network, url: &'static str, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let host = url
+            .trim_start_matches("https://")
+            .split('/')
+            .next()
+            .unwrap_or(url)
+            .to_string();
+        let address = self.receive(n);
+        ui::panel(&theme)
+            .child(ui::section(
+                tr!("Тестовые монеты"),
+                tr!("Кран раздаёт их бесплатно. Сайт откроется в обычном браузере, не через Tor"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Кран"),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(host),
+                    )
+                    .child(
+                        Button::new("faucet")
+                            .outline()
+                            .icon(IconName::ExternalLink)
+                            .label(tr!("Скопировать адрес и открыть"))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(a) = address.clone() {
+                                    this.copy(a, cx);
+                                }
+                                cx.open_url(url);
+                            })),
+                    ),
+                &theme,
+            ))
+    }
+
     fn params_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let id = self.selected.as_deref().unwrap_or_default();
@@ -440,7 +491,11 @@ impl WalletWindow {
         };
         let ok = matches!(n.account, Some(Ok(_)));
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
+        let faucet = chains::faucet(n.coin).filter(|_| ok && self.config.testnet);
         base.child(self.hero(n, &theme).flex_shrink_0())
+            .when_some(faucet, |d, url| {
+                d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
+            })
             .when(ok, |d| {
                 d.child(self.receive_panel(n, cx).flex_shrink_0())
                     .child(self.addresses_panel(n, cx).flex_shrink_0())

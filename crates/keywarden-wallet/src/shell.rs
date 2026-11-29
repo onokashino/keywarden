@@ -73,9 +73,10 @@ impl WalletWindow {
     /// Сумма для показа: в режиме «скрывать балансы» точки вместо цифр.
     pub(crate) fn money(&self, units: u128, coin: Coin) -> String {
         if self.config.hide_balances {
-            format!("•••• {}", chains::symbol(coin))
+            let t = if self.config.testnet { "t" } else { "" };
+            format!("•••• {t}{}", chains::symbol(coin))
         } else {
-            chains::amount(units, coin)
+            chains::amount(units, coin, self.config.testnet)
         }
     }
 
@@ -295,6 +296,10 @@ impl WalletWindow {
                 .child(div().min_w_0().truncate().child(here))
             })
             .child(div().flex_1())
+            // проверочные сети должны быть видны с любого экрана: монеты там не настоящие
+            .when(self.config.testnet, |d| {
+                d.child(ui::badge(tr!("проверочные сети"), theme.warning))
+            })
             .child(
                 Button::new("eye")
                     .ghost()
@@ -397,7 +402,10 @@ impl WalletWindow {
                                     .truncate()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(chains::symbol(coin)),
+                                    .child(match chains::test_network(coin) {
+                                        Some(net) if self.config.testnet => net,
+                                        _ => chains::symbol(coin),
+                                    }),
                             ),
                     )
                     .child(self.balance_cell(n, &theme))
@@ -576,6 +584,9 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &ToggleBalances, _, cx| this.toggle_balances(cx)))
             .on_action(cx.listener(|this, _: &ShowSeed, w, cx| this.open_seed(w, cx)))
             .on_action(cx.listener(|this, _: &Confirm, w, cx| this.confirm(w, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {
+                this.set_testnet(!this.config.testnet, cx)
+            }))
             .size_full()
             .bg(theme.background)
             .text_color(theme.foreground)
