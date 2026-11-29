@@ -68,7 +68,7 @@ impl WalletWindow {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(n.coin.label()),
                             )
-                            // какая это сеть: основная или проверочная (и какая именно)
+                            // какая это сеть: основная или тестовая (и какая именно)
                             .child(match net {
                                 Some(name) => ui::badge(name, theme.warning),
                                 None => ui::badge(tr!("основная сеть"), theme.success),
@@ -543,7 +543,7 @@ impl WalletWindow {
         )
     }
 
-    /// Кран проверочной сети. Раздать монеты из самого кошелька нельзя: все краны просят
+    /// Кран тестовой сети. Раздать монеты из самого кошелька нельзя: все краны просят
     /// капчу или вход, поэтому кнопка копирует адрес и открывает сайт крана.
     fn faucet_panel(&self, n: &Network, url: &'static str, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();

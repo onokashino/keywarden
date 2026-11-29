@@ -460,7 +460,7 @@ pub struct Token {
     pub contract: &'static str,
 }
 
-/// Токены, которые кошелёк и Keywarden называют по имени. `test`: проверочная сеть Nile.
+/// Токены, которые кошелёк и Keywarden называют по имени. `test`: тестовая сеть Nile.
 pub fn tokens(test: bool) -> &'static [Token] {
     const MAIN: &[Token] = &[
         Token {
@@ -600,7 +600,7 @@ mod tests {
         );
         let known = token_by_contract(false, &t.contract).unwrap();
         assert_eq!((known.symbol, known.decimals), ("USDT", 6));
-        // тот же контракт в проверочной сети не известен
+        // тот же контракт в тестовой сети не известен
         assert!(token_by_contract(true, &t.contract).is_none());
         assert!(t.sign(&[3; 32]).is_ok() && t.sign(&[4; 32]).is_err());
     }

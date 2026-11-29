@@ -452,7 +452,7 @@ pub enum Request {
     EvmSign {
         id: String,
         coin: String,
-        /// проверочная сеть (Sepolia, BSC Testnet)
+        /// тестовая сеть (Sepolia, BSC Testnet)
         #[serde(default)]
         test: bool,
         #[serde(default)]
@@ -465,7 +465,7 @@ pub enum Request {
     /// транзакции в hex. Подписывается только простой перевод монеты сети.
     SolSign {
         id: String,
-        /// проверочная сеть (Devnet): влияет только на то, как назвать монету
+        /// тестовая сеть (Devnet): влияет только на то, как назвать монету
         #[serde(default)]
         test: bool,
         #[serde(default)]
@@ -476,7 +476,7 @@ pub enum Request {
     /// транзакции (raw_data) в hex. Подписывается только простой перевод монеты сети.
     TronSign {
         id: String,
-        /// проверочная сеть (Nile): влияет только на то, как назвать монету
+        /// тестовая сеть (Nile): влияет только на то, как назвать монету
         #[serde(default)]
         test: bool,
         #[serde(default)]

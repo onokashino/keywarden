@@ -335,8 +335,8 @@ fn pubkey_address(coin: Coin, script: Script, pk: &k256::PublicKey) -> Result<St
     pubkey_address_on(coin, script, pk, false)
 }
 
-/// `test`: вид адреса проверочной сети. Он свой только у Bitcoin, Litecoin и Dogecoin;
-/// у остальных сетей адреса в проверочной и настоящей сети одинаковые.
+/// `test`: вид адреса тестовой сети. Он свой только у Bitcoin, Litecoin и Dogecoin;
+/// у остальных сетей адреса в тестовой и настоящей сети одинаковые.
 fn pubkey_address_on(
     coin: Coin,
     script: Script,
@@ -475,7 +475,7 @@ pub fn parse_xpub(text: &str) -> Result<Xpub, String> {
         return Err(crate::tr!("не похоже на xpub: неверная длина").into());
     }
     let (coin, script) = match u32::from_be_bytes(b[..4].try_into().expect("4")) {
-        // xpub и tpub (проверочные сети): сам ключ от сети не зависит
+        // xpub и tpub (тестовые сети): сам ключ от сети не зависит
         0x0488_B21E | 0x0435_87CF => (Coin::Btc, None),
         0x049D_7CB2 => (Coin::Btc, Some(Script::Nested)),
         0x04B2_4746 => (Coin::Btc, Some(Script::Segwit)),
@@ -511,7 +511,7 @@ impl Xpub {
         self.address_on(coin, script, change, index, false)
     }
 
-    /// То же для проверочной сети (`test`): у Bitcoin, Litecoin и Dogecoin там свой вид адреса.
+    /// То же для тестовой сети (`test`): у Bitcoin, Litecoin и Dogecoin там свой вид адреса.
     pub fn address_on(
         &self,
         coin: Coin,
@@ -863,7 +863,7 @@ mod tests {
             script_address(Coin::Btc, false, &spk).as_deref(),
             Some("bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu")
         );
-        // тот же скрипт в Litecoin и её проверочной сети: другая запись адреса
+        // тот же скрипт в Litecoin и её тестовой сети: другая запись адреса
         let ltc = script_address(Coin::Ltc, false, &spk).unwrap();
         assert!(ltc.starts_with("ltc1q"), "{ltc}");
         assert_eq!(address_script(Coin::Ltc, false, &ltc).unwrap(), spk);

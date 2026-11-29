@@ -222,7 +222,7 @@
   "транзакция просит подпись, которая не закрепляет получателей": "the transaction asks for a signature that does not fix the recipients",
   "фразы Electrum пока не поддерживаются": "Electrum phrases are not supported yet",
   "это не запись кошелька": "this is not a wallet entry",
-  "у этой сети одна проверочная сеть: testnet": "this network has a single test network: testnet",
+  "у этой сети одна тестовая сеть: testnet": "this network has a single test network: testnet",
   "Скопировано, но база закрыта: в истории генератора пароль не сохранён": "Copied, but the vault is locked: the password was not saved in the generator history",
   "это одна и та же запись": "this is the same entry",
   "у записи уже есть 2FA: сначала отделите или уберите её": "the entry already has 2FA: detach or remove it first",

@@ -73,7 +73,7 @@ pub(crate) fn advice_for(f: &Facts) -> Vec<Advice> {
             "testnet".into(),
             IconName::Info,
             true,
-            tr!("Вы в проверочных сетях"),
+            tr!("Вы в тестовых сетях"),
             tr!("Монеты здесь не настоящие. Адреса отличаются от адресов настоящих сетей"),
             Some((tr!("К настоящим сетям"), Act::MainNetworks)),
             true,

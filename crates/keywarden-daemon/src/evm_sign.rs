@@ -15,7 +15,7 @@ fn invalid(message: impl Into<String>) -> Response {
     Response::error(ErrorCode::Invalid, message)
 }
 
-/// Название монеты сети: в проверочной сети с приставкой «t».
+/// Название монеты сети: в тестовой сети с приставкой «t».
 fn unit(bnb: bool, test: bool) -> String {
     format!(
         "{}{}",
@@ -178,7 +178,7 @@ mod tests {
 
     #[test]
     fn another_network_is_refused() {
-        // транзакция Ethereum под видом BNB или проверочной сети
+        // транзакция Ethereum под видом BNB или тестовой сети
         assert!(describe(&transfer(), true, false, &[0x11; 20]).is_err());
         assert!(describe(&transfer(), false, true, &[0x11; 20]).is_err());
         let mut sepolia = transfer();

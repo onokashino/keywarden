@@ -114,7 +114,7 @@ fn guides() -> Vec<Guide> {
         },
         Guide {
             icon: IconName::WandSparkles,
-            title: tr!("Проверочные сети"),
+            title: tr!("Тестовые сети"),
             lead: tr!("Копии настоящих сетей, где монеты ничего не стоят"),
             points: vec![
                 tr!("Включаются в настройках или по Ctrl+T"),
@@ -176,7 +176,7 @@ impl WalletWindow {
                     .child(ui::kbd_hint("alt-down", tr!("другой кошелёк")))
                     .child(ui::kbd_hint("ctrl-n", tr!("новый кошелёк")))
                     .child(ui::kbd_hint("ctrl-shift-r", tr!("сид-фраза")))
-                    .child(ui::kbd_hint("ctrl-t", tr!("проверочные сети")))
+                    .child(ui::kbd_hint("ctrl-t", tr!("тестовые сети")))
                     .child(ui::kbd_hint("ctrl-,", tr!("настройки")))
                     .child(ui::kbd_hint("f1", tr!("справка"))),
             );

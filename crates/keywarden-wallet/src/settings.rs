@@ -73,7 +73,7 @@ impl WalletWindow {
         let Page::Settings(form) = &mut self.page else {
             return;
         };
-        // серверы другого режима (настоящие или проверочные сети) остаются как были
+        // серверы другого режима (настоящие или тестовые сети) остаются как были
         let test = self.config.testnet;
         let mut servers = self.config.servers.clone();
         for (coin, input) in &form.servers {
@@ -189,7 +189,7 @@ impl WalletWindow {
         ));
     }
 
-    /// Переключить проверочные сети из настроек: поля серверов у режимов свои.
+    /// Переключить тестовые сети из настроек: поля серверов у режимов свои.
     fn switch_testnet(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.set_testnet(on, cx);
         self.open_settings(window, cx);
@@ -258,7 +258,7 @@ impl WalletWindow {
             );
         let test_panel = ui::panel(&theme)
             .child(ui::section(
-                tr!("Проверочные сети"),
+                tr!("Тестовые сети"),
                 tr!("Для пробы без риска: монеты там ничего не стоят, их бесплатно раздают краны"),
                 &theme,
             ))
@@ -266,7 +266,7 @@ impl WalletWindow {
                 tr!("Режим"),
                 Switch::new("testnet")
                     .checked(self.config.testnet)
-                    .label(tr!("Работать в проверочных сетях"))
+                    .label(tr!("Работать в тестовых сетях"))
                     .on_change(cx.listener(|this, v: &bool, w, cx| this.switch_testnet(*v, w, cx))),
                 &theme,
             ));

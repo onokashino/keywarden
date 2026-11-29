@@ -50,7 +50,7 @@ pub fn many_addresses(coin: Coin) -> bool {
     matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge)
 }
 
-/// Сервер сети по умолчанию. `test`: её проверочная сеть.
+/// Сервер сети по умолчанию. `test`: её тестовая сеть.
 pub fn default_server(coin: Coin, test: bool) -> &'static str {
     match (coin, test) {
         (Coin::Btc, false) => "ssl://electrum.blockstream.info:50002",
@@ -69,7 +69,7 @@ pub fn default_server(coin: Coin, test: bool) -> &'static str {
     }
 }
 
-/// Проверочная сеть монеты: название. У Dogecoin публичного сервера такой сети нет.
+/// Тестовая сеть монеты: название. У Dogecoin публичного сервера такой сети нет.
 pub fn test_network(coin: Coin) -> Option<&'static str> {
     match coin {
         Coin::Btc => Some("Testnet4"),
@@ -82,7 +82,7 @@ pub fn test_network(coin: Coin) -> Option<&'static str> {
     }
 }
 
-/// Кран проверочной сети: сайт, который бесплатно раздаёт её монеты. Все краны просят
+/// Кран тестовой сети: сайт, который бесплатно раздаёт её монеты. Все краны просят
 /// капчу или вход, поэтому раздать монеты из самого кошелька нельзя.
 pub fn faucet(coin: Coin) -> Option<&'static str> {
     match coin {
@@ -96,7 +96,7 @@ pub fn faucet(coin: Coin) -> Option<&'static str> {
     }
 }
 
-/// Ключ настройки «свой сервер»: у проверочной сети он отдельный.
+/// Ключ настройки «свой сервер»: у тестовой сети он отдельный.
 pub fn server_key(coin: Coin, test: bool) -> String {
     if test {
         format!("{}:test", coin.id())
@@ -143,7 +143,7 @@ pub fn server_kind(coin: Coin) -> &'static str {
 }
 
 /// Сумма в целых монетах: не больше восьми знаков после запятой, без хвостовых нулей.
-/// В проверочной сети у названия монеты приставка «t»: эти монеты ничего не стоят.
+/// В тестовой сети у названия монеты приставка «t»: эти монеты ничего не стоят.
 pub fn amount(units: u128, coin: Coin, test: bool) -> String {
     let d = decimals(coin);
     let base = 10u128.pow(d);
@@ -464,7 +464,7 @@ pub struct Query<'a> {
     pub server: &'a str,
     pub coin: Coin,
     pub kind: Script,
-    /// проверочная сеть
+    /// тестовая сеть
     pub test: bool,
     pub xpub: Option<&'a str>,
     pub addresses: &'a [String],

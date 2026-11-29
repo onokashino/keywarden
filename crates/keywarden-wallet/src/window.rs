@@ -334,7 +334,7 @@ impl WalletWindow {
             && (!self.config.testnet || chains::test_network(coin).is_some())
     }
 
-    /// Перейти в проверочные сети или обратно: адреса и балансы там другие.
+    /// Перейти в тестовые сети или обратно: адреса и балансы там другие.
     pub(crate) fn set_testnet(&mut self, on: bool, cx: &mut Context<Self>) {
         if self.config.testnet == on {
             return;

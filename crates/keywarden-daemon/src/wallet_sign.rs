@@ -25,7 +25,7 @@ pub fn parse_network(name: &str) -> Result<Network, String> {
     }
 }
 
-/// Тип монеты в пути для сети семейства Bitcoin (SLIP-44); у проверочных сетей он общий.
+/// Тип монеты в пути для сети семейства Bitcoin (SLIP-44); у тестовых сетей он общий.
 fn slip44(coin: Coin, net: Network) -> u32 {
     match coin {
         _ if net != Network::Bitcoin => 1,
@@ -35,7 +35,7 @@ fn slip44(coin: Coin, net: Network) -> u32 {
     }
 }
 
-/// Как называть монету в окне подтверждения: в проверочной сети с приставкой «t».
+/// Как называть монету в окне подтверждения: в тестовой сети с приставкой «t».
 fn unit(coin: Coin, net: Network) -> String {
     let name = match coin {
         Coin::Ltc => "LTC",
@@ -85,11 +85,11 @@ pub fn account_key(
         _ => return Err(tr!("неизвестный вид адреса «{script}»", script = script)),
     };
     let test = net != Network::Bitcoin;
-    // свой тип монеты (1) в проверочной сети только у сетей с обходом адресов; у остальных
+    // свой тип монеты (1) в тестовой сети только у сетей с обходом адресов; у остальных
     // адреса там те же, что и в настоящей
     let own_test_path = test && matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge);
     if test && coin != Coin::Btc && !matches!(net, Network::Testnet) {
-        return Err(tr!("у этой сети одна проверочная сеть: testnet").into());
+        return Err(tr!("у этой сети одна тестовая сеть: testnet").into());
     }
     let mut first = wallet_derive::default_path(coin, script, account, 0);
     if own_test_path {
@@ -122,7 +122,7 @@ pub fn account_key(
         } else if coin != Coin::Btc {
             wallet_derive::parse_xpub(&xpub.to_string())?.address_on(coin, script, 0, 0, true)?
         } else {
-            // у Bitcoin несколько проверочных сетей со своими видами адреса (regtest)
+            // у Bitcoin несколько тестовых сетей со своими видами адреса (regtest)
             let zero = ChildNumber::Normal { index: 0 };
             let key = xpub
                 .derive_pub(&secp, &[zero, zero])
@@ -435,7 +435,7 @@ impl Daemon {
             _ => return Err(invalid(tr!("отправка в этой сети пока не поддерживается"))),
         };
         if coin != Coin::Btc && !matches!(net, Network::Bitcoin | Network::Testnet) {
-            return Err(invalid(tr!("у этой сети одна проверочная сеть: testnet")));
+            return Err(invalid(tr!("у этой сети одна тестовая сеть: testnet")));
         }
         let mut psbt: Psbt = psbt
             .trim()
@@ -692,11 +692,11 @@ mod tests {
             )
         );
         assert_eq!(a.address, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
-        // проверочная сеть: свой тип монеты и свой вид адреса
+        // тестовая сеть: свой тип монеты и свой вид адреса
         let t = account_key(&seed, Coin::Btc, Network::Testnet, "segwit", 0).unwrap();
         assert_eq!(t.path, "84'/1'/0'");
         assert!(t.address.starts_with("tb1q"), "{}", t.address);
-        // у Ethereum адрес в проверочной сети тот же, что в настоящей
+        // у Ethereum адрес в тестовой сети тот же, что в настоящей
         let main = account_key(&seed, Coin::Eth, Network::Bitcoin, "segwit", 0).unwrap();
         let test = account_key(&seed, Coin::Eth, Network::Testnet, "segwit", 0).unwrap();
         assert_eq!(main.address, test.address);
@@ -704,7 +704,7 @@ mod tests {
         let l = account_key(&seed, Coin::Ltc, Network::Testnet, "segwit", 0).unwrap();
         assert_eq!(l.path, "84'/1'/0'");
         assert!(l.address.starts_with("tltc1q"), "{}", l.address);
-        // тот же ключ, что у Bitcoin в проверочной сети: путь один и тот же
+        // тот же ключ, что у Bitcoin в тестовой сети: путь один и тот же
         assert_eq!(
             wallet_derive::parse_xpub(l.xpub.as_deref().unwrap())
                 .unwrap()
@@ -1009,7 +1009,7 @@ mod tests {
         // ключи Bitcoin под видом Litecoin и наоборот не подписываются
         assert!(review_coin(&build("0"), &m, Network::Bitcoin, Coin::Ltc).is_err());
         assert!(review_coin(&build("2"), &m, Network::Bitcoin, Coin::Btc).is_err());
-        // в проверочной сети путь общий, а адрес и название монеты свои
+        // в тестовой сети путь общий, а адрес и название монеты свои
         let t = review_coin(&build("1"), &m, Network::Testnet, Coin::Ltc).unwrap();
         assert!(
             t.recipients[0].0.starts_with("tltc1q"),

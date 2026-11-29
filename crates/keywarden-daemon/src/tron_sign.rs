@@ -240,7 +240,7 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("30 TRX"), "{text}");
-        // в проверочной сети этот контракт не известен: имя не показывается
+        // в тестовой сети этот контракт не известен: имя не показывается
         let text = describe(&Action::Token(t), true);
         assert!(
             text.contains("12500000") && !text.contains("USDT"),

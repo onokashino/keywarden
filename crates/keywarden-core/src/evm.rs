@@ -37,7 +37,7 @@ pub struct Token {
     pub contract: &'static str,
 }
 
-/// Номера сетей: Ethereum, BNB Smart Chain и их проверочные сети (Sepolia, BSC Testnet).
+/// Номера сетей: Ethereum, BNB Smart Chain и их тестовые сети (Sepolia, BSC Testnet).
 pub fn chain_id(bnb: bool, test: bool) -> u64 {
     match (bnb, test) {
         (false, false) => 1,

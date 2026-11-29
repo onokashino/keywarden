@@ -21,7 +21,7 @@ const PREFIX: &str = "contact:";
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Contact {
-    /// сеть: id монеты, в проверочной сети с буквой t впереди (адреса там другие)
+    /// сеть: id монеты, в тестовой сети с буквой t впереди (адреса там другие)
     pub net: String,
     pub name: String,
     pub address: String,
