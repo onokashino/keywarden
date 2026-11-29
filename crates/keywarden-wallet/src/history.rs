@@ -251,9 +251,67 @@ pub fn links(history: &[Entry]) -> Links {
     out
 }
 
+/// Одно событие графа: транзакция и дорожки адресов, которых она коснулась.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GraphRow {
+    pub txid: String,
+    pub height: i32,
+    pub delta: i64,
+    /// номера дорожек: куда пришло и откуда ушло
+    pub received: Vec<usize>,
+    pub spent: Vec<usize>,
+    /// дорожки, которые эта транзакция показала наблюдателю вместе (траты и сдача)
+    pub together: Vec<usize>,
+}
+
+/// Граф связей для рисования: дорожка на адрес, события сверху вниз от старых к новым.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Graph {
+    /// адрес и номер его группы; `None`: ни с чем не связан
+    pub lanes: Vec<(Place, Option<usize>)>,
+    pub rows: Vec<GraphRow>,
+}
+
+/// Разложить историю по дорожкам. Адреса одной группы стоят рядом, одиночные в конце.
+pub fn graph(history: &[Entry], links: &Links) -> Graph {
+    let mut lanes: Vec<(Place, Option<usize>)> = vec![];
+    for (i, group) in links.groups.iter().enumerate() {
+        lanes.extend(group.iter().map(|p| (*p, Some(i))));
+    }
+    lanes.extend(links.alone.iter().map(|p| (*p, None)));
+    let at: HashMap<Place, usize> = lanes.iter().enumerate().map(|(i, l)| (l.0, i)).collect();
+    let pick = |places: &[Place]| -> Vec<usize> {
+        let mut v: Vec<usize> = places.iter().filter_map(|p| at.get(p).copied()).collect();
+        v.sort_unstable();
+        v.dedup();
+        v
+    };
+    let mut order: Vec<&Entry> = history.iter().collect();
+    order.sort_by_key(|e| if e.height <= 0 { i32::MAX } else { e.height });
+    let rows = order
+        .into_iter()
+        .map(|e| {
+            let mut shown: Vec<Place> = vec![];
+            if !e.spent.is_empty() {
+                shown.extend(&e.spent);
+                shown.extend(e.received.iter().filter(|p| p.0 == 1));
+            }
+            GraphRow {
+                txid: e.txid.clone(),
+                height: e.height,
+                delta: e.delta,
+                received: pick(&e.received),
+                spent: pick(&e.spent),
+                together: pick(&shown),
+            }
+        })
+        .collect();
+    Graph { lanes, rows }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Links, entries, links};
+    use super::{Entry, Links, entries, graph, links};
     use bitcoin::absolute::LockTime;
     use bitcoin::transaction::Version;
     use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
@@ -341,6 +399,33 @@ mod tests {
         assert_eq!(l.joins.len(), 1);
         assert_eq!(l.joins[0].places, [(0, 0), (0, 1), (1, 0)]);
         assert!(l.reused.is_empty());
+    }
+
+    #[test]
+    fn graph_puts_a_group_side_by_side_and_draws_the_joining_transaction() {
+        let h = sample();
+        let g = graph(&h, &links(&h));
+        // группа из трёх адресов рядом, одиночный в конце
+        assert_eq!(
+            g.lanes,
+            [
+                ((0, 0), Some(0)),
+                ((0, 1), Some(0)),
+                ((1, 0), Some(0)),
+                ((0, 2), None)
+            ]
+        );
+        // сверху вниз от старых к новым: три поступления и трата, связавшая дорожки 0, 1 и 2
+        assert_eq!(
+            g.rows
+                .iter()
+                .map(|r| r.received.clone())
+                .collect::<Vec<_>>(),
+            [vec![0], vec![1], vec![3], vec![2]]
+        );
+        assert!(g.rows[..3].iter().all(|r| r.together.is_empty()));
+        assert_eq!(g.rows[3].spent, [0, 1]);
+        assert_eq!(g.rows[3].together, [0, 1, 2]);
     }
 
     #[test]

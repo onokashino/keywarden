@@ -741,7 +741,9 @@ impl WalletWindow {
                 }),
             3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
             3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
-            4 => d.child(self.links_panel(n, cx).flex_shrink_0()),
+            4 => d
+                .children(self.graph_panel(n, cx).map(|p| p.flex_shrink_0()))
+                .child(self.links_panel(n, cx).flex_shrink_0()),
             2 if matches!(coin, Coin::Eth | Coin::Bnb) => {
                 d.child(self.evm_panel(n, cx).flex_shrink_0())
             }

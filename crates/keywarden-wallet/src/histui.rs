@@ -212,6 +212,185 @@ impl WalletWindow {
         )
     }
 
+    /// Граф связей: дорожка на адрес, события сверху вниз. Линия между дорожками это
+    /// транзакция, которая показала адреса вместе; дорожки одного цвета наблюдатель считает
+    /// одним владельцем.
+    pub(crate) fn graph_panel(&self, n: &Network, cx: &mut Context<Self>) -> Option<Div> {
+        const LANES: usize = 16;
+        const ROWS: usize = 40;
+        const LEFT: f32 = 132.;
+        const LANE: f32 = 46.;
+        const ROW: f32 = 30.;
+        const DOT: f32 = 10.;
+        let theme = cx.theme().clone();
+        let Some(Ok(history)) = &n.history else {
+            return None;
+        };
+        let g = history::graph(history, &history::links(history));
+        if g.rows.is_empty() {
+            return None;
+        }
+        // у большого кошелька рисуются последние события и те дорожки, которых они касаются
+        let cut = g.rows.len() > ROWS || g.lanes.len() > LANES;
+        let rows = &g.rows[g.rows.len().saturating_sub(ROWS)..];
+        let mut used: Vec<usize> = rows
+            .iter()
+            .flat_map(|r| r.received.iter().chain(&r.spent).chain(&r.together))
+            .copied()
+            .collect();
+        used.sort_unstable();
+        used.dedup();
+        used.truncate(LANES);
+        let col = |lane: usize| used.iter().position(|l| *l == lane);
+        let palette = [
+            theme.chart_1,
+            theme.chart_2,
+            theme.chart_3,
+            theme.chart_4,
+            theme.chart_5,
+        ];
+        let color = |lane: usize| match g.lanes[lane].1 {
+            Some(group) => palette[group % palette.len()],
+            None => theme.muted_foreground,
+        };
+        let x = |c: usize| LEFT + c as f32 * LANE + LANE / 2.;
+        let y = |r: usize| r as f32 * ROW + ROW / 2.;
+        let bar = |left: f32, top: f32, w: f32, h: f32, color: Hsla| {
+            div()
+                .absolute()
+                .left(px(left))
+                .top(px(top))
+                .w(px(w))
+                .h(px(h))
+                .bg(color)
+        };
+        let mut body = div()
+            .relative()
+            .flex_shrink_0()
+            .w(px(LEFT + used.len() as f32 * LANE + 150.))
+            .h(px(rows.len() as f32 * ROW));
+        // дорожки: от первого события адреса до последнего
+        for (c, lane) in used.iter().enumerate() {
+            let touches = |r: &history::GraphRow| {
+                r.received.contains(lane) || r.spent.contains(lane) || r.together.contains(lane)
+            };
+            let first = rows.iter().position(touches).unwrap_or(0);
+            let last = rows.iter().rposition(touches).unwrap_or(first);
+            body = body.child(bar(
+                x(c) - 1.,
+                y(first),
+                2.,
+                y(last) - y(first),
+                color(*lane).opacity(0.45),
+            ));
+        }
+        for (r, row) in rows.iter().enumerate() {
+            body = body.child(
+                div()
+                    .absolute()
+                    .left(px(16.))
+                    .top(px(y(r) - 8.))
+                    .w(px(LEFT - 24.))
+                    .truncate()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(when(row.height)),
+            );
+            // транзакция, показавшая адреса вместе: линия через их дорожки
+            let cols: Vec<usize> = row.together.iter().filter_map(|l| col(*l)).collect();
+            if let (Some(a), Some(b), true) = (cols.first(), cols.last(), cols.len() > 1) {
+                body = body.child(bar(x(*a), y(r) - 1., x(*b) - x(*a), 2., theme.warning));
+            }
+            let dot = |lane: usize, filled: bool| {
+                let c = col(lane)?;
+                Some(
+                    div()
+                        .absolute()
+                        .left(px(x(c) - DOT / 2.))
+                        .top(px(y(r) - DOT / 2.))
+                        .size(px(DOT))
+                        .rounded_full()
+                        .border_2()
+                        .border_color(color(lane))
+                        .bg(if filled { color(lane) } else { theme.list_even }),
+                )
+            };
+            // кольцо: с адреса ушло; кружок: на адрес пришло
+            body = body
+                .children(row.spent.iter().filter_map(|l| dot(*l, false)))
+                .children(row.received.iter().filter_map(|l| dot(*l, true)))
+                .child(
+                    div()
+                        .absolute()
+                        .left(px(LEFT + used.len() as f32 * LANE + 8.))
+                        .top(px(y(r) - 8.))
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(if row.delta < 0 {
+                            theme.muted_foreground
+                        } else {
+                            theme.success
+                        })
+                        .child(format!(
+                            "{}{}",
+                            if row.delta < 0 { "-" } else { "+" },
+                            self.money(u128::from(row.delta.unsigned_abs()), n.coin)
+                        )),
+                );
+        }
+        let heads = h_flex()
+            .flex_shrink_0()
+            .pl(px(LEFT))
+            .children(used.iter().map(|lane| {
+                div()
+                    .w(px(LANE))
+                    .flex_shrink_0()
+                    .text_center()
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(color(*lane))
+                    .child(place(&g.lanes[*lane].0))
+            }));
+        Some(
+            ui::panel(&theme)
+                .child(ui::section(
+                    tr!("Граф связей"),
+                    tr!(
+                        "Столбец это адрес, события идут сверху вниз. Линия между столбцами: транзакция, после которой их видно вместе"
+                    ),
+                    &theme,
+                ))
+                .child(
+                    v_flex()
+                        .id("links-graph")
+                        .overflow_x_scroll()
+                        .py_3()
+                        .gap_1()
+                        .border_t_1()
+                        .border_color(theme.table_row_border)
+                        .child(heads)
+                        .child(body),
+                )
+                .child(
+                    ui::footer(&theme).child(
+                        div()
+                            .flex_1()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(if cut {
+                                tr!(
+                                    "Показаны последние события. Кружок: поступление, кольцо: трата. Столбцы одного цвета наблюдатель считает одним владельцем, серые ни с чем не связаны"
+                                )
+                            } else {
+                                tr!(
+                                    "Кружок: поступление, кольцо: трата. Столбцы одного цвета наблюдатель считает одним владельцем, серые ни с чем не связаны"
+                                )
+                            }),
+                    ),
+                ),
+        )
+    }
+
     pub(crate) fn links_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let (title, hint) = (

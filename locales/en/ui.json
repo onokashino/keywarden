@@ -717,5 +717,9 @@
   "свой": "custom",
   "по умолчанию": "default",
   "Сменить": "Change",
-  "проверочные сети": "test networks"
+  "проверочные сети": "test networks",
+  "Граф связей": "Link graph",
+  "Столбец это адрес, события идут сверху вниз. Линия между столбцами: транзакция, после которой их видно вместе": "A column is an address, events go top to bottom. A line between columns is a transaction after which they are seen together",
+  "Показаны последние события. Кружок: поступление, кольцо: трата. Столбцы одного цвета наблюдатель считает одним владельцем, серые ни с чем не связаны": "The latest events are shown. Dot: received, ring: spent. Columns of one color look like one owner to an observer, gray ones are linked to nothing",
+  "Кружок: поступление, кольцо: трата. Столбцы одного цвета наблюдатель считает одним владельцем, серые ни с чем не связаны": "Dot: received, ring: spent. Columns of one color look like one owner to an observer, gray ones are linked to nothing"
 }
