@@ -18,6 +18,36 @@ pub fn describe(action: &Action, test: bool) -> String {
     let unit = if test { "tTRX" } else { "TRX" };
     let t = match action {
         Action::Trx(t) => t,
+        Action::Stake(t) => {
+            let amount = format!("{} {unit}", evm::units_text(u128::from(t.amount), 6));
+            let resource = if t.energy {
+                tr!("энергии")
+            } else {
+                tr!("пропускной способности")
+            };
+            let what = match t.kind {
+                tron::StakeKind::Freeze => tr!(
+                    "Заморозить {amount} ради {resource}",
+                    amount = amount,
+                    resource = resource
+                ),
+                tron::StakeKind::Unfreeze => tr!(
+                    "Разморозить {amount} ({resource}): вернутся через 14 дней",
+                    amount = amount,
+                    resource = resource
+                ),
+                tron::StakeKind::Withdraw => {
+                    tr!("Забрать размороженные TRX, срок которых вышел").to_string()
+                }
+            };
+            return [
+                what,
+                tr!("Адрес {from}", from = tron::address_text(&t.from)),
+                // замороженное никуда не уходит: оно остаётся на этом же адресе
+                tr!("Монеты остаются вашими и на этом же адресе").to_string(),
+            ]
+            .join("\n");
+        }
         Action::Token(t) => {
             let what = match tron::token_by_contract(test, &t.contract) {
                 Some(token) => tr!(
@@ -216,5 +246,32 @@ mod tests {
             text.contains("12500000") && !text.contains("USDT"),
             "{text}"
         );
+    }
+
+    #[test]
+    fn staking_is_described_as_staying_on_the_address() {
+        let t = tron::Stake {
+            kind: tron::StakeKind::Freeze,
+            from: [0x41; 21],
+            amount: 100_000_000,
+            energy: true,
+            ref_block_bytes: [1, 2],
+            ref_block_hash: [9; 8],
+            expiration: 2,
+            timestamp: 1,
+        };
+        let text = describe(&Action::Stake(t.clone()), false);
+        assert!(
+            text.contains("100 TRX") && text.contains("остаются вашими"),
+            "{text}"
+        );
+        let text = describe(
+            &Action::Stake(tron::Stake {
+                kind: tron::StakeKind::Unfreeze,
+                ..t
+            }),
+            true,
+        );
+        assert!(text.contains("100 tTRX") && text.contains("14"), "{text}");
     }
 }

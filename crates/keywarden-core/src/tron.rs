@@ -293,25 +293,153 @@ impl TokenTransfer {
     }
 }
 
-/// Что просят подписать: перевод монеты сети или перевод токена.
+/// Что делается с замороженными TRX. Заморозка даёт адресу ресурсы сети (энергию или
+/// пропускную способность), за счёт которых переводы не сжигают TRX.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum StakeKind {
+    /// заморозить TRX ради ресурса
+    Freeze,
+    /// начать разморозку: TRX вернутся через срок, заданный сетью (сейчас 14 дней)
+    Unfreeze,
+    /// забрать TRX, срок разморозки которых вышел
+    Withdraw,
+}
+
+/// Операция с замороженными TRX.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stake {
+    pub kind: StakeKind,
+    pub from: [u8; 21],
+    /// сколько sun; у `Withdraw` суммы нет (забирается всё, что созрело)
+    pub amount: u64,
+    /// ресурс: энергия, иначе пропускная способность
+    pub energy: bool,
+    pub ref_block_bytes: [u8; 2],
+    pub ref_block_hash: [u8; 8],
+    pub expiration: u64,
+    pub timestamp: u64,
+}
+
+impl Stake {
+    /// Номер вида операции в сети и название её сообщения.
+    fn contract(kind: StakeKind) -> (u64, &'static str) {
+        match kind {
+            StakeKind::Freeze => (54, "FreezeBalanceV2Contract"),
+            StakeKind::Unfreeze => (55, "UnfreezeBalanceV2Contract"),
+            StakeKind::Withdraw => (56, "WithdrawExpireUnfreezeContract"),
+        }
+    }
+
+    pub fn raw(&self) -> Vec<u8> {
+        let (number, name) = Self::contract(self.kind);
+        let mut body = vec![];
+        bytes_field(1, &self.from, &mut body);
+        if self.kind != StakeKind::Withdraw {
+            int_field(2, self.amount, &mut body);
+            // пропускная способность это значение по умолчанию: в данных его нет
+            if self.energy {
+                int_field(3, 1, &mut body);
+            }
+        }
+        let mut any = vec![];
+        bytes_field(
+            1,
+            format!("type.googleapis.com/protocol.{name}").as_bytes(),
+            &mut any,
+        );
+        bytes_field(2, &body, &mut any);
+        let mut contract = vec![];
+        int_field(1, number, &mut contract);
+        bytes_field(2, &any, &mut contract);
+        let mut raw = vec![];
+        bytes_field(1, &self.ref_block_bytes, &mut raw);
+        bytes_field(4, &self.ref_block_hash, &mut raw);
+        int_field(8, self.expiration, &mut raw);
+        bytes_field(11, &contract, &mut raw);
+        int_field(14, self.timestamp, &mut raw);
+        raw
+    }
+
+    /// Разобрать данные, присланные кошельком. Принимается только то, что собрал бы `raw`.
+    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+        let bad = || crate::tr!("транзакция не разобрана").to_string();
+        let mut t = Self {
+            kind: StakeKind::Freeze,
+            from: [0; 21],
+            amount: 0,
+            energy: false,
+            ref_block_bytes: [0; 2],
+            ref_block_hash: [0; 8],
+            expiration: 0,
+            timestamp: 0,
+        };
+        let mut data = raw;
+        while !data.is_empty() {
+            let (n, v, body) = field(&mut data).ok_or_else(bad)?;
+            match n {
+                1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
+                4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
+                8 => t.expiration = v,
+                14 => t.timestamp = v,
+                11 => {
+                    // вид операции лежит в Contract, её поля глубже
+                    let mut contract = body;
+                    while !contract.is_empty() {
+                        let (n, v, _) = field(&mut contract).ok_or_else(bad)?;
+                        if n == 1 {
+                            t.kind = match v {
+                                54 => StakeKind::Freeze,
+                                55 => StakeKind::Unfreeze,
+                                56 => StakeKind::Withdraw,
+                                _ => return Err(bad()),
+                            };
+                        }
+                    }
+                    let mut fields = inner(body).and_then(inner).ok_or_else(bad)?;
+                    while !fields.is_empty() {
+                        let (n, v, body) = field(&mut fields).ok_or_else(bad)?;
+                        match n {
+                            1 => t.from = body.try_into().map_err(|_| bad())?,
+                            2 => t.amount = v,
+                            3 => t.energy = v == 1,
+                            _ => return Err(bad()),
+                        }
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if t.raw() != raw {
+            return Err(bad());
+        }
+        Ok(t)
+    }
+}
+
+/// Что просят подписать: перевод монеты сети, перевод токена или операцию с заморозкой.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Trx(Transfer),
     Token(TokenTransfer),
+    Stake(Stake),
 }
 
 impl Action {
     pub fn parse(raw: &[u8]) -> Result<Self, String> {
-        match Transfer::parse(raw) {
-            Ok(t) => Ok(Self::Trx(t)),
-            Err(_) => TokenTransfer::parse(raw).map(Self::Token),
+        if let Ok(t) = Transfer::parse(raw) {
+            return Ok(Self::Trx(t));
         }
+        if let Ok(t) = Stake::parse(raw) {
+            return Ok(Self::Stake(t));
+        }
+        TokenTransfer::parse(raw).map(Self::Token)
     }
 
     pub fn from(&self) -> &[u8; 21] {
         match self {
             Self::Trx(t) => &t.from,
             Self::Token(t) => &t.from,
+            Self::Stake(t) => &t.from,
         }
     }
 
@@ -319,6 +447,7 @@ impl Action {
         match self {
             Self::Trx(t) => t.sign(secret),
             Self::Token(t) => t.sign(secret),
+            Self::Stake(t) => sign_raw(&t.raw(), &t.from, secret),
         }
     }
 }
@@ -489,5 +618,38 @@ mod tests {
         assert!(Action::parse(&approve).is_err());
         // обрезанные данные
         assert!(Action::parse(&raw[..raw.len() - 2]).is_err());
+    }
+
+    #[test]
+    fn staking_operations_roundtrip() {
+        let base = Stake {
+            kind: StakeKind::Freeze,
+            from: address_of(&[3; 32]).unwrap(),
+            amount: 100_000_000,
+            energy: true,
+            ref_block_bytes: [0x12, 0x34],
+            ref_block_hash: [9; 8],
+            expiration: 1_800_000_060_000,
+            timestamp: 1_800_000_000_000,
+        };
+        for kind in [StakeKind::Freeze, StakeKind::Unfreeze, StakeKind::Withdraw] {
+            for energy in [true, false] {
+                let mut t = Stake {
+                    kind,
+                    energy,
+                    ..base.clone()
+                };
+                // у «забрать» нет ни суммы, ни ресурса
+                if kind == StakeKind::Withdraw {
+                    t.amount = 0;
+                    t.energy = false;
+                }
+                assert_eq!(Action::parse(&t.raw()).unwrap(), Action::Stake(t.clone()));
+                assert!(Action::Stake(t).sign(&[3; 32]).is_ok());
+            }
+        }
+        // заморозку не спутать с переводом: это разные операции с разным разбором
+        assert!(Transfer::parse(&base.raw()).is_err());
+        assert!(Stake::parse(&transfer().raw()).is_err());
     }
 }

@@ -239,5 +239,12 @@
   "сумма в транзакции больше, чем бывает": "the amount in the transaction is larger than possible",
   "Всего спишется до {spend}": "Total leaving the wallet: up to {spend}",
   "перевод с адреса, которого нет в этом кошельке": "a transfer from an address that is not in this wallet",
-  "Комиссию сеть спишет сама: обычно до 1.1 {unit}": "The network takes the fee itself: usually up to 1.1 {unit}"
+  "Комиссию сеть спишет сама: обычно до 1.1 {unit}": "The network takes the fee itself: usually up to 1.1 {unit}",
+  "энергии": "energy",
+  "пропускной способности": "bandwidth",
+  "Заморозить {amount} ради {resource}": "Freeze {amount} for {resource}",
+  "Разморозить {amount} ({resource}): вернутся через 14 дней": "Unfreeze {amount} ({resource}): they return in 14 days",
+  "Забрать размороженные TRX, срок которых вышел": "Withdraw unfrozen TRX whose waiting period is over",
+  "Адрес {from}": "Address {from}",
+  "Монеты остаются вашими и на этом же адресе": "The coins stay yours and on this same address"
 }
