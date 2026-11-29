@@ -576,5 +576,7 @@
   "Скопированные раньше пароли. Хранятся в базе, а не в буфере": "Passwords copied earlier. Kept in the vault, not in the clipboard",
   "Очистить": "Clear",
   "Буфер очистится сам, а пароль останется в истории": "The clipboard clears itself, the password stays in history",
-  "История · {n}": "History · {n}"
+  "История · {n}": "History · {n}",
+  "сервер Electrum не отвечает": "the Electrum server is not responding",
+  "сервер Electrum прервал обмен": "the Electrum server broke off the exchange"
 }

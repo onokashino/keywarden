@@ -8,6 +8,7 @@ mod advice;
 mod chains;
 mod config;
 mod create;
+mod electrum;
 mod guide;
 mod network;
 mod seed;
@@ -29,6 +30,14 @@ fn main() {
         )
         .with_writer(std::io::stderr)
         .init();
+    // у библиотек TLS включены разные наборы возможностей: без явного выбора rustls паникует
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    // --probe СЕТЬ XPUB|АДРЕС [--test] [--server АДРЕС]: спросить баланс без окна и ключей
+    // (проверка связи через Tor и серверов; печатает ответ и время)
+    let args: Vec<String> = std::env::args().collect();
+    if let Some(i) = args.iter().position(|a| a == "--probe") {
+        std::process::exit(probe(&args[i + 1..]));
+    }
     // запросы идут в выбранное хранилище: базу Keywarden или своё
     let own = config::Config::load().storage == "own";
     storage::apply(own);
@@ -47,5 +56,68 @@ fn main() {
     // своё хранилище без окна кошелька открытым не оставляем
     if config::Config::load().storage == "own" {
         let _ = keywarden_kit::client::blocking(&keywarden_core::ipc::Request::Lock);
+    }
+}
+
+/// Диагностика сети: баланс по открытому ключу аккаунта или адресу, без окна и без Keywarden.
+fn probe(args: &[String]) -> i32 {
+    use keywarden_core::wallet_derive::Coin;
+    let flag = |name: &str| args.iter().position(|a| a == name);
+    let (Some(coin), Some(what)) = (
+        args.first()
+            .and_then(|id| Coin::ALL.into_iter().find(|c| c.id() == id)),
+        args.get(1),
+    ) else {
+        eprintln!(
+            "keywarden-wallet --probe btc|ltc|doge|eth|bnb|sol|tron XPUB|ADDRESS [--test] [--server URL]"
+        );
+        return 2;
+    };
+    let test = flag("--test").is_some();
+    let server = flag("--server")
+        .and_then(|i| args.get(i + 1).cloned())
+        .unwrap_or_else(|| chains::default_server(coin, test).into());
+    let tor = tor::Tor::start();
+    let started = std::time::Instant::now();
+    while !tor.ready() {
+        if let tor::Status::Failed(e) = tor.status() {
+            eprintln!("Tor: {e}");
+            return 1;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(200));
+    }
+    eprintln!("Tor: {:.1} s", started.elapsed().as_secs_f32());
+    let asked = std::time::Instant::now();
+    let many = chains::many_addresses(coin);
+    let addresses = if many { vec![] } else { vec![what.clone()] };
+    let found = chains::find(
+        &*tor,
+        &chains::Query {
+            server: &server,
+            coin,
+            kind: chains::script(coin, ""),
+            test,
+            xpub: many.then_some(what.as_str()),
+            addresses: &addresses,
+        },
+        &chains::Progress::new(0),
+    );
+    match found {
+        Ok(f) => {
+            let used = f.addresses.iter().filter(|a| a.used).count();
+            println!(
+                "{}  {}  addresses: {} checked, {} used  {:.1} s",
+                server,
+                chains::amount(f.units, coin, test),
+                f.addresses.len(),
+                used,
+                asked.elapsed().as_secs_f32()
+            );
+            0
+        }
+        Err(e) => {
+            eprintln!("{server}: {e} ({:.1} s)", asked.elapsed().as_secs_f32());
+            1
+        }
     }
 }

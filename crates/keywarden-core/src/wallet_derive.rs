@@ -513,6 +513,12 @@ impl Xpub {
         if coin == Coin::Sol {
             return Err(crate::tr!("xpub только для сетей на secp256k1").into());
         }
+        let key = self.child(change, index)?;
+        pubkey_address_on(coin, self.script.unwrap_or(script), &key, test)
+    }
+
+    /// Открытый ключ адреса: change (0 приём, 1 сдача) и номер от ключа аккаунта.
+    fn child(&self, change: u32, index: u32) -> Result<k256::PublicKey, String> {
         let mut key = self.key;
         let mut chain = self.chain;
         for step in [change, index] {
@@ -534,7 +540,39 @@ impl Xpub {
                 .map_err(|_| crate::tr!("неудачный шаг деривации: возьмите следующий номер"))?;
             chain.copy_from_slice(&i[32..]);
         }
-        pubkey_address_on(coin, self.script.unwrap_or(script), &key, test)
+        Ok(key)
+    }
+
+    /// Скрипт выхода (scriptPubKey) адреса: по нему о деньгах спрашивают серверы Electrum.
+    /// От сети не зависит: у Bitcoin и Litecoin он устроен одинаково.
+    pub fn script_pubkey(
+        &self,
+        script: Script,
+        change: u32,
+        index: u32,
+    ) -> Result<Vec<u8>, String> {
+        let key = self.child(change, index)?;
+        let h = hash160(key.to_encoded_point(true).as_bytes());
+        let mut out = Vec::with_capacity(25);
+        match self.script.unwrap_or(script) {
+            Script::Segwit => {
+                out.extend_from_slice(&[0x00, 0x14]);
+                out.extend_from_slice(&h);
+            }
+            Script::Nested => {
+                let mut redeem = vec![0x00, 0x14];
+                redeem.extend_from_slice(&h);
+                out.extend_from_slice(&[0xa9, 0x14]);
+                out.extend_from_slice(&hash160(&redeem));
+                out.push(0x87);
+            }
+            Script::Legacy => {
+                out.extend_from_slice(&[0x76, 0xa9, 0x14]);
+                out.extend_from_slice(&h);
+                out.extend_from_slice(&[0x88, 0xac]);
+            }
+        }
+        Ok(out)
     }
 }
 
@@ -722,6 +760,23 @@ mod xpub_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn script_pubkey_matches_the_address() {
+        // BIP84, фраза «abandon ... about»: первый адрес bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu
+        let z = parse_xpub("zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs").unwrap();
+        let hex = |b: Vec<u8>| data_encoding::HEXLOWER.encode(&b);
+        assert_eq!(
+            hex(z.script_pubkey(Script::Segwit, 0, 0).unwrap()),
+            "0014c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e2"
+        );
+        // у xpub без вида адреса вид выбирает вызывающий
+        let x = parse_xpub("xpub6CatWdiZiodmUeTDp8LT5or8nmbKNcuyvz7WyksVFkKB4RHwCD3XyuvPEbvqAQY3rAPshWcMLoP2fMFMKHPJ4ZeZXYVUhLv1VMrjPC7PW6V").unwrap();
+        let legacy = hex(x.script_pubkey(Script::Legacy, 0, 0).unwrap());
+        assert_eq!(legacy, "76a914c0cebcd6c3d3ca8c75dc5ec62ebe55330ef910e288ac");
+        let nested = hex(x.script_pubkey(Script::Nested, 0, 0).unwrap());
+        assert!(nested.starts_with("a914") && nested.ends_with("87") && nested.len() == 46);
+    }
 
     const ABOUT: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 

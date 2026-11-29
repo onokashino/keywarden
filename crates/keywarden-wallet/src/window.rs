@@ -514,7 +514,7 @@ impl WalletWindow {
             let found = cx
                 .background_spawn(async move {
                     chains::find(
-                        &|key| tor.agent(key),
+                        &*tor,
                         &chains::Query {
                             server: &server,
                             coin,

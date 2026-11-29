@@ -75,17 +75,31 @@ impl Tor {
         self.lock().status == Status::Ready
     }
 
-    /// HTTP-клиент, который ходит только через Tor. `None`, пока Tor не поднялся.
-    /// Запросы с разным `isolate` идут разными цепочками и выходят в сеть с разных адресов:
-    /// сервер не может связать их между собой.
-    pub fn agent(&self, isolate: &str) -> Option<ureq::Agent> {
+    /// Вход в Tor для запроса. Запросы с разным `isolate` идут разными цепочками и выходят
+    /// в сеть с разных адресов: сервер не может связать их между собой. `None`, пока Tor
+    /// не поднялся.
+    pub fn socks(&self, isolate: &str) -> Option<Socks> {
+        let s = self.lock();
+        // socks5://kw:ПАРОЛЬ@127.0.0.1:ПОРТ
+        let (pass, addr) = s
+            .proxy
+            .as_deref()?
+            .strip_prefix("socks5://kw:")?
+            .split_once('@')?;
         let mut h = std::collections::hash_map::DefaultHasher::new();
-        isolate.hash(&mut h);
-        let proxy =
-            self.lock()
-                .proxy
-                .as_deref()?
-                .replacen("kw:", &format!("{:016x}:", h.finish()), 1);
+        // «новая личность» меняет имена всех цепочек разом
+        (s.identity, isolate).hash(&mut h);
+        Some(Socks {
+            addr: addr.into(),
+            user: format!("{:016x}", h.finish()),
+            pass: pass.into(),
+        })
+    }
+
+    /// HTTP-клиент, который ходит только через Tor.
+    pub fn agent(&self, isolate: &str) -> Option<ureq::Agent> {
+        let s = self.socks(isolate)?;
+        let proxy = format!("socks5://{}:{}@{}", s.user, s.pass, s.addr);
         Some(
             ureq::AgentBuilder::new()
                 .proxy(ureq::Proxy::new(proxy).ok()?)
@@ -95,6 +109,23 @@ impl Tor {
                 .user_agent("curl/8.5.0")
                 .build(),
         )
+    }
+}
+
+/// Адрес SOCKS встроенного Tor и учётные данные одной цепочки.
+pub struct Socks {
+    pub addr: String,
+    pub user: String,
+    pub pass: String,
+}
+
+impl crate::chains::Net for Tor {
+    fn agent(&self, key: &str) -> Option<ureq::Agent> {
+        Tor::agent(self, key)
+    }
+
+    fn socks(&self, key: &str) -> Option<Socks> {
+        Tor::socks(self, key)
     }
 }
 

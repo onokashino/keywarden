@@ -53,7 +53,7 @@ pub fn many_addresses(coin: Coin) -> bool {
 /// Сервер сети по умолчанию. `test`: её проверочная сеть.
 pub fn default_server(coin: Coin, test: bool) -> &'static str {
     match (coin, test) {
-        (Coin::Btc, false) => "https://blockstream.info/api",
+        (Coin::Btc, false) => "ssl://electrum.blockstream.info:50002",
         (Coin::Btc, true) => "https://blockstream.info/testnet4/api",
         (Coin::Ltc, false) => "https://litecoinspace.org/api",
         (Coin::Ltc, true) => "https://litecoinspace.org/testnet/api",
@@ -107,17 +107,26 @@ pub fn server_key(coin: Coin, test: bool) -> String {
 
 /// Запасной сервер того же вида: только пока человек не указал свой.
 fn spare_server(coin: Coin, test: bool, server: &str) -> Option<&'static str> {
-    (coin == Coin::Btc && server == default_server(coin, test)).then_some(if test {
-        "https://mempool.ninja/testnet4/api"
-    } else {
-        "https://mempool.space/api"
-    })
+    (coin == Coin::Btc && test && server == default_server(coin, test))
+        .then_some("https://mempool.ninja/testnet4/api")
+}
+
+/// Запасной сервер, когда основной по умолчанию не отвечает: обозреватель вместо Electrum.
+pub fn fallback_server(coin: Coin, test: bool, server: &str) -> Option<&'static str> {
+    (server == default_server(coin, test) && crate::electrum::is_electrum(server)).then_some(
+        match (coin, test) {
+            (Coin::Btc, false) => "https://blockstream.info/api",
+            (Coin::Ltc, false) => "https://litecoinspace.org/api",
+            (Coin::Ltc, true) => "https://litecoinspace.org/testnet/api",
+            _ => "https://blockstream.info/testnet4/api",
+        },
+    )
 }
 
 /// Что за сервер нужен сети: подсказка в настройках.
 pub fn server_kind(coin: Coin) -> &'static str {
     match coin {
-        Coin::Btc | Coin::Ltc => "Esplora API",
+        Coin::Btc | Coin::Ltc => "Electrum, Esplora",
         Coin::Doge => "BlockCypher API",
         Coin::Eth | Coin::Bnb => "JSON-RPC",
         Coin::Sol => "Solana RPC",
@@ -254,6 +263,14 @@ fn listed(
 /// Клиент для запроса: разные ключи дают разные цепочки Tor. `None`, если Tor пропал.
 pub type Agents<'a> = &'a (dyn Fn(&str) -> Option<ureq::Agent> + Sync);
 
+/// Выход в сеть. Он один: встроенный Tor.
+pub trait Net: Sync {
+    /// HTTP-клиент через цепочку с ключом `key`
+    fn agent(&self, key: &str) -> Option<ureq::Agent>;
+    /// адрес SOCKS и учётные данные цепочки с ключом `key` (для протоколов помимо HTTP)
+    fn socks(&self, key: &str) -> Option<crate::tor::Socks>;
+}
+
 fn http_error(e: ureq::Error) -> String {
     tracing::debug!("запрос не удался: {e}");
     match e {
@@ -374,7 +391,12 @@ pub struct Query<'a> {
 /// Балансы кошелька в сети. Сети с обходом адресов считают их из `xpub`, остальным
 /// адреса передаются списком. О каждом адресе сервер спрашивается отдельной цепочкой Tor:
 /// связать адреса одного кошелька между собой он не может.
-pub fn find(agents: Agents, q: &Query, done: &Progress) -> Result<Found, String> {
+pub fn find(net: &dyn Net, q: &Query, done: &Progress) -> Result<Found, String> {
+    // адрес вида ssl://узел:порт или tcp://узел:порт: сервер Electrum, один сеанс на весь обход
+    if crate::electrum::is_electrum(q.server) {
+        return crate::electrum::scan(net, q, done);
+    }
+    let agents: Agents = &|key| net.agent(key);
     let Query {
         coin,
         kind,
@@ -545,7 +567,7 @@ mod tests {
 
     #[test]
     fn spare_server_only_for_the_default_one() {
-        assert!(spare_server(Coin::Btc, false, default_server(Coin::Btc, false)).is_some());
+        assert!(spare_server(Coin::Btc, true, default_server(Coin::Btc, true)).is_some());
         assert!(spare_server(Coin::Btc, false, "http://mynode.onion/api").is_none());
         assert!(spare_server(Coin::Ltc, false, default_server(Coin::Ltc, false)).is_none());
     }
