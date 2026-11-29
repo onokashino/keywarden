@@ -404,14 +404,12 @@
   "Импортировать фразу": "Import a phrase",
   "Использованные и ближайшие свободные. Нажатие копирует адрес": "Used addresses and the next free ones. Click to copy an address",
   "К кошельку": "Back to wallet",
-  "КОШЕЛЬКИ": "WALLETS",
   "Ключи и сид-фразы хранит Keywarden. Кошелёк получает их на экран только после PIN или мастер-пароля": "Keywarden keeps the keys and seed phrases. The wallet gets them on screen only after the PIN or master password",
   "Кошелёк выходит в сеть только через Tor. О каждом адресе сервер спрашивается отдельной цепочкой": "The wallet reaches the network only over Tor. Each address is queried over its own circuit",
   "Личность": "Identity",
   "Меняйте, только если кошелёк раньше жил в другой программе с другими настройками": "Change this only if the wallet used to live in another app with different settings",
   "На бумагу, по порядку. Кто знает эти слова, тот владеет деньгами": "On paper, in order. Whoever knows these words owns the money",
   "Например, Основной": "For example, Main",
-  "Настройки": "Settings",
   "Настройки кошелька": "Wallet settings",
   "Никому не показывайте и не вводите на сайтах: этими словами тратятся деньги": "Show it to no one and never type it on websites: these words spend the money",
   "Новая личность": "New identity",
@@ -460,7 +458,6 @@
   "для получения": "for receiving",
   "использован": "used",
   "не распознана": "not recognised",
-  "нет в кошельке": "not in wallet",
   "свободен": "free",
   "сетей": "networks",
   "сети": "networks",
@@ -478,5 +475,8 @@
   "Для пробы без риска: монеты там ничего не стоят, их бесплатно раздают краны": "For trying things without risk: coins there are worth nothing and faucets give them away",
   "Режим": "Mode",
   "Работать в проверочных сетях": "Work on test networks",
-  "проверено адресов: {n}": "addresses checked: {n}"
+  "проверено адресов: {n}": "addresses checked: {n}",
+  "Получить": "Receive",
+  "Адреса · {n}": "Addresses · {n}",
+  "Скопировать адрес": "Copy address"
 }

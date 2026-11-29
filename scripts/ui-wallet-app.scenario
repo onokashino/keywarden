@@ -1,5 +1,5 @@
-# keywarden-wallet: locked vault, networks and balances over Tor, addresses, settings,
-# new wallet wizard, seed phrase behind the master password.
+# keywarden-wallet: unlock from the wallet, home with network cards, a network page with its
+# tabs, test networks, seed phrase behind the master password, settings, new wallet wizard.
 # Needs internet access: the wallet bootstraps Tor and asks public servers for balances.
 $B/keywarden-wallet 2>>$W/ui.log & UPID=$!
 shot wallet-app-locked 3
@@ -10,21 +10,29 @@ key -k BackSpace
 key t -k Return
 shot wallet-app-empty 2
 $B/kw add --type wallet --title "Основной кошелёк" --field "Seed=legal winner thank year wave sausage worth useful legal winner thank yellow"
+$B/kw add --type wallet --title "Запасной" --field "Seed=letter advice cage absurd amount doctor acoustic avoid letter advice cage above"
 shot wallet-app 3
 shot wallet-app-balances ${TOR_WAIT:-90}
+# a network page: receive, addresses, account
+key -k Return
+shot wallet-app-receive 2
 key -M ctrl c -m ctrl
-shot wallet-app-copied 1
-# Ethereum: one permanent address
-key -k Down -k Down -k Down
-shot wallet-app-eth 2
+key -k Tab
+shot wallet-app-addresses 2
+key -k Tab
+shot wallet-app-account 2
+key -k Escape
+key -k Right -k Right -k Right
 key -M ctrl h -m ctrl
 shot wallet-app-hidden 1
 key -M ctrl h -m ctrl
+sleep 1
 # test networks: other addresses and servers, a faucet card, no Dogecoin
 key -M ctrl t -m ctrl
 shot wallet-app-testnet ${TEST_WAIT:-60}
-key -k Down
-shot wallet-app-testnet-ltc 2
+key -k Return
+shot wallet-app-testnet-faucet 2
+key -k Escape
 key -M ctrl t -m ctrl
 sleep 2
 # seed phrase: asks for the master password first
@@ -36,10 +44,10 @@ key -k Escape
 key -M ctrl , -m ctrl
 shot wallet-app-settings 2
 key -k Escape
-# new wallet: name, phrase to write down
+# new wallet: name, phrase to write down, check of three words
 key -M ctrl n -m ctrl
 sleep 1
-key "Запасной"
+key "Третий"
 shot wallet-app-new 1
 key -k Return
 shot wallet-app-new-write 2

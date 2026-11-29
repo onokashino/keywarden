@@ -471,39 +471,92 @@ impl WalletWindow {
             ))
     }
 
+    /// Страница сети: баланс и вкладки «Получить», «Адреса», «Счёт».
     pub(crate) fn detail(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let base = v_flex()
             .id("detail")
-            .flex_1()
-            .min_w_0()
-            .h_full()
+            .size_full()
             .p_6()
             .gap_5()
-            .overflow_y_scroll();
-        let Some(n) = self.network(self.coin) else {
-            return base.child(
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(tr!("Все сети скрыты. Включите нужные в настройках")),
+            .overflow_y_scroll()
+            .child(
+                h_flex().flex_shrink_0().child(
+                    Button::new("to-home")
+                        .ghost()
+                        .icon(IconName::ArrowLeft)
+                        .label(self.wallet_title())
+                        .on_click(cx.listener(|this, _, _, cx| this.back(cx))),
+                ),
             );
+        let Some(n) = self.network(self.coin) else {
+            return base;
         };
+        let coin = n.coin;
         let ok = matches!(n.account, Some(Ok(_)));
+        let failed = matches!(n.balance, Balance::Failed(_));
+        let base = base.child(
+            h_flex()
+                .flex_shrink_0()
+                .items_start()
+                .gap_3()
+                .child(self.hero(n, &theme).flex_1().min_w_0())
+                .when(failed, |d| {
+                    d.child(
+                        Button::new("retry-hero")
+                            .outline()
+                            .icon(IconName::RefreshCw)
+                            .label(tr!("Повторить"))
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.fetch(coin, true, cx)),
+                            ),
+                    )
+                }),
+        );
+        if !ok {
+            return base;
+        }
+        let used = match &n.balance {
+            Balance::Ready(f) => f.addresses.iter().filter(|a| a.used).count(),
+            _ => 0,
+        };
+        let mut tabs = vec![
+            (Some(IconName::QrCode), tr!("Получить").to_string()),
+            (
+                Some(IconName::List),
+                if used > 0 {
+                    tr!("Адреса · {n}", n = used)
+                } else {
+                    tr!("Адреса").to_string()
+                },
+            ),
+        ];
+        // у Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
+        if coin != Coin::Sol {
+            tabs.push((Some(IconName::SlidersHorizontal), tr!("Счёт").to_string()));
+        }
+        let section = self.section.min(tabs.len() - 1);
+        let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
-        let faucet = chains::faucet(n.coin).filter(|_| ok && self.config.testnet);
-        base.child(self.hero(n, &theme).flex_shrink_0())
-            .when_some(faucet, |d, url| {
-                d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
-            })
-            .when(ok, |d| {
-                d.child(self.receive_panel(n, cx).flex_shrink_0())
-                    .child(self.addresses_panel(n, cx).flex_shrink_0())
-            })
-            // у Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
-            .when(ok && n.coin != Coin::Sol, |d| {
-                d.child(self.params_panel(n, cx).flex_shrink_0())
-            })
-            .child(div().flex_shrink_0().h(px(8.)))
+        base.child(h_flex().flex_shrink_0().child(ui::segmented(
+            "sections",
+            tabs,
+            section,
+            cx,
+            |this, ix, _, cx| {
+                this.section = ix;
+                cx.notify();
+            },
+        )))
+        .map(|d| match section {
+            0 => d
+                .child(self.receive_panel(n, cx).flex_shrink_0())
+                .when_some(faucet, |d, url| {
+                    d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
+                }),
+            1 => d.child(self.addresses_panel(n, cx).flex_shrink_0()),
+            _ => d.child(self.params_panel(n, cx).flex_shrink_0()),
+        })
+        .child(div().flex_shrink_0().h(px(8.)))
     }
 }

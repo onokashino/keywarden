@@ -34,7 +34,9 @@ actions!(
         ToggleBalances,
         ShowSeed,
         Confirm,
-        ToggleTestnet
+        ToggleTestnet,
+        OpenAsset,
+        NextSection
     ]
 );
 pub(crate) const CONTEXT: &str = "Wallet";
@@ -42,6 +44,10 @@ pub(crate) const CONTEXT: &str = "Wallet";
 pub fn bind_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("down", NextNetwork, Some(CONTEXT)),
+        KeyBinding::new("right", NextNetwork, Some(CONTEXT)),
+        KeyBinding::new("left", PrevNetwork, Some(CONTEXT)),
+        KeyBinding::new("enter", OpenAsset, Some(CONTEXT)),
+        KeyBinding::new("tab", NextSection, Some(CONTEXT)),
         KeyBinding::new("up", PrevNetwork, Some(CONTEXT)),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
         KeyBinding::new("alt-down", NextWallet, Some(CONTEXT)),
@@ -107,8 +113,12 @@ pub struct WalletWindow {
     /// кошелёк, который надо открыть, как только он появится в списке (только что создан)
     pub(crate) want: Option<String>,
     pub(crate) networks: Vec<Network>,
-    /// сеть, открытая справа
+    /// сеть под курсором на главной и открытая на странице сети
     pub(crate) coin: Coin,
+    /// открыта страница сети, а не главная с карточками
+    pub(crate) asset: bool,
+    /// вкладка страницы сети: получение, адреса, счёт
+    pub(crate) section: usize,
     /// вкладка списка адресов: 0 приём, 1 сдача
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
@@ -139,6 +149,8 @@ impl WalletWindow {
             want: None,
             networks: vec![],
             coin: Coin::Btc,
+            asset: false,
+            section: 0,
             tab: 0,
             receive_at: None,
             copied: None,
@@ -286,6 +298,7 @@ impl WalletWindow {
         self.epoch += 1;
         self.selected = Some(id);
         self.page = Page::Wallet;
+        self.asset = false;
         self.copied = None;
         self.receive_at = None;
         self.tab = 0;
@@ -584,7 +597,24 @@ impl WalletWindow {
         self.request_account(coin, cx);
     }
 
+    /// Открыть страницу сети.
     pub(crate) fn open_network(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        if self.network(coin).is_some() {
+            self.asset = true;
+            self.section = 0;
+            self.focus_network(coin, cx);
+        }
+    }
+
+    /// Следующая вкладка страницы сети (у Solana вкладки «Счёт» нет).
+    pub(crate) fn step_section(&mut self, cx: &mut Context<Self>) {
+        let count = if self.coin == Coin::Sol { 2 } else { 3 };
+        self.section = (self.section + 1) % count;
+        cx.notify();
+    }
+
+    /// Перевести курсор на сеть: на главной это рамка карточки, на странице сети её смена.
+    pub(crate) fn focus_network(&mut self, coin: Coin, cx: &mut Context<Self>) {
         if self.coin != coin {
             self.coin = coin;
             self.receive_at = None;
@@ -600,7 +630,10 @@ impl WalletWindow {
             return;
         };
         let next = self.networks[(at as isize + by).rem_euclid(n) as usize].coin;
-        self.open_network(next, cx);
+        if next == Coin::Sol {
+            self.section = self.section.min(1);
+        }
+        self.focus_network(next, cx);
     }
 
     pub(crate) fn step_wallet(&mut self, by: isize, cx: &mut Context<Self>) {
@@ -642,6 +675,10 @@ impl WalletWindow {
 
     /// Вернуться к кошельку из настроек, мастера или показа фразы.
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
+        // со страницы сети назад на главную, с остальных страниц к кошельку
+        if matches!(self.page, Page::Wallet) {
+            self.asset = false;
+        }
         self.page = Page::Wallet;
         cx.notify();
     }
