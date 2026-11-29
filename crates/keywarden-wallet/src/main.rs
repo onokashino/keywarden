@@ -1,0 +1,31 @@
+//! keywarden-wallet: кошелёк Bitcoin поверх Keywarden.
+//!
+//! Сид-фразы лежат в базе и из keywardend не выходят: кошелёк получает только открытый ключ
+//! аккаунта (адреса, баланс) и просит демон подписать транзакцию, а тот показывает человеку,
+//! куда и сколько уходит.
+
+mod window;
+
+use gpui_kit::*;
+use keywarden_kit::{assets, theme};
+
+fn main() {
+    keywarden_core::platform::no_core_dumps();
+    tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
+        )
+        .with_writer(std::io::stderr)
+        .init();
+    application().with_assets(assets::AppAssets).run(|cx| {
+        gpui_kit::init(cx);
+        gpui_kit::component::set_locale(keywarden_core::i18n::current());
+        theme::init(cx);
+        open_window(window::options(cx), cx, |_, cx| {
+            cx.new(window::WalletWindow::new)
+        })
+        .expect("не удалось открыть окно");
+        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        cx.activate(true);
+    });
+}

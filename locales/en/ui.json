@@ -369,5 +369,12 @@
   "слабые": "weak",
   "старше года": "older than a year",
   "утечки": "breaches",
-  "Следующий код скопирован, буфер очистится сам": "Next code copied, the clipboard clears itself"
+  "Следующий код скопирован, буфер очистится сам": "Next code copied, the clipboard clears itself",
+  "неожиданный ответ Keywarden": "unexpected reply from Keywarden",
+  "Читаю кошелёк": "Reading the wallet",
+  "Сеть ещё не подключена: баланс и отправка появятся позже": "The network is not connected yet: balance and sending will come later",
+  "Разблокируйте Keywarden: кошелёк берёт ключи из него": "Unlock Keywarden: the wallet takes its keys from it",
+  "Keywarden не отвечает": "Keywarden is not responding",
+  "Кошельков пока нет": "No wallets yet",
+  "Добавьте в Keywarden запись «Криптокошелёк» с сид-фразой, и она появится здесь": "Add a \"Crypto wallet\" entry with a seed phrase in Keywarden and it will show up here"
 }

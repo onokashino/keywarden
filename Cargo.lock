@@ -4657,6 +4657,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "keywarden-wallet"
+version = "0.2.10"
+dependencies = [
+ "gpui-kit",
+ "gpui-kit-assets",
+ "keywarden-core",
+ "keywarden-kit",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "khronos-egl"
 version = "6.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

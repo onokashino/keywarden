@@ -78,7 +78,7 @@ check-cross:
 	  for t in x86_64-pc-windows-gnu aarch64-apple-darwin; do \
 	    cargo clippy -q --target $$t -p keywarden-core -p keywarden-daemon -p keywarden-cli \
 	      -p keywarden-host --all-targets -- -D warnings || exit 1; done; \
-	  cargo clippy -q --target x86_64-pc-windows-gnu -p keywarden-ui --all-targets -- -D warnings'
+	  cargo clippy -q --target x86_64-pc-windows-gnu -p keywarden-ui -p keywarden-wallet --all-targets -- -D warnings'
 
 # daemon and kw for Windows under Wine: named pipe, unlock, write, lock
 e2e-wine:
