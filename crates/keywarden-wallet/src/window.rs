@@ -682,7 +682,7 @@ impl WalletWindow {
         if section == 2 {
             if matches!(self.coin, Coin::Eth | Coin::Bnb) {
                 self.open_evm(window, cx);
-            } else if self.coin == Coin::Sol {
+            } else if matches!(self.coin, Coin::Sol | Coin::Tron) {
                 self.open_acct(window, cx);
             } else {
                 self.open_send(window, cx);

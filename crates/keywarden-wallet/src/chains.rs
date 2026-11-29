@@ -47,10 +47,8 @@ pub fn script_id(s: Script) -> &'static str {
 
 /// Сети, из которых кошелёк уже умеет отправлять: их переводы Keywarden проверяет сам.
 pub fn sendable(coin: Coin) -> bool {
-    matches!(
-        coin,
-        Coin::Btc | Coin::Ltc | Coin::Eth | Coin::Bnb | Coin::Sol
-    )
+    // у Dogecoin нет проверочной сети, на которой перевод можно обкатать без денег
+    coin != Coin::Doge
 }
 
 /// У этих сетей каждый платёж идёт на новый адрес, а баланс собирается обходом адресов.
@@ -382,6 +380,11 @@ fn post(agents: Agents, key: &str, url: &str, body: Value) -> Result<Value, Stri
     attempt(agents, circuit(key, url), |a| {
         a.post(url).send_json(body.clone())
     })
+}
+
+/// Запрос с телом JSON к серверу сети (TRON): ответ как есть.
+pub fn post_json(net: &dyn Net, key: &str, url: &str, body: Value) -> Result<Value, String> {
+    post(&|k| net.agent(k), key, url, body)
 }
 
 /// Запрос JSON-RPC (Ethereum, BNB): ответ это поле `result`, ошибка сети приходит словами.

@@ -1,4 +1,5 @@
-//! Вкладка «Отправить» у сетей с простым переводом монеты со счёта (Solana): адрес и сумма.
+//! Вкладка «Отправить» у сетей с простым переводом монеты со счёта (Solana, TRON): адрес и
+//! сумма.
 //! Кошелёк готовит перевод, Keywarden разбирает его сам, показывает в своём окне и
 //! подписывает, кошелёк отправляет подписанное в сеть.
 
@@ -13,9 +14,9 @@ use gpui_kit::*;
 use gpui_kit_assets::IconName;
 use keywarden_core::ipc::{KeySpec, Request, Response};
 use keywarden_core::secret::Secret;
-use keywarden_core::sol;
 use keywarden_core::tr;
 use keywarden_core::wallet_derive::Coin;
+use keywarden_core::{sol, tron};
 use keywarden_kit::client::{self, CallError};
 use keywarden_kit::ui;
 use serde_json::json;
@@ -38,6 +39,61 @@ pub(crate) struct AcctForm {
 /// Знаков после запятой у монеты сети.
 fn decimals(coin: Coin) -> u32 {
     if coin == Coin::Sol { 9 } else { 6 }
+}
+
+/// Запас на комиссию TRON, sun: сколько сеть спишет, зависит от ресурсов адреса и заранее
+/// точно не известно. С таким запасом перевод проходит и на новый адрес.
+const TRON_RESERVE: u64 = 1_100_000;
+
+/// Сколько уйдёт на комиссию сверх суммы (у TRON это верхняя оценка).
+fn fee(coin: Coin) -> u64 {
+    if coin == Coin::Sol {
+        sol::FEE
+    } else {
+        TRON_RESERVE
+    }
+}
+
+fn check_address(coin: Coin, text: &str) -> Result<(), String> {
+    if coin == Coin::Sol {
+        sol::parse_address(text).map(|_| ())
+    } else {
+        tron::parse_address(text).map(|_| ())
+    }
+}
+
+/// Перевод TRX: данные транзакции для подписи (hex). Собирает их узел сети, но верить ему
+/// на слово нельзя: ответ разбирается и сверяется с тем, что просили.
+pub(crate) fn tron_raw(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    to: &str,
+    amount: u64,
+) -> Result<String, String> {
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let reply = chains::post_json(
+        net,
+        from,
+        &format!("{}/wallet/createtransaction", server.trim_end_matches('/')),
+        json!({"owner_address": from, "to_address": to, "amount": amount, "visible": true}),
+    )?;
+    if let Some(error) = reply["Error"].as_str() {
+        tracing::debug!("TRON: {error}");
+        return Err(tr!("сеть отклонила запрос: {reason}", reason = error));
+    }
+    let hex = reply["raw_data_hex"].as_str().ok_or_else(bad)?;
+    let raw = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(hex.as_bytes())
+        .map_err(|_| bad())?;
+    let t = tron::Transfer::parse(&raw)?;
+    if t.from != tron::parse_address(from)?
+        || t.to != tron::parse_address(to)?
+        || t.amount != amount
+    {
+        return Err(tr!("сервер собрал не тот перевод: отправка остановлена").into());
+    }
+    Ok(hex.to_lowercase())
 }
 
 /// Перевод SOL: сообщение для подписи (hex). Спрашивает у сети недавний блок.
@@ -173,9 +229,9 @@ impl WalletWindow {
             return None;
         }
         Some((|| {
-            sol::parse_address(&to)?;
+            check_address(self.coin, &to)?;
             let short = || tr!("не хватает средств вместе с комиссией").to_string();
-            let fee = u128::from(sol::FEE);
+            let fee = u128::from(fee(self.coin));
             let value = if form.all {
                 balance
                     .checked_sub(fee)
@@ -201,16 +257,23 @@ impl WalletWindow {
             Some(Err(e)) => return self.acct_fail(e, cx),
             None => return self.acct_fail(tr!("Укажите адрес и сумму").into(), cx),
         };
-        let (server, tor, from, epoch) = (
+        let (server, tor, from, epoch, coin) = (
             self.acct_server(),
             self.tor.clone(),
             form.from.clone(),
             self.epoch,
+            self.coin,
         );
         self.acct_stage(Stage::Busy(tr!("Собираю перевод").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let message = cx
-                .background_spawn(async move { sol_message(&*tor, &server, &from, &to, value) })
+                .background_spawn(async move {
+                    if coin == Coin::Sol {
+                        sol_message(&*tor, &server, &from, &to, value)
+                    } else {
+                        tron_raw(&*tor, &server, &from, &to, value)
+                    }
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.epoch != epoch {
@@ -228,12 +291,22 @@ impl WalletWindow {
         let (Some(id), Some(form)) = (self.selected.clone(), &self.acct) else {
             return;
         };
-        // у Solana каждый адрес это отдельный счёт: его номер и есть номер адреса
-        let req = Request::SolSign {
-            id,
-            test: self.config.testnet,
-            account: form.index,
-            message: message.clone(),
+        let req = if self.coin == Coin::Sol {
+            // у Solana каждый адрес это отдельный счёт: его номер и есть номер адреса
+            Request::SolSign {
+                id,
+                test: self.config.testnet,
+                account: form.index,
+                message: message.clone(),
+            }
+        } else {
+            Request::TronSign {
+                account: self.config.coin(&id, self.coin.id()).account,
+                id,
+                test: self.config.testnet,
+                index: form.index,
+                raw: message.clone(),
+            }
         };
         self.acct_stage(
             Stage::Busy(tr!("Подтвердите перевод в окне Keywarden").into()),
@@ -241,7 +314,9 @@ impl WalletWindow {
         );
         self.tasks
             .push(client::call(cx, req, move |this, res, cx| match res {
-                Ok(Response::SolSigned { raw }) => this.acct_broadcast(raw, cx),
+                Ok(Response::SolSigned { raw } | Response::TronSigned { raw }) => {
+                    this.acct_broadcast(raw, cx)
+                }
                 Ok(_) => this.acct_fail(tr!("неожиданный ответ Keywarden").into(), cx),
                 Err(CallError::NeedsAuth(_)) => {
                     this.acct_stage(Stage::NeedAuth(message.clone()), cx)
@@ -300,14 +375,35 @@ impl WalletWindow {
         self.tasks.push(cx.spawn(async move |this, cx| {
             let sent = cx
                 .background_spawn(async move {
-                    chains::rpc(
+                    if coin == Coin::Sol {
+                        return chains::rpc(
+                            &*tor,
+                            &from,
+                            &server,
+                            "sendTransaction",
+                            json!([raw, {"encoding": "base64"}]),
+                        )
+                        .map(|v| v.as_str().unwrap_or_default().to_string());
+                    }
+                    let reply = chains::post_json(
                         &*tor,
                         &from,
-                        &server,
-                        "sendTransaction",
-                        json!([raw, {"encoding": "base64"}]),
-                    )
-                    .map(|v| v.as_str().unwrap_or_default().to_string())
+                        &format!("{}/wallet/broadcasthex", server.trim_end_matches('/')),
+                        json!({"transaction": raw}),
+                    )?;
+                    if reply["result"].as_bool() != Some(true) {
+                        // причина приходит в hex
+                        let reason = reply["message"]
+                            .as_str()
+                            .and_then(|m| {
+                                data_encoding::HEXLOWER_PERMISSIVE.decode(m.as_bytes()).ok()
+                            })
+                            .and_then(|b| String::from_utf8(b).ok())
+                            .or_else(|| reply["code"].as_str().map(String::from))
+                            .unwrap_or_default();
+                        return Err(tr!("сеть не приняла перевод: {reason}", reason = reason));
+                    }
+                    Ok(reply["txid"].as_str().unwrap_or_default().to_string())
                 })
                 .await;
             let _ = this.update(cx, |this, cx| match sent {
@@ -410,10 +506,17 @@ impl WalletWindow {
                     "получателю {amount}",
                     amount = chains::amount(u128::from(*value), n.coin, test)
                 ),
-                tr!(
-                    "комиссия {fee}",
-                    fee = chains::amount(u128::from(sol::FEE), n.coin, test)
-                ),
+                if n.coin == Coin::Sol {
+                    tr!(
+                        "комиссия {fee}",
+                        fee = chains::amount(u128::from(sol::FEE), n.coin, test)
+                    )
+                } else {
+                    tr!(
+                        "комиссия до {fee}",
+                        fee = chains::amount(u128::from(TRON_RESERVE), n.coin, test)
+                    )
+                },
             )),
             _ => None,
         };

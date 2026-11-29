@@ -630,5 +630,7 @@
   "не хватает {unit} на комиссию сети": "not enough {unit} for the network fee",
   "сеть отклонила запрос: {reason}": "the network rejected the request: {reason}",
   "столько этого токена на адресе нет": "the address does not hold that much of this token",
-  "на нём {amount}": "it holds {amount}"
+  "на нём {amount}": "it holds {amount}",
+  "сервер собрал не тот перевод: отправка остановлена": "the server built a different transfer: sending was stopped",
+  "комиссия до {fee}": "fee up to {fee}"
 }
