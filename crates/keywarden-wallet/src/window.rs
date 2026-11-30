@@ -186,9 +186,6 @@ pub struct WalletWindow {
     pub(crate) sign: Option<crate::signui::SignForm>,
     /// вкладка «Обмен»
     pub(crate) swap: Option<crate::swapui::SwapForm>,
-    pub(crate) dex: Option<crate::dexui::DexForm>,
-    /// вкладка «Обмен» у сетей с DEX: показан обмен в другую сеть, а не внутри этой
-    pub(crate) swap_cross: bool,
     /// в прошлом кадре был открыт поиск: после его закрытия фокус возвращается окну
     pub(crate) had_search: bool,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
@@ -281,8 +278,6 @@ impl WalletWindow {
             section_stale: false,
             sign: None,
             swap: None,
-            dex: None,
-            swap_cross: false,
             had_search: false,
             token_input: None,
             token_busy: false,
@@ -1003,7 +998,6 @@ impl WalletWindow {
             self.tab = 0;
             self.sign = None;
             self.swap = None;
-            self.dex = None;
             // вкладка осталась открытой, а сеть другая: её содержимое надо запросить заново
             self.section_stale = true;
         }

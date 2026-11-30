@@ -13,7 +13,6 @@ mod config;
 mod contacts;
 mod create;
 mod dex;
-mod dexui;
 mod electrum;
 mod evmui;
 mod guide;

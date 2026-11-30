@@ -246,9 +246,8 @@ pub enum Call {
     Approve(Router, Approval),
 }
 
-/// Разобрать транзакцию как обмен или разрешение для обмена. `from`: адрес отправителя;
-/// результат обмена должен приходить на него же. `now`: текущее время, секунды Unix.
-pub fn review(tx: &Tx, from: &[u8; 20], now: u64) -> Result<Option<Call>, String> {
+/// Разобрать транзакцию как обмен или разрешение для обмена. Получатель результата может быть любым: кто его получит, обязан показать вызывающий. `now`: текущее время, секунды Unix.
+pub fn review(tx: &Tx, now: u64) -> Result<Option<Call>, String> {
     if let Some(r) = router(tx.chain_id, &tx.to) {
         let Some(swap) = Swap::parse(&tx.data, tx.value) else {
             return Err(crate::tr!(
@@ -256,9 +255,6 @@ pub fn review(tx: &Tx, from: &[u8; 20], now: u64) -> Result<Option<Call>, String
             )
             .into());
         };
-        if swap.to != *from {
-            return Err(crate::tr!("результат обмена уходит на чужой адрес").into());
-        }
         if swap.min_out == 0 || swap.amount_in == 0 {
             return Err(crate::tr!("обмен без нижней границы не подписывается").into());
         }
@@ -400,16 +396,21 @@ mod tests {
     }
 
     #[test]
-    fn swap_must_return_to_the_sender_with_a_floor_and_a_near_deadline() {
+    fn swap_needs_a_floor_and_a_near_deadline_and_keeps_its_recipient() {
         let r = router();
         let good = coin_for_usdt();
-        let ok = review(&tx(r.address, good.amount_in, good.data()), &ME, NOW).unwrap();
+        let ok = review(&tx(r.address, good.amount_in, good.data()), NOW).unwrap();
         assert_eq!(ok, Some(Call::Swap(r, good.clone())));
+        // получатель может быть чужим: разбор его не прячет, показать его обязан демон
+        let away = Swap {
+            to: [0x22; 20],
+            ..good.clone()
+        };
+        assert_eq!(
+            review(&tx(r.address, away.amount_in, away.data()), NOW).unwrap(),
+            Some(Call::Swap(r, away))
+        );
         for bad in [
-            Swap {
-                to: [0x22; 20],
-                ..good.clone()
-            },
             Swap {
                 min_out: 0,
                 ..good.clone()
@@ -429,7 +430,7 @@ mod tests {
             },
         ] {
             let t = tx(r.address, bad.amount_in, bad.data());
-            assert!(review(&t, &ME, NOW).is_err(), "{bad:?}");
+            assert!(review(&t, NOW).is_err(), "{bad:?}");
         }
         // сумма в транзакции у обмена токена, лишние байты, другая функция роутера
         let token = Swap {
@@ -439,15 +440,15 @@ mod tests {
             ..good.clone()
         };
         assert!(
-            review(&tx(r.address, 0, token.data()), &ME, NOW)
+            review(&tx(r.address, 0, token.data()), NOW)
                 .unwrap()
                 .is_some()
         );
-        assert!(review(&tx(r.address, 1, token.data()), &ME, NOW).is_err());
+        assert!(review(&tx(r.address, 1, token.data()), NOW).is_err());
         let mut long = good.data();
         long.extend_from_slice(&[0; 32]);
-        assert!(review(&tx(r.address, good.amount_in, long), &ME, NOW).is_err());
-        assert!(review(&tx(r.address, 0, vec![0xde, 0xad, 0xbe, 0xef]), &ME, NOW).is_err());
+        assert!(review(&tx(r.address, good.amount_in, long), NOW).is_err());
+        assert!(review(&tx(r.address, 0, vec![0xde, 0xad, 0xbe, 0xef]), NOW).is_err());
     }
 
     #[test]
@@ -457,23 +458,23 @@ mod tests {
             spender: r.address,
             amount: 5_000_000,
         };
-        let ok = review(&tx(USDT, 0, a.data()), &ME, NOW).unwrap();
+        let ok = review(&tx(USDT, 0, a.data()), NOW).unwrap();
         assert_eq!(ok, Some(Call::Approve(r, a.clone())));
         // неизвестный контракт
         let stranger = Approval {
             spender: [0x33; 20],
             amount: 5_000_000,
         };
-        assert!(review(&tx(USDT, 0, stranger.data()), &ME, NOW).is_err());
+        assert!(review(&tx(USDT, 0, stranger.data()), NOW).is_err());
         // «без ограничения»: все биты единицы; это не разрешение, а чужой вызов
         let mut unlimited = a.data();
         let n = unlimited.len();
         unlimited[n - 32..].copy_from_slice(&[0xff; 32]);
         assert!(Approval::parse(&unlimited).is_none());
-        assert_eq!(review(&tx(USDT, 0, unlimited), &ME, NOW).unwrap(), None);
+        assert_eq!(review(&tx(USDT, 0, unlimited), NOW).unwrap(), None);
         // обычный перевод токена сюда не относится
         assert_eq!(
-            review(&tx(USDT, 0, Tx::token_data(&[0x22; 20], 5)), &ME, NOW).unwrap(),
+            review(&tx(USDT, 0, Tx::token_data(&[0x22; 20], 5)), NOW).unwrap(),
             None
         );
     }

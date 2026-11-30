@@ -1141,12 +1141,6 @@ impl WalletWindow {
                     s if Some(s) == Self::swap_tab(coin) && self.watching(coin) => {
                         d.child(self.watch_panel(tr!("Обмен"), cx).flex_shrink_0())
                     }
-                    s if Some(s) == Self::swap_tab(coin)
-                        && Self::dex_router(coin).is_some()
-                        && !self.swap_cross =>
-                    {
-                        d.child(self.dex_panel(cx).flex_shrink_0())
-                    }
                     s if Some(s) == Self::swap_tab(coin) => {
                         d.child(self.swap_panel(cx).flex_shrink_0())
                     }

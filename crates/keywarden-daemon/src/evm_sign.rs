@@ -42,7 +42,7 @@ pub fn describe(tx: &Tx, bnb: bool, test: bool, from: &[u8; 20]) -> Result<Strin
     if let Some(d) = keywarden_core::swap::review(tx, now)? {
         return Ok(describe_deposit(&d, &unit, fee));
     }
-    if let Some(call) = keywarden_core::dex::review(tx, from, now)? {
+    if let Some(call) = keywarden_core::dex::review(tx, now)? {
         return describe_call(tx, &call, &unit, fee, from);
     }
     let mut lines = vec![];
@@ -171,11 +171,20 @@ fn describe_call(
             [
                 tr!("Обмен через {name}", name = r.name),
                 tr!("Отдаёте {amount}", amount = text(&s.path[0], s.amount_in)),
-                tr!(
-                    "Получите не меньше {amount} на свой адрес {to}",
-                    amount = text(&s.path[s.path.len() - 1], s.min_out),
-                    to = evm::address_text(from)
-                ),
+                if s.to == *from {
+                    tr!(
+                        "Получите не меньше {amount} на свой адрес {to}",
+                        amount = text(&s.path[s.path.len() - 1], s.min_out),
+                        to = evm::address_text(from)
+                    )
+                } else {
+                    // получатель не сам отправитель: это видно сразу и отдельной строкой
+                    tr!(
+                        "Не меньше {amount} получит ДРУГОЙ адрес {to}. Это не адрес этого кошелька: сверьте его по буквам",
+                        amount = text(&s.path[s.path.len() - 1], s.min_out),
+                        to = evm::address_text(&s.to)
+                    )
+                },
                 tr!("Если курс окажется хуже, контракт отменит обмен: уйдёт только комиссия сети")
                     .to_string(),
                 tr!(
@@ -298,13 +307,18 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("1600 USDT"), "{text}");
-        // результат на чужой адрес не подписывается
+        // результат на чужой адрес: человек видит этот адрес и что он не его
         tx.data = Swap {
             to: [0x22; 20],
             ..swap.clone()
         }
         .data();
-        assert!(describe(&tx, false, false, &me).is_err());
+        let text = describe(&tx, false, false, &me).unwrap();
+        assert!(
+            text.contains(&evm::address_text(&[0x22; 20])) && text.contains("ДРУГОЙ адрес"),
+            "{text}"
+        );
+        assert!(!text.contains("на свой адрес"), "{text}");
         // разрешение: только известному роутеру и на точную сумму
         let mut ok = transfer();
         ok.to = usdt;

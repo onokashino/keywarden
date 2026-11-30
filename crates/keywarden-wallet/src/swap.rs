@@ -11,10 +11,6 @@ use serde_json::Value;
 /// Открытый шлюз к нодам THORChain: без ключа и учётной записи.
 pub const NODE: &str = "https://gateway.liquify.com/chain/thorchain_api";
 
-/// На сколько ниже оценки может оказаться итог, чтобы обмен всё ещё состоялся, в сотых
-/// долях процента. Курс меняется, пока перевод идёт до хранилища.
-pub const SLIP_BPS: u64 = 300;
-
 /// Оценка обмена. Суммы в единицах 10^-8 монеты: так считает THORChain во всех сетях.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Quote {
@@ -75,11 +71,13 @@ pub fn quote(
 }
 
 /// Пометка для перевода: что получить, куда и не меньше скольки.
-pub fn memo(to: Coin, dest: &str, q: &Quote) -> Memo {
+/// `bps`: на сколько ниже оценки может оказаться итог, в сотых долях процента. Курс
+/// меняется, пока перевод идёт до хранилища.
+pub fn memo(to: Coin, dest: &str, q: &Quote, bps: u32) -> Memo {
     Memo {
         coin: to,
         dest: dest.to_string(),
-        limit: (u128::from(q.expected) * u128::from(10_000 - SLIP_BPS) / 10_000) as u64,
+        limit: (u128::from(q.expected) * u128::from(10_000 - bps.min(5_000)) / 10_000) as u64,
     }
 }
 
@@ -99,7 +97,12 @@ mod tests {
             (35734608, 6246, 606, 24)
         );
         // нижняя граница на три процента ниже оценки
-        let m = memo(Coin::Eth, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", &q);
+        let m = memo(
+            Coin::Eth,
+            "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045",
+            &q,
+            300,
+        );
         assert_eq!(m.limit, 34662569);
         assert!(Memo::parse(&m.text()).is_ok());
         assert!(parse_quote(&json!({"code": 3, "message": "amount less than min"})).is_err());
@@ -144,7 +147,7 @@ mod live {
                 q.seconds
             );
             assert!(crate::send::recipient(&q.inbound, Coin::Btc, false).is_ok());
-            assert!(memo(to, dest, &q).text().len() <= keywarden_core::swap::MAX_MEMO);
+            assert!(memo(to, dest, &q, 300).text().len() <= keywarden_core::swap::MAX_MEMO);
         }
     }
 
@@ -170,7 +173,7 @@ mod live {
             let deposit = Deposit {
                 vault: evm::parse_address(&q.inbound).unwrap(),
                 amount: value,
-                memo: memo(Coin::Btc, dest, &q),
+                memo: memo(Coin::Btc, dest, &q, 300),
                 expiry: chrono::Utc::now().timestamp() as u64 + 900,
             };
             let tx = evm::Tx {

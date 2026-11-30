@@ -281,5 +281,6 @@
   "Остановить стейк на счёте {stake}": "Stop the stake on account {stake}",
   "Отдать в стейк {amount} валидатору {vote}": "Stake {amount} with validator {vote}",
   "Стейкинг {coin} с кошелька «{title}»": "{coin} staking from wallet “{title}”",
-  "Счёт стейка {stake}: управлять им и выводить с него можете только вы": "Stake account {stake}: only you can manage it and withdraw from it"
+  "Счёт стейка {stake}: управлять им и выводить с него можете только вы": "Stake account {stake}: only you can manage it and withdraw from it",
+  "Не меньше {amount} получит ДРУГОЙ адрес {to}. Это не адрес этого кошелька: сверьте его по буквам": "At least {amount} goes to ANOTHER address {to}. It is not an address of this wallet: check it letter by letter"
 }

@@ -12,9 +12,10 @@ use serde_json::json;
 /// Сколько секунд обмен может ждать блока: позже контракт его отменит.
 const DEADLINE: u64 = 1200;
 
-/// Нижняя граница: на сотую меньше оценки. Если курс уйдёт дальше, обмен не состоится.
-pub fn floor(out: u128) -> u128 {
-    out - out / 100
+/// Нижняя граница: оценка минус допуск (в сотых долях процента). Если курс уйдёт дальше,
+/// обмен не состоится.
+pub fn floor(out: u128, bps: u32) -> u128 {
+    out - out / 10_000 * u128::from(bps) - out % 10_000 * u128::from(bps) / 10_000
 }
 
 /// Оценка обмена и всё, что нужно для сборки вызова.
@@ -128,7 +129,8 @@ pub fn quote(
 
 /// Транзакция по оценке: разрешение на точную сумму, если его ещё нет, иначе сам обмен.
 /// Номер, цена газа и газ в ней нулевые: их спрашивает у сети `finish`.
-pub fn call(r: &Router, q: &Quote, from: [u8; 20], chain_id: u64, now: u64) -> Tx {
+/// `to`: кому придёт результат; `bps`: допуск курса.
+pub fn call(r: &Router, q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u64) -> Tx {
     let base = Tx {
         nonce: 0,
         gas_price: 0,
@@ -152,9 +154,9 @@ pub fn call(r: &Router, q: &Quote, from: [u8; 20], chain_id: u64, now: u64) -> T
     let swap = Swap {
         kind: q.kind,
         amount_in: q.amount_in,
-        min_out: floor(q.out),
+        min_out: floor(q.out, bps),
         path: q.path.clone(),
-        to: from,
+        to,
         deadline: now + DEADLINE,
     };
     Tx {
@@ -197,6 +199,14 @@ pub fn finish(net: &dyn Net, server: &str, from: &str, mut tx: Tx) -> Result<Tx,
 #[cfg(test)]
 mod tests {
     use super::{Quote, amounts_call, call, floor, quote, route};
+
+    #[test]
+    fn floor_takes_the_tolerance_off_without_overflow() {
+        assert_eq!(floor(1_000_000, 50), 995_000);
+        assert_eq!(floor(1_000_000, 300), 970_000);
+        assert_eq!(floor(99, 100), 99);
+        assert!(floor(u128::MAX, 300) < u128::MAX);
+    }
     use keywarden_core::dex::{self, Call, Kind, ROUTERS};
     use keywarden_core::evm;
 
@@ -241,28 +251,25 @@ mod tests {
         let r = ROUTERS[0];
         let (kind, path) = route(&r, Some(usdt()), None).unwrap();
         // разрешения ещё нет: первой идёт транзакция к самому токену, на точную сумму
-        let approve = call(&r, &quoted(kind, path.clone(), false), ME, 1, NOW);
+        let approve = call(&r, &quoted(kind, path.clone(), false), ME, 100, 1, NOW);
         assert_eq!(approve.to, usdt());
-        match dex::review(&approve, &ME, NOW) {
+        match dex::review(&approve, NOW) {
             Ok(Some(Call::Approve(_, a))) => assert_eq!(a.amount, 5_000_000),
             other => panic!("{other:?}"),
         }
-        let swap = call(&r, &quoted(kind, path, true), ME, 1, NOW);
-        match dex::review(&swap, &ME, NOW) {
+        let swap = call(&r, &quoted(kind, path, true), ME, 100, 1, NOW);
+        match dex::review(&swap, NOW) {
             Ok(Some(Call::Swap(_, s))) => {
-                assert_eq!(s.min_out, floor(2_000_000_000_000_000));
+                assert_eq!(s.min_out, 1_980_000_000_000_000);
                 assert_eq!(s.to, ME);
             }
             other => panic!("{other:?}"),
         }
         // монета сети идёт суммой транзакции
         let (kind, path) = route(&r, None, Some(usdt())).unwrap();
-        let swap = call(&r, &quoted(kind, path, true), ME, 1, NOW);
+        let swap = call(&r, &quoted(kind, path, true), ME, 100, 1, NOW);
         assert_eq!(swap.value, 5_000_000);
-        assert!(matches!(
-            dex::review(&swap, &ME, NOW),
-            Ok(Some(Call::Swap(..)))
-        ));
+        assert!(matches!(dex::review(&swap, NOW), Ok(Some(Call::Swap(..)))));
     }
 
     #[test]
