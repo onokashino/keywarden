@@ -242,5 +242,8 @@
   "разрешение на ноль токенов": "an approval for zero tokens",
   "разрешение тратить токен просит неизвестный контракт": "an unknown contract asks for approval to spend the token",
   "результат обмена уходит на чужой адрес": "the result of the swap goes to an address that is not yours",
-  "срок обмена вышел или слишком далёк": "the swap deadline has passed or is too far away"
+  "срок обмена вышел или слишком далёк": "the swap deadline has passed or is too far away",
+  "сумма вывода больше нуля": "the withdrawal amount must be above zero",
+  "сумма стейка меньше залога счёта": "the stake amount is below the account deposit",
+  "счёта стейка с таким номером нет": "there is no stake account with this number"
 }

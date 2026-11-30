@@ -47,7 +47,11 @@ pub(crate) struct AcctForm {
     /// 0: монета сети; дальше токены по порядку из `tokens`
     asset: usize,
     /// Solana: плата за приоритет, 0 без неё, 1 средняя, 2 высокая
-    priority: usize,
+    pub(crate) priority: usize,
+    /// Solana: свои счета стейка и валидаторы
+    pub(crate) sol_stake: Option<Result<crate::solstake::Staking, String>>,
+    /// Solana: адрес валидатора для нового стейка
+    pub(crate) stake_to: Entity<InputState>,
     /// известные токены и сколько их на адресе (приходят от сети после открытия формы)
     tokens: Vec<(tron::Token, u128)>,
     pub(crate) stage: Stage,
@@ -68,7 +72,7 @@ const TRON_RESERVE: u64 = 1_100_000;
 /// запасом: перевод монеты тратит их сотни, перевод токена с созданием счёта десятки тысяч.
 // ponytail: цены уровней постоянные; если их перестанет хватать, спрашивать у сети
 // getRecentPrioritizationFees.
-fn sol_priority(level: usize, token: bool) -> Option<sol::Priority> {
+pub(crate) fn sol_priority(level: usize, token: bool) -> Option<sol::Priority> {
     let price = match level {
         1 => 10_000,
         2 => 100_000,
@@ -339,6 +343,8 @@ impl WalletWindow {
         let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.1"));
         let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
         let stake_amount = cx.new(|cx| InputState::new(window, cx).placeholder("100"));
+        let stake_to =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес валидатора")));
         let subs = vec![
             cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
@@ -379,6 +385,8 @@ impl WalletWindow {
             stake_amount,
             stake_energy: true,
             staking: false,
+            sol_stake: None,
+            stake_to,
             asset: 0,
             priority: self.config.sol_priority.min(2),
             tokens: vec![],
@@ -686,7 +694,11 @@ impl WalletWindow {
                 Ok(_) if staking => {
                     this.acct_stage(Stage::Edit, cx);
                     this.flash(
-                        tr!("Отправлено: ресурсы обновятся через несколько секунд"),
+                        if coin == Coin::Sol {
+                            tr!("Отправлено: стейк обновится через несколько секунд")
+                        } else {
+                            tr!("Отправлено: ресурсы обновятся через несколько секунд")
+                        },
                         cx,
                     );
                     this.fetch(coin, true, cx);

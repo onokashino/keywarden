@@ -853,8 +853,9 @@ impl WalletWindow {
     /// Номер вкладки «История» у сетей со счетами: у TRON перед ней ещё «Ресурсы».
     pub(crate) fn activity_tab(coin: Coin) -> Option<usize> {
         match coin {
-            Coin::Tron => Some(4),
-            Coin::Eth | Coin::Bnb | Coin::Sol => Some(3),
+            // у TRON и Solana перед историей своя вкладка: ресурсы и стейкинг
+            Coin::Tron | Coin::Sol => Some(4),
+            Coin::Eth | Coin::Bnb => Some(3),
             _ => None,
         }
     }

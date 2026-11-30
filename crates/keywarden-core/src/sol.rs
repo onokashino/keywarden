@@ -2,7 +2,8 @@
 //!
 //! Понимаются две операции: перевод монеты сети (системная программа, Transfer) и перевод
 //! токена SPL на счёт токена получателя (TransferChecked, перед ним создание этого счёта,
-//! если его ещё нет). К обеим можно добавить плату за приоритет. Всё остальное не
+//! если его ещё нет), а ещё стейкинг: отдать монеты в стейк валидатору, остановить стейк
+//! и вывести его на свой же адрес. Ко всему можно добавить плату за приоритет. Всё остальное не
 //! подписывается: показать человеку, что делает произвольная программа Solana, здесь нельзя.
 
 /// Что переводится: с какого адреса, на какой, сколько лампортов (1 SOL = 10^9).
@@ -59,6 +60,178 @@ pub struct TokenTransfer {
 pub enum Action {
     Sol(Transfer),
     Token(TokenTransfer),
+    Stake(Stake),
+}
+
+/// Операция стейкинга. Счётом стейка управляет и выводит с него только сам адрес `from`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Stake {
+    pub from: [u8; 32],
+    pub op: StakeOp,
+    pub blockhash: [u8; 32],
+    pub priority: Option<Priority>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum StakeOp {
+    /// Создать счёт стейка с этим номером, положить на него `lamports` (вместе с залогом
+    /// счёта) и отдать в стейк валидатору (`vote`: его счёт голосования).
+    Delegate {
+        number: u8,
+        lamports: u64,
+        vote: [u8; 32],
+    },
+    /// Остановить стейк: монеты освободятся с концом эпохи.
+    Deactivate { stake: [u8; 32] },
+    /// Вывести со счёта стейка на свой адрес.
+    Withdraw { stake: [u8; 32], lamports: u64 },
+}
+
+/// Залог счёта стейка, лампортов: лежит на счёте, в стейке не работает и возвращается,
+/// когда со счёта выведено всё.
+pub const STAKE_RENT: u64 = 2_282_880;
+/// Размер счёта стейка, байт.
+const STAKE_SPACE: u64 = 200;
+/// Сколько своих счетов стейка кошелёк и Keywarden знают у одного адреса.
+pub const STAKE_ACCOUNTS: u8 = 8;
+
+fn stake_program() -> [u8; 32] {
+    id("Stake11111111111111111111111111111111111111")
+}
+
+fn stake_seed(number: u8) -> String {
+    format!("keywarden-stake-{number}")
+}
+
+/// Адрес счёта стейка с этим номером: выводится из адреса владельца, ключа у него нет.
+/// Поэтому и кошелёк находит свои счета без поиска по сети, и подставить чужой нельзя.
+pub fn stake_account(owner: &[u8; 32], number: u8) -> [u8; 32] {
+    use sha2::Digest as _;
+    let mut h = sha2::Sha256::new();
+    h.update(owner);
+    h.update(stake_seed(number).as_bytes());
+    h.update(stake_program());
+    h.finalize().into()
+}
+
+impl Stake {
+    pub fn message(&self) -> Result<Vec<u8>, String> {
+        let clock = id("SysvarC1ock11111111111111111111111111111111");
+        let history = id("SysvarStakeHistory1111111111111111111111111");
+        let stake_ix = |accounts, data| Ix {
+            program: stake_program(),
+            accounts,
+            data,
+        };
+        let mut ixs = budget(self.priority);
+        match &self.op {
+            StakeOp::Delegate {
+                number,
+                lamports,
+                vote,
+            } => {
+                if *number >= STAKE_ACCOUNTS {
+                    return Err(crate::tr!("счёта стейка с таким номером нет").into());
+                }
+                if *lamports <= STAKE_RENT {
+                    return Err(crate::tr!("сумма стейка меньше залога счёта").into());
+                }
+                let stake = stake_account(&self.from, *number);
+                let seed = stake_seed(*number);
+                // системная инструкция №3: создать счёт с адресом, выведенным из своего
+                let mut data = vec![3, 0, 0, 0];
+                data.extend_from_slice(&self.from);
+                data.extend_from_slice(&(seed.len() as u64).to_le_bytes());
+                data.extend_from_slice(seed.as_bytes());
+                data.extend_from_slice(&lamports.to_le_bytes());
+                data.extend_from_slice(&STAKE_SPACE.to_le_bytes());
+                data.extend_from_slice(&stake_program());
+                ixs.push(Ix {
+                    program: SYSTEM,
+                    accounts: vec![(self.from, true), (stake, true)],
+                    data,
+                });
+                // инструкция стейка №0: кто управляет и кто выводит (оба сам владелец),
+                // без блокировки вывода
+                let mut data = vec![0, 0, 0, 0];
+                data.extend_from_slice(&self.from);
+                data.extend_from_slice(&self.from);
+                data.extend_from_slice(&[0; 48]);
+                let rent = id("SysvarRent111111111111111111111111111111111");
+                ixs.push(stake_ix(vec![(stake, true), (rent, false)], data));
+                // №2: отдать в стейк валидатору
+                ixs.push(stake_ix(
+                    vec![
+                        (stake, true),
+                        (*vote, false),
+                        (clock, false),
+                        (history, false),
+                        (id("StakeConfig11111111111111111111111111111111"), false),
+                        (self.from, false),
+                    ],
+                    vec![2, 0, 0, 0],
+                ));
+            }
+            StakeOp::Deactivate { stake } => ixs.push(stake_ix(
+                vec![(*stake, true), (clock, false), (self.from, false)],
+                vec![5, 0, 0, 0],
+            )),
+            StakeOp::Withdraw { stake, lamports } => {
+                if *lamports == 0 {
+                    return Err(crate::tr!("сумма вывода больше нуля").into());
+                }
+                let mut data = vec![4, 0, 0, 0];
+                data.extend_from_slice(&lamports.to_le_bytes());
+                ixs.push(stake_ix(
+                    vec![
+                        (*stake, true),
+                        // получатель вывода: всегда сам владелец
+                        (self.from, true),
+                        (clock, false),
+                        (history, false),
+                        (self.from, false),
+                    ],
+                    data,
+                ));
+            }
+        }
+        Ok(compile(&self.from, &ixs, &self.blockhash))
+    }
+
+    pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
+        sign_message(&self.from, &self.message()?, secret)
+    }
+}
+
+/// Операция стейкинга по инструкциям сообщения, если это она. Смысл проверяет вызывающий:
+/// собирает сообщение заново и сравнивает.
+fn stake_op(ixs: &[RawIx]) -> Option<StakeOp> {
+    let stake = stake_program();
+    let le = |b: &[u8]| Some(u64::from_le_bytes(b.try_into().ok()?));
+    match ixs {
+        [(p, accounts, data)] if *p == stake && data == &[5, 0, 0, 0] => {
+            Some(StakeOp::Deactivate {
+                stake: *accounts.first()?,
+            })
+        }
+        [(p, accounts, data)] if *p == stake && data.len() == 12 && data[..4] == [4, 0, 0, 0] => {
+            Some(StakeOp::Withdraw {
+                stake: *accounts.first()?,
+                lamports: le(&data[4..])?,
+            })
+        }
+        [(p, _, data), _, (p3, accounts, _)] if *p == SYSTEM && *p3 == stake => {
+            let len = usize::try_from(le(data.get(36..44)?)?).ok()?;
+            let seed = std::str::from_utf8(data.get(44..44usize.checked_add(len)?)?).ok()?;
+            let number = (0..STAKE_ACCOUNTS).find(|n| stake_seed(*n) == seed)?;
+            Some(StakeOp::Delegate {
+                number,
+                lamports: le(data.get(44 + len..52 + len)?)?,
+                vote: *accounts.get(1)?,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// Сколько сеть берёт за создание счёта токена получателю, лампортов. Списывается с
@@ -233,7 +406,16 @@ pub fn parse(message: &[u8]) -> Result<Action, String> {
         });
         ixs = rest;
     }
+    let stake = stake_op(ixs).map(|op| {
+        Action::Stake(Stake {
+            from,
+            op,
+            blockhash: raw.blockhash,
+            priority,
+        })
+    });
     let action = match ixs {
+        _ if stake.is_some() => stake.ok_or_else(bad)?,
         [(_, accounts, data)] if accounts.len() == 2 && data.len() == 12 => Action::Sol(Transfer {
             from,
             to: accounts[1],
@@ -257,6 +439,7 @@ pub fn parse(message: &[u8]) -> Result<Action, String> {
     let rebuilt = match &action {
         Action::Sol(t) => t.message(),
         Action::Token(t) => t.message()?,
+        Action::Stake(s) => s.message()?,
     };
     if rebuilt != message {
         return Err(refused());
@@ -344,7 +527,7 @@ impl Transfer {
     pub fn parse(message: &[u8]) -> Result<Self, String> {
         match parse(message)? {
             Action::Sol(t) => Ok(t),
-            Action::Token(_) => Err(crate::tr!(
+            Action::Token(_) | Action::Stake(_) => Err(crate::tr!(
                 "это не простой перевод Solana: такие транзакции не подписываются"
             )
             .into()),
@@ -534,6 +717,75 @@ mod tests {
         assert!(Transfer::parse(&two).is_err());
         assert!(Transfer::parse(&[good.as_slice(), &[0]].concat()).is_err());
         assert!(Transfer::parse(&good[..100]).is_err());
+    }
+
+    #[test]
+    fn staking_roundtrips_and_only_own_stake_accounts_are_created() {
+        let key = ed25519_dalek::SigningKey::from_bytes(&[7; 32]);
+        let from = *key.verifying_key().as_bytes();
+        let stake = stake_account(&from, 0);
+        // у каждого номера свой адрес, у чужого владельца тоже свой
+        assert_ne!(stake, stake_account(&from, 1));
+        assert_ne!(stake, stake_account(&[9; 32], 0));
+        let ops = [
+            StakeOp::Delegate {
+                number: 0,
+                lamports: 1_000_000_000,
+                vote: [5; 32],
+            },
+            StakeOp::Deactivate { stake },
+            StakeOp::Withdraw {
+                stake,
+                lamports: 1_000_000_000,
+            },
+        ];
+        for op in ops {
+            for priority in [
+                None,
+                Some(Priority {
+                    units: 50_000,
+                    price: 1000,
+                }),
+            ] {
+                let s = Stake {
+                    from,
+                    op: op.clone(),
+                    blockhash: [3; 32],
+                    priority,
+                };
+                let message = s.message().unwrap();
+                assert_eq!(parse(&message), Ok(Action::Stake(s.clone())));
+                assert!(s.sign(&[7; 32]).is_ok());
+                // чужим ключом такое не подписать
+                assert!(s.sign(&[8; 32]).is_err());
+            }
+        }
+        // счёт стейка в сообщении подменили: это уже не то, что собрал бы Keywarden
+        let s = Stake {
+            from,
+            op: StakeOp::Delegate {
+                number: 0,
+                lamports: 1_000_000_000,
+                vote: [5; 32],
+            },
+            blockhash: [3; 32],
+            priority: None,
+        };
+        let mut message = s.message().unwrap();
+        assert_eq!(message[36..68], stake);
+        message[40] ^= 1;
+        assert!(parse(&message).is_err());
+        // стейк меньше залога счёта и счёт с номером вне списка не собираются
+        let small = |number, lamports| Stake {
+            op: StakeOp::Delegate {
+                number,
+                lamports,
+                vote: [5; 32],
+            },
+            ..s.clone()
+        };
+        assert!(small(0, STAKE_RENT).message().is_err());
+        assert!(small(STAKE_ACCOUNTS, 1_000_000_000).message().is_err());
     }
 
     #[test]

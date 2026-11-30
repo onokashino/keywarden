@@ -964,6 +964,9 @@ impl WalletWindow {
             if !fresh {
                 self.load_resources(cx);
             }
+        } else if section == 3 && self.coin == Coin::Sol {
+            self.open_acct(window, cx);
+            self.load_sol_stake(cx);
         } else if section > 2 {
             self.open_history(cx);
         }

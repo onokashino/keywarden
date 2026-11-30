@@ -273,5 +273,13 @@
   "Обмен через {name}": "Swap through {name}",
   "Получите не меньше {amount} на свой адрес {to}": "You get at least {amount} to your own address {to}",
   "Разрешение нужно для обмена и ограничено этой суммой": "The approval is needed for the swap and is limited to this amount",
-  "Разрешить {name} потратить не больше {amount}": "Allow {name} to spend at most {amount}"
+  "Разрешить {name} потратить не больше {amount}": "Allow {name} to spend at most {amount}",
+  "Вывести {amount} со счёта стейка {stake}": "Withdraw {amount} from stake account {stake}",
+  "Из суммы {rent} это залог счёта: он вернётся при выводе": "{rent} of the amount is the account deposit: it comes back on withdrawal",
+  "Монеты освободятся с концом эпохи, обычно это до двух-трёх дней": "The coins are released when the epoch ends, usually within two or three days",
+  "На свой адрес {from}": "To your own address {from}",
+  "Остановить стейк на счёте {stake}": "Stop the stake on account {stake}",
+  "Отдать в стейк {amount} валидатору {vote}": "Stake {amount} with validator {vote}",
+  "Стейкинг {coin} с кошелька «{title}»": "{coin} staking from wallet “{title}”",
+  "Счёт стейка {stake}: управлять им и выводить с него можете только вы": "Stake account {stake}: only you can manage it and withdraw from it"
 }

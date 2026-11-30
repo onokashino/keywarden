@@ -30,6 +30,7 @@ mod settings;
 mod shell;
 mod sidebar;
 mod signui;
+mod solstake;
 mod storage;
 mod swap;
 mod swapui;

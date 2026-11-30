@@ -597,7 +597,13 @@ impl WalletWindow {
             cx.background_executor()
                 .timer(std::time::Duration::from_secs(5))
                 .await;
-            let _ = this.update(cx, |this, cx| this.load_resources(cx));
+            let _ = this.update(cx, |this, cx| {
+                if this.coin == Coin::Sol {
+                    this.load_sol_stake(cx)
+                } else {
+                    this.load_resources(cx)
+                }
+            });
         }));
     }
 

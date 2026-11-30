@@ -1147,6 +1147,9 @@ impl WalletWindow {
                 tr!("Ресурсы").to_string(),
             ));
         }
+        if coin == Coin::Sol {
+            tabs.push((Some(IconName::Coins), tr!("Стейкинг").to_string()));
+        }
         if self.has_history(coin) {
             tabs.push((Some(IconName::RotateCcwClock), tr!("История").to_string()));
             tabs.push((Some(IconName::Globe), tr!("Связи").to_string()));
@@ -1208,6 +1211,7 @@ impl WalletWindow {
                     3 if coin == Coin::Tron => d
                         .child(self.resources_panel(cx).flex_shrink_0())
                         .child(self.voting_panel(cx).flex_shrink_0()),
+                    3 if coin == Coin::Sol => d.child(self.sol_stake_panel(cx).flex_shrink_0()),
                     3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
                     4 => d
                         .children(self.graph_panel(n, cx).map(|p| p.flex_shrink_0()))

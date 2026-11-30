@@ -1,5 +1,6 @@
 //! Подпись перевода SOL для приложения-кошелька. Сообщение разбирается здесь заново, и
-//! подписывается только простой перевод монеты сети: его можно показать человеку целиком.
+//! подписывается только то, что можно показать человеку целиком: перевод монеты сети или
+//! токена и операции стейкинга со своим счётом стейка.
 
 use crate::confirm::{Decision, Prompt};
 use crate::state::{Daemon, Reply};
@@ -65,6 +66,57 @@ pub fn describe(action: &Action, test: bool) -> Result<String, String> {
             ]
             .join("\n"))
         }
+        Action::Stake(s) => {
+            let fee = fee(&s.priority)?;
+            let from = sol::address_text(&s.from);
+            let lines = match &s.op {
+                sol::StakeOp::Delegate {
+                    number,
+                    lamports,
+                    vote,
+                } => vec![
+                    tr!(
+                        "Отдать в стейк {amount} валидатору {vote}",
+                        amount = sol(*lamports),
+                        vote = sol::address_text(vote)
+                    ),
+                    tr!(
+                        "Счёт стейка {stake}: управлять им и выводить с него можете только вы",
+                        stake = sol::address_text(&sol::stake_account(&s.from, *number))
+                    ),
+                    tr!(
+                        "Из суммы {rent} это залог счёта: он вернётся при выводе",
+                        rent = sol(sol::STAKE_RENT)
+                    ),
+                    tr!("С адреса {from}", from = from),
+                    tr!("Комиссия {fee}", fee = sol(fee)),
+                    tr!(
+                        "Всего спишется {spend}",
+                        spend = sol(lamports.checked_add(fee).ok_or_else(too_big)?)
+                    ),
+                ],
+                sol::StakeOp::Deactivate { stake } => vec![
+                    tr!(
+                        "Остановить стейк на счёте {stake}",
+                        stake = sol::address_text(stake)
+                    ),
+                    tr!("Монеты освободятся с концом эпохи, обычно это до двух-трёх дней")
+                        .to_string(),
+                    tr!("С адреса {from}", from = from),
+                    tr!("Комиссия {fee}", fee = sol(fee)),
+                ],
+                sol::StakeOp::Withdraw { stake, lamports } => vec![
+                    tr!(
+                        "Вывести {amount} со счёта стейка {stake}",
+                        amount = sol(*lamports),
+                        stake = sol::address_text(stake)
+                    ),
+                    tr!("На свой адрес {from}", from = from),
+                    tr!("Комиссия {fee}", fee = sol(fee)),
+                ],
+            };
+            Ok(lines.join("\n"))
+        }
     }
 }
 
@@ -83,6 +135,7 @@ impl Daemon {
         let from = match &action {
             Action::Sol(t) => t.from,
             Action::Token(t) => t.from,
+            Action::Stake(s) => s.from,
         };
         let path = wallet_derive::default_path(Coin::Sol, Script::Legacy, account, 0);
         let key = |s: &crate::wallet_sign::Secrets| s.key(&path, true).map_err(invalid);
@@ -100,11 +153,19 @@ impl Daemon {
             self.require_elevation()?;
         }
         let prompt = Prompt {
-            title: tr!(
-                "Отправка {coin} с кошелька «{title}»",
-                coin = if test { "Solana Devnet" } else { "Solana" },
-                title = title
-            ),
+            title: if matches!(action, Action::Stake(_)) {
+                tr!(
+                    "Стейкинг {coin} с кошелька «{title}»",
+                    coin = if test { "Solana Devnet" } else { "Solana" },
+                    title = title
+                )
+            } else {
+                tr!(
+                    "Отправка {coin} с кошелька «{title}»",
+                    coin = if test { "Solana Devnet" } else { "Solana" },
+                    title = title
+                )
+            },
             text,
             allow_always: false,
             always_minutes: None,
@@ -124,6 +185,7 @@ impl Daemon {
         let raw = match &action {
             Action::Sol(t) => t.sign(&secret),
             Action::Token(t) => t.sign(&secret),
+            Action::Stake(s) => s.sign(&secret),
         }
         .map_err(invalid)?;
         Ok(Response::SolSigned {
@@ -136,6 +198,41 @@ impl Daemon {
 mod tests {
     use super::*;
     use keywarden_core::sol::{Priority, TokenTransfer, Transfer};
+
+    #[test]
+    fn staking_is_described_with_its_account_and_total() {
+        use keywarden_core::sol::{Stake, StakeOp};
+        let stake = |op| {
+            Action::Stake(Stake {
+                from: [1; 32],
+                op,
+                blockhash: [0; 32],
+                priority: None,
+            })
+        };
+        let text = describe(
+            &stake(StakeOp::Delegate {
+                number: 0,
+                lamports: 1_002_282_880,
+                vote: [5; 32],
+            }),
+            false,
+        )
+        .unwrap();
+        // сумма, счёт стейка, выведенный из своего адреса, и всё, что спишется
+        assert!(text.contains("1.00228288 SOL"), "{text}");
+        assert!(text.contains(&sol::address_text(&sol::stake_account(&[1; 32], 0))));
+        assert!(text.contains("1.00228788 SOL"), "{text}");
+        let text = describe(
+            &stake(StakeOp::Withdraw {
+                stake: [7; 32],
+                lamports: 2_000_000_000,
+            }),
+            false,
+        )
+        .unwrap();
+        assert!(text.contains("2 SOL") && text.contains(&sol::address_text(&[1; 32])));
+    }
 
     #[test]
     fn transfer_is_described_in_whole_coins() {
