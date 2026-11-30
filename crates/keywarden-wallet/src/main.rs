@@ -130,7 +130,7 @@ fn probe(args: &[String]) -> i32 {
             // у Solana: сеть сама проверяет собранный перевод, без подписи и отправки
             if coin == Coin::Sol {
                 let to = "11111111111111111111111111111112";
-                match acctui::sol_simulate(&*tor, &server, what, to, 1_000_000) {
+                match acctui::sol_simulate(&*tor, &server, what, to, 1_000_000, None, 0) {
                     Ok(verdict) => println!("transfer check by the network: {verdict}"),
                     Err(e) => {
                         eprintln!("transfer check: {e}");

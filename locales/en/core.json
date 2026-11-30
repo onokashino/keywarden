@@ -226,8 +226,10 @@
   "в адресе опечатка: контрольная сумма не сходится": "the address has a typo: the checksum does not match",
   "сумма: число вроде 0.0015": "amount: a number like 0.0015",
   "транзакция не разобрана": "the transaction could not be parsed",
-  "это не простой перевод SOL: такие транзакции не подписываются": "this is not a plain SOL transfer: such transactions are not signed",
   "перевод с адреса, которого нет в этом кошельке": "a transfer from an address that is not in this wallet",
   "это не простой перевод TRX: такие транзакции не подписываются": "this is not a plain TRX transfer: such transactions are not signed",
-  "это не перевод токена: такие вызовы контрактов не подписываются": "this is not a token transfer: such contract calls are not signed"
+  "это не перевод токена: такие вызовы контрактов не подписываются": "this is not a token transfer: such contract calls are not signed",
+  "плата за приоритет больше, чем бывает": "the priority fee is larger than it can be",
+  "получатель совпадает с отправителем": "the recipient is the same as the sender",
+  "это не простой перевод Solana: такие транзакции не подписываются": "this is not a plain Solana transfer: such transactions are not signed"
 }

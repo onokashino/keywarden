@@ -42,8 +42,10 @@ pub(crate) struct AcctForm {
     pub(crate) stake_energy: bool,
     /// сейчас подписывается не перевод, а операция с замороженными TRX
     pub(crate) staking: bool,
-    /// 0: монета сети; дальше токены TRON по порядку из `tokens`
+    /// 0: монета сети; дальше токены по порядку из `tokens`
     asset: usize,
+    /// Solana: плата за приоритет, 0 без неё, 1 средняя, 2 высокая
+    priority: usize,
     /// известные токены и сколько их на адресе (приходят от сети после открытия формы)
     tokens: Vec<(tron::Token, u128)>,
     pub(crate) stage: Stage,
@@ -59,6 +61,27 @@ fn decimals(coin: Coin) -> u32 {
 /// Запас на комиссию TRON, sun, пока ресурсы адреса не известны. Столько же сеть берёт за
 /// перевод на новый адрес: 1 TRX за его создание и до 0.1 TRX за место в блоке.
 const TRON_RESERVE: u64 = 1_100_000;
+
+/// Плата за приоритет Solana по уровню из формы: 0 без неё. Потолок вычислений взят с
+/// запасом: перевод монеты тратит их сотни, перевод токена с созданием счёта десятки тысяч.
+// ponytail: цены уровней постоянные; если их перестанет хватать, спрашивать у сети
+// getRecentPrioritizationFees.
+fn sol_priority(level: usize, token: bool) -> Option<sol::Priority> {
+    let price = match level {
+        1 => 10_000,
+        2 => 100_000,
+        _ => return None,
+    };
+    Some(sol::Priority {
+        units: if token { 80_000 } else { 1_000 },
+        price,
+    })
+}
+
+/// Комиссия перевода Solana вместе с платой за приоритет, лампортов.
+fn sol_fee(level: usize, token: bool) -> u64 {
+    sol::FEE + sol_priority(level, token).map_or(0, |p| p.fee().unwrap_or(0))
+}
 
 /// Сколько уйдёт на комиссию сверх суммы (у TRON это верхняя оценка).
 fn fee(coin: Coin) -> u64 {
@@ -210,13 +233,16 @@ pub(crate) fn tron_token_raw(
     Ok(hex.to_lowercase())
 }
 
-/// Перевод SOL: сообщение для подписи (hex). Спрашивает у сети недавний блок.
+/// Перевод SOL или токена (`token`: его адрес и число знаков): сообщение для подписи (hex).
+/// Спрашивает у сети недавний блок.
 fn sol_message(
     net: &dyn Net,
     server: &str,
     from: &str,
     to: &str,
     lamports: u64,
+    token: Option<(&str, u32)>,
+    level: usize,
 ) -> Result<String, String> {
     let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
     let latest = chains::rpc(
@@ -228,13 +254,29 @@ fn sol_message(
     )?;
     let blockhash = sol::parse_address(latest["value"]["blockhash"].as_str().ok_or_else(bad)?)
         .map_err(|_| bad())?;
-    let transfer = sol::Transfer {
-        from: sol::parse_address(from)?,
-        to: sol::parse_address(to)?,
-        lamports,
-        blockhash,
+    let (from, to) = (sol::parse_address(from)?, sol::parse_address(to)?);
+    let priority = sol_priority(level, token.is_some());
+    let message = match token {
+        Some((mint, decimals)) => sol::TokenTransfer {
+            from,
+            to,
+            mint: sol::parse_address(mint)?,
+            amount: lamports,
+            decimals: u8::try_from(decimals).map_err(|_| bad())?,
+            blockhash,
+            priority,
+        }
+        .message()?,
+        None => sol::Transfer {
+            from,
+            to,
+            lamports,
+            blockhash,
+            priority,
+        }
+        .message(),
     };
-    Ok(data_encoding::HEXLOWER.encode(&transfer.message()))
+    Ok(data_encoding::HEXLOWER.encode(&message))
 }
 
 /// Проверка перевода сетью без отправки: сеть сама скажет, пройдёт ли он (диагностика).
@@ -244,8 +286,10 @@ pub(crate) fn sol_simulate(
     from: &str,
     to: &str,
     lamports: u64,
+    token: Option<(&str, u32)>,
+    level: usize,
 ) -> Result<String, String> {
-    let message = sol_message(net, server, from, to, lamports)?;
+    let message = sol_message(net, server, from, to, lamports, token, level)?;
     let message = data_encoding::HEXLOWER
         .decode(message.as_bytes())
         .map_err(|e| e.to_string())?;
@@ -333,6 +377,7 @@ impl WalletWindow {
             stake_energy: true,
             staking: false,
             asset: 0,
+            priority: 0,
             tokens: vec![],
             stage: Stage::Edit,
             error: None,
@@ -341,6 +386,8 @@ impl WalletWindow {
         if self.coin == Coin::Tron {
             self.acct_tokens(cx);
             self.load_resources(cx);
+        } else {
+            self.acct_tokens(cx);
         }
         cx.notify();
     }
@@ -355,9 +402,27 @@ impl WalletWindow {
             self.epoch,
         );
         let listed = crate::tokens::tron_list(self.config.testnet, &self.saved_tokens());
+        let (coin, test) = (self.coin, self.config.testnet);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let tokens = cx
-                .background_spawn(async move { tron_tokens(&*tor, &server, &from, &listed) })
+                .background_spawn(async move {
+                    if coin == Coin::Tron {
+                        return tron_tokens(&*tor, &server, &from, &listed);
+                    }
+                    // Solana: всё, что лежит на адресе; названия есть только у известных
+                    crate::tokens::load(&*tor, coin, test, &server, &from, &[])
+                        .unwrap_or_default()
+                        .into_iter()
+                        .map(|r| {
+                            let token = tron::Token {
+                                symbol: crate::tokens::intern(&r.symbol),
+                                decimals: r.decimals,
+                                contract: crate::tokens::intern(&r.contract),
+                            };
+                            (token, r.units)
+                        })
+                        .collect()
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let (true, Some(form)) = (this.epoch == epoch, &mut this.acct) {
@@ -397,6 +462,7 @@ impl WalletWindow {
             // у TRON с известными ресурсами комиссия считается точно
             let fee = match &form.resources {
                 Some(Ok(r)) => u128::from(r.burn_for_transfer()),
+                _ if self.coin == Coin::Sol => u128::from(sol_fee(form.priority, false)),
                 _ => u128::from(fee(self.coin)),
             };
             let value = if form.all {
@@ -431,7 +497,7 @@ impl WalletWindow {
             self.epoch,
             self.coin,
         );
-        let (all, test) = (form.all, self.config.testnet);
+        let (all, test, level) = (form.all, self.config.testnet, form.priority);
         let balance = match &form.balance {
             Some(Ok(b)) => u64::try_from(*b).unwrap_or(u64::MAX),
             _ => 0,
@@ -446,7 +512,8 @@ impl WalletWindow {
                     let short = || tr!("не хватает средств вместе с комиссией").to_string();
                     let coins = u64::try_from(value).map_err(|_| short());
                     if coin == Coin::Sol {
-                        return sol_message(&*tor, &server, &from, &to, coins?);
+                        let token = token.map(|t| (t.contract, t.decimals));
+                        return sol_message(&*tor, &server, &from, &to, coins?, token, level);
                     }
                     // ресурсы восстанавливаются и тратятся: перед переводом они спрашиваются заново
                     let r = tronres::load(&*tor, &server, &from)?;
@@ -743,6 +810,22 @@ impl WalletWindow {
                     )
                 ),
                 match &form.resources {
+                    _ if n.coin == Coin::Sol => format!(
+                        "{} · {}",
+                        tr!(
+                            "комиссия {fee}",
+                            fee = chains::amount(
+                                u128::from(sol_fee(form.priority, true)),
+                                n.coin,
+                                test
+                            )
+                        ),
+                        tr!(
+                            "новому получателю токена ещё {rent}",
+                            rent =
+                                chains::amount(u128::from(sol::TOKEN_ACCOUNT_RENT), n.coin, test)
+                        )
+                    ),
                     Some(Ok(r)) => {
                         let fee = |energy| {
                             chains::amount(u128::from(r.burn_for_token(energy)), n.coin, test)
@@ -769,7 +852,8 @@ impl WalletWindow {
                 if n.coin == Coin::Sol {
                     tr!(
                         "комиссия {fee}",
-                        fee = chains::amount(u128::from(sol::FEE), n.coin, test)
+                        fee =
+                            chains::amount(u128::from(sol_fee(form.priority, false)), n.coin, test)
                     )
                 } else if let Some(Ok(r)) = &form.resources {
                     format!(
@@ -866,6 +950,28 @@ impl WalletWindow {
                     ),
                 &theme,
             ))
+            .when(n.coin == Coin::Sol, |p| {
+                p.child(ui::row(
+                    tr!("Приоритет"),
+                    crate::shell::hug(ui::segmented(
+                        "acct-priority",
+                        vec![
+                            (None, tr!("Без доплаты").to_string()),
+                            (None, tr!("Выше").to_string()),
+                            (None, tr!("Высокий").to_string()),
+                        ],
+                        form.priority,
+                        cx,
+                        |this, ix, _, cx| {
+                            if let Some(form) = &mut this.acct {
+                                form.priority = ix;
+                            }
+                            cx.notify();
+                        },
+                    )),
+                    &theme,
+                ))
+            })
             .when_some(summary, |p, text| {
                 p.child(ui::row(
                     tr!("Итого"),
@@ -908,5 +1014,46 @@ impl WalletWindow {
                         .on_click(cx.listener(|this, _, _, cx| this.acct_submit(cx))),
                 ),
         )
+    }
+}
+
+#[cfg(test)]
+mod live {
+    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
+    use super::sol_simulate;
+    use crate::chains::Net;
+
+    struct Direct;
+    impl Net for Direct {
+        fn agent(&self, _: &str) -> Option<ureq::Agent> {
+            Some(ureq::agent())
+        }
+        fn socks(&self, _: &str) -> Option<crate::tor::Socks> {
+            None
+        }
+    }
+
+    /// Настоящая сеть проверяет собранные переводы без подписи и без отправки:
+    /// `cargo test -p keywarden-wallet acctui::live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn solana_accepts_token_transfers_and_priority() {
+        let server = "https://api.mainnet-beta.solana.com";
+        // чужой адрес с USDC и SOL: подпись при такой проверке сеть не сверяет
+        let from = "F1guLKi5uwqD2iaTupsoHnwBmSVbLhovmdSvER6XrMVB";
+        let usdc = Some(("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 6));
+        // получатель без счёта USDC: счёт создаётся тем же переводом
+        let fresh = "vines1vzrYbzLMRdu58ou5XTby4qAqVRLmqo36NKPTg";
+        for (to, token, level) in [(fresh, usdc, 0), (fresh, usdc, 2), (fresh, None, 1)] {
+            let verdict = sol_simulate(&Direct, server, from, to, 1000, token, level).unwrap();
+            println!("{to} token={} level={level}: {verdict}", token.is_some());
+            assert_eq!(verdict, "ok");
+        }
+        // неверное число знаков сеть отвергает: поэтому Keywarden может показывать сумму целиком
+        let wrong = Some(("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", 9));
+        assert_ne!(
+            sol_simulate(&Direct, server, from, fresh, 1000, wrong, 0).unwrap(),
+            "ok"
+        );
     }
 }

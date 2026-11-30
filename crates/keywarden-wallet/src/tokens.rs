@@ -46,7 +46,7 @@ const FOUND_LIMIT: usize = 8;
 
 /// Строка на всё время работы: у известных токенов названия вшиты в программу, и остальной
 /// код ждёт такие же. Каждая строка запоминается один раз.
-fn intern(s: &str) -> &'static str {
+pub(crate) fn intern(s: &str) -> &'static str {
     static SEEN: std::sync::Mutex<Vec<&'static str>> = std::sync::Mutex::new(vec![]);
     let mut seen = SEEN.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(found) = seen.iter().find(|x| **x == s) {

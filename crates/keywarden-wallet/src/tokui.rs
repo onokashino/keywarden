@@ -175,7 +175,7 @@ impl WalletWindow {
         let (coin, test) = (n.coin, self.config.testnet);
         let hint = if coin == Coin::Sol {
             tr!(
-                "Что лежит на адресе кроме монеты сети. Отправка токенов Solana пока не поддерживается"
+                "Что лежит на адресе кроме монеты сети. Отправить токен можно на вкладке «Отправить»"
             )
         } else if tokens::finds(coin, test) {
             tr!(

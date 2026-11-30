@@ -4,7 +4,7 @@
 use crate::confirm::{Decision, Prompt};
 use crate::state::{Daemon, Reply};
 use keywarden_core::ipc::{ErrorCode, Response};
-use keywarden_core::sol::{self, Transfer};
+use keywarden_core::sol::{self, Action};
 use keywarden_core::wallet_derive::{self, Coin, Script};
 use keywarden_core::{evm, tr};
 
@@ -13,24 +13,59 @@ fn invalid(message: impl Into<String>) -> Response {
 }
 
 /// Что делает перевод, словами для окна подтверждения.
-pub fn describe(t: &Transfer, test: bool) -> Result<String, String> {
+pub fn describe(action: &Action, test: bool) -> Result<String, String> {
     let unit = if test { "tSOL" } else { "SOL" };
     let sol = |lamports: u64| format!("{} {unit}", evm::units_text(u128::from(lamports), 9));
-    let total = t
-        .lamports
-        .checked_add(sol::FEE)
-        .ok_or(tr!("сумма в транзакции больше, чем бывает"))?;
-    Ok([
-        tr!(
-            "{amount} на {to}",
-            amount = sol(t.lamports),
-            to = sol::address_text(&t.to)
-        ),
-        tr!("С адреса {from}", from = sol::address_text(&t.from)),
-        tr!("Комиссия {fee}", fee = sol(sol::FEE)),
-        tr!("Всего спишется {spend}", spend = sol(total)),
-    ]
-    .join("\n"))
+    let too_big = || tr!("сумма в транзакции больше, чем бывает").to_string();
+    let fee = |priority: &Option<sol::Priority>| -> Result<u64, String> {
+        let extra = priority.as_ref().map_or(Ok(0), sol::Priority::fee)?;
+        sol::FEE.checked_add(extra).ok_or_else(too_big)
+    };
+    match action {
+        Action::Sol(t) => {
+            let fee = fee(&t.priority)?;
+            let total = t.lamports.checked_add(fee).ok_or_else(too_big)?;
+            Ok([
+                tr!(
+                    "{amount} на {to}",
+                    amount = sol(t.lamports),
+                    to = sol::address_text(&t.to)
+                ),
+                tr!("С адреса {from}", from = sol::address_text(&t.from)),
+                tr!("Комиссия {fee}", fee = sol(fee)),
+                tr!("Всего спишется {spend}", spend = sol(total)),
+            ]
+            .join("\n"))
+        }
+        Action::Token(t) => {
+            // число знаков сеть сверяет с настоящим, поэтому количество можно показать как есть
+            let amount = evm::units_text(u128::from(t.amount), u32::from(t.decimals));
+            let what = match sol::token_name(&t.mint, test) {
+                Some(name) => tr!(
+                    "{amount} на {to}",
+                    amount = format!("{amount} {name}"),
+                    to = sol::address_text(&t.to)
+                ),
+                // имя чужому токену не выдумываем: человек видит адрес токена
+                None => tr!(
+                    "Токен {mint}: {amount} на {to}",
+                    mint = sol::address_text(&t.mint),
+                    amount = amount,
+                    to = sol::address_text(&t.to)
+                ),
+            };
+            Ok([
+                what,
+                tr!("С адреса {from}", from = sol::address_text(&t.from)),
+                tr!("Комиссия {fee}", fee = sol(fee(&t.priority)?)),
+                tr!(
+                    "Если у получателя ещё нет счёта этого токена, сеть спишет с вас ещё {rent} за его создание",
+                    rent = sol(sol::TOKEN_ACCOUNT_RENT)
+                ),
+            ]
+            .join("\n"))
+        }
+    }
 }
 
 impl Daemon {
@@ -44,19 +79,23 @@ impl Daemon {
         let bytes = data_encoding::HEXLOWER_PERMISSIVE
             .decode(message.trim().as_bytes())
             .map_err(|_| invalid(tr!("транзакция не разобрана")))?;
-        let transfer = Transfer::parse(&bytes).map_err(invalid)?;
+        let action = sol::parse(&bytes).map_err(invalid)?;
+        let from = match &action {
+            Action::Sol(t) => t.from,
+            Action::Token(t) => t.from,
+        };
         let path = wallet_derive::default_path(Coin::Sol, Script::Legacy, account, 0);
         let key = |seed: &[u8]| wallet_derive::ed25519_secret(seed, &path).map_err(invalid);
         let (seed, title) = self.wallet_seed(&id)?;
         // подписывать можно только перевод со своего адреса: проверяем до вопроса человеку
         let own = sol::address_of(&*key(&seed)?);
         drop(seed);
-        if own != transfer.from {
+        if own != from {
             return Err(invalid(tr!(
                 "перевод с адреса, которого нет в этом кошельке"
             )));
         }
-        let text = describe(&transfer, test).map_err(invalid)?;
+        let text = describe(&action, test).map_err(invalid)?;
         if self.config().wallet_spend_auth {
             self.require_elevation()?;
         }
@@ -81,7 +120,12 @@ impl Daemon {
         }
         // пока окно ждало ответа, базу могли закрыть: ключ читается заново
         let (seed, _) = self.wallet_seed(&id)?;
-        let raw = transfer.sign(&*key(&seed)?).map_err(invalid)?;
+        let secret = key(&seed)?;
+        let raw = match &action {
+            Action::Sol(t) => t.sign(&secret),
+            Action::Token(t) => t.sign(&secret),
+        }
+        .map_err(invalid)?;
         Ok(Response::SolSigned {
             raw: data_encoding::BASE64.encode(&raw),
         })
@@ -91,6 +135,7 @@ impl Daemon {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use keywarden_core::sol::{Priority, TokenTransfer, Transfer};
 
     #[test]
     fn transfer_is_described_in_whole_coins() {
@@ -99,7 +144,22 @@ mod tests {
             to: [0; 32],
             lamports: 1_500_000_000,
             blockhash: [9; 32],
+            priority: None,
         };
+        let urgent = Action::Sol(Transfer {
+            priority: Some(Priority {
+                units: 1_000,
+                price: 100_000,
+            }),
+            ..t.clone()
+        });
+        // плата за приоритет входит в комиссию и в итог
+        let text = describe(&urgent, false).unwrap();
+        assert!(
+            text.contains("0.0000051 SOL") && text.contains("1.5000051 SOL"),
+            "{text}"
+        );
+        let t = Action::Sol(t);
         let text = describe(&t, false).unwrap();
         assert!(
             text.contains("1.5 SOL на 11111111111111111111111111111111"),
@@ -110,6 +170,33 @@ mod tests {
             "{text}"
         );
         assert!(describe(&t, true).unwrap().contains("1.5 tSOL"));
+    }
+
+    #[test]
+    fn token_transfer_names_only_known_tokens() {
+        let usdc = sol::parse_address("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v").unwrap();
+        let t = TokenTransfer {
+            from: [1; 32],
+            to: [0; 32],
+            mint: usdc,
+            amount: 12_500_000,
+            decimals: 6,
+            blockhash: [9; 32],
+            priority: None,
+        };
+        let text = describe(&Action::Token(t.clone()), false).unwrap();
+        assert!(
+            text.contains("12.5 USDC на 11111111111111111111111111111111"),
+            "{text}"
+        );
+        // возможная плата за счёт токена получателя названа заранее
+        assert!(text.contains("0.00203928 SOL"), "{text}");
+        // в тестовой сети и у чужого токена имени нет: виден адрес токена
+        let text = describe(&Action::Token(t), true).unwrap();
+        assert!(
+            text.contains("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 12.5 на"),
+            "{text}"
+        );
     }
 
     #[tokio::test]
@@ -159,6 +246,7 @@ mod tests {
             to: [7; 32],
             lamports: 1_000,
             blockhash: [9; 32],
+            priority: None,
         };
         let r = sign(&t).await;
         let Response::SolSigned { raw } = r else {
@@ -170,5 +258,29 @@ mod tests {
         t.from = [8; 32];
         let r = sign(&t).await;
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
+        // перевод токена со своего адреса подписывается, сообщение уходит в сеть без изменений
+        let token = TokenTransfer {
+            from,
+            to: [7; 32],
+            mint: [6; 32],
+            amount: 5,
+            decimals: 0,
+            blockhash: [9; 32],
+            priority: None,
+        };
+        let message = token.message().unwrap();
+        let r = d
+            .handle(Request::SolSign {
+                id: id.clone(),
+                test: false,
+                account: 0,
+                message: data_encoding::HEXLOWER.encode(&message),
+            })
+            .await;
+        let Response::SolSigned { raw } = r else {
+            panic!("{r:?}")
+        };
+        let raw = data_encoding::BASE64.decode(raw.as_bytes()).unwrap();
+        assert_eq!(&raw[65..], message.as_slice());
     }
 }

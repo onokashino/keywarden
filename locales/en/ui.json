@@ -771,7 +771,6 @@
   "Токен добавлен": "Token added",
   "Токенов на адресе нет": "No tokens on this address",
   "Токены": "Tokens",
-  "Что лежит на адресе кроме монеты сети. Отправка токенов Solana пока не поддерживается": "What the address holds besides the network coin. Sending Solana tokens is not supported yet",
   "добавлен вами": "added by you",
   "известный": "known",
   "найден на адресе": "found on address",
@@ -808,5 +807,11 @@
   "Очередь сети": "Network queue",
   "ждут подтверждения: {n}. Новый перевод встанет за ними": "waiting for confirmation: {n}. A new transfer will queue behind them",
   "Ускорить первый": "Speed up the first",
-  "Отменить первый": "Cancel the first"
+  "Отменить первый": "Cancel the first",
+  "Что лежит на адресе кроме монеты сети. Отправить токен можно на вкладке «Отправить»": "What the address holds besides the network coin. Send a token from the Send tab",
+  "новому получателю токена ещё {rent}": "plus {rent} if the recipient is new to this token",
+  "Приоритет": "Priority",
+  "Без доплаты": "No extra fee",
+  "Выше": "Higher",
+  "Высокий": "High"
 }

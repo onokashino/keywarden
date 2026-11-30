@@ -246,5 +246,7 @@
   "Разморозить {amount} ({resource}): вернутся через 14 дней": "Unfreeze {amount} ({resource}): they return in 14 days",
   "Забрать размороженные TRX, срок которых вышел": "Withdraw unfrozen TRX whose waiting period is over",
   "Адрес {from}": "Address {from}",
-  "Монеты остаются вашими и на этом же адресе": "The coins stay yours and on this same address"
+  "Монеты остаются вашими и на этом же адресе": "The coins stay yours and on this same address",
+  "Если у получателя ещё нет счёта этого токена, сеть спишет с вас ещё {rent} за его создание": "If the recipient has no account for this token yet, the network will charge you another {rent} to create it",
+  "Токен {mint}: {amount} на {to}": "Token {mint}: {amount} to {to}"
 }
