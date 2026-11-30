@@ -189,6 +189,34 @@ impl WalletWindow {
                         })
                         .child(format!("{}{amount}", if came { "+" } else { "−" })),
                 )
+                // свой перевод, который ещё не в блоке, можно заменить: поднять комиссию или
+                // вернуть монеты себе. У Dogecoin узлы замену не передают
+                .when(
+                    e.height <= 0 && !e.spent.is_empty() && matches!(coin, Coin::Btc | Coin::Ltc),
+                    |d| {
+                        let (fast, back) = (e.txid.clone(), e.txid.clone());
+                        d.child(
+                            Button::new(("tx-fast", ix))
+                                .outline()
+                                .small()
+                                .label(tr!("Ускорить"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.send_replace(fast.clone(), false, w, cx)
+                                })),
+                        )
+                        .child(
+                            Button::new(("tx-back", ix))
+                                .ghost()
+                                .small()
+                                .label(tr!("Отменить перевод"))
+                                .on_click(cx.listener(move |this, _, w, cx| {
+                                    cx.stop_propagation();
+                                    this.send_replace(back.clone(), true, w, cx)
+                                })),
+                        )
+                    },
+                )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     this.flash(tr!("Номер перевода скопирован"), cx);

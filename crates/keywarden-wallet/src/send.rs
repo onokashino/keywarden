@@ -384,6 +384,93 @@ pub fn finalize(mut psbt: Psbt, kind: Script) -> Result<Transaction, String> {
     Ok(psbt.unsigned_tx)
 }
 
+/// Замена застрявшего перевода: те же монеты, комиссия выше. `cancel`: вместо получателей
+/// всё возвращается на этот свой адрес. Ответ: план, первый получатель и номер адреса сдачи.
+///
+/// Сеть принимает замену, только если она платит больше прежней хотя бы на цену своей
+/// передачи. Прибавка берётся из сдачи: новых монет замена не добавляет.
+pub fn replacement(
+    tx: &Transaction,
+    previous: &HashMap<Txid, Transaction>,
+    places: &HashMap<Vec<u8>, (u32, u32)>,
+    rate: f64,
+    cancel: Option<ScriptBuf>,
+    dust: u64,
+) -> Result<(Plan, ScriptBuf, u32), String> {
+    let mut inputs = vec![];
+    for i in &tx.input {
+        if !i.sequence.is_rbf() {
+            return Err(tr!("этот перевод отправлен без права замены").into());
+        }
+        let out = previous
+            .get(&i.previous_output.txid)
+            .filter(|p| p.compute_txid() == i.previous_output.txid)
+            .and_then(|p| p.output.get(i.previous_output.vout as usize))
+            .ok_or(tr!("сервер не отдал прошлую транзакцию монеты"))?;
+        let (chain, index) = *places
+            .get(out.script_pubkey.as_bytes())
+            .ok_or(tr!("в переводе есть монеты не этого кошелька"))?;
+        inputs.push(Utxo {
+            txid: i.previous_output.txid,
+            vout: i.previous_output.vout,
+            value: out.value.to_sat(),
+            chain,
+            index,
+        });
+    }
+    let total: u64 = inputs.iter().map(|u| u.value).sum();
+    let paid: u64 = tx.output.iter().map(|o| o.value.to_sat()).sum();
+    let old_fee = total
+        .checked_sub(paid)
+        .ok_or(tr!("сервер отдал не ту транзакцию: перевод остановлен"))?;
+    let vsize = tx.vsize() as u64;
+    let fee = ((vsize as f64 * rate).ceil() as u64).max(old_fee + vsize);
+    // сдача: выход на свой адрес сдачи; остальное получатели
+    let change_at = tx.output.iter().position(|o| {
+        places
+            .get(o.script_pubkey.as_bytes())
+            .is_some_and(|p| p.0 == 1)
+    });
+    let change_index = change_at
+        .and_then(|at| places.get(tx.output[at].script_pubkey.as_bytes()))
+        .map_or(0, |p| p.1);
+    if let Some(to) = cancel {
+        let amount = total
+            .checked_sub(fee)
+            .filter(|a| *a >= dust)
+            .ok_or(tr!("монет не хватает на комиссию отмены"))?;
+        let plan = Plan {
+            inputs,
+            amount,
+            extra: vec![],
+            fee,
+            change: 0,
+        };
+        return Ok((plan, to, change_index));
+    }
+    let short = || tr!("сдачи не хватает, чтобы поднять комиссию").to_string();
+    let change = change_at.map_or(0, |at| tx.output[at].value.to_sat());
+    let left = change.checked_sub(fee - old_fee).ok_or_else(short)?;
+    let mut recipients = tx
+        .output
+        .iter()
+        .enumerate()
+        .filter(|(at, _)| Some(*at) != change_at)
+        .map(|(_, o)| (o.script_pubkey.clone(), o.value.to_sat()));
+    let (to, amount) = recipients
+        .next()
+        .ok_or(tr!("у перевода нет получателя: его можно только отменить"))?;
+    let plan = Plan {
+        inputs,
+        amount,
+        extra: recipients.collect(),
+        // остаток сдачи меньше «пыли» уходит в комиссию целиком
+        fee: if left < dust { fee + left } else { fee },
+        change: if left < dust { 0 } else { left },
+    };
+    Ok((plan, to, change_index))
+}
+
 /// Имя монеты в настройках и в выборе: транзакция и номер выхода.
 pub fn coin_id(u: &Utxo) -> String {
     format!("{}:{}", u.txid, u.vout)
@@ -737,6 +824,55 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn stuck_transfer_is_replaced_from_its_own_change() {
+        use super::replacement;
+        let k = keys();
+        let prev = funding(&k, 3, 500_000);
+        let utxo = Utxo {
+            txid: prev.compute_txid(),
+            vout: 0,
+            value: 500_000,
+            chain: 0,
+            index: 3,
+        };
+        let p = Plan {
+            inputs: vec![utxo.clone()],
+            amount: 100_000,
+            extra: vec![],
+            fee: 300,
+            change: 399_700,
+        };
+        let previous = HashMap::from([(utxo.txid, prev)]);
+        let stuck = build(&p, &k, to(), 7, &previous).unwrap().unsigned_tx;
+        let places = HashMap::from([
+            (k.script(0, 3).unwrap().to_bytes(), (0, 3)),
+            (k.script(1, 7).unwrap().to_bytes(), (1, 7)),
+        ]);
+        // ускорение: получатель и сумма те же, прибавка из сдачи, адрес сдачи прежний
+        let (fast, to_script, change_index) =
+            replacement(&stuck, &previous, &places, 20.0, None, 546).unwrap();
+        assert_eq!((to_script, change_index), (to(), 7));
+        assert_eq!(fast.amount, 100_000);
+        assert!(fast.fee > 300 + stuck.vsize() as u64);
+        assert_eq!(fast.amount + fast.fee + fast.change, 500_000);
+        assert_eq!(fast.inputs, vec![utxo]);
+        // ставка ниже прежней всё равно даёт прибавку, иначе сеть замену не примет
+        let (slow, ..) = replacement(&stuck, &previous, &places, 0.1, None, 546).unwrap();
+        assert_eq!(slow.fee, 300 + stuck.vsize() as u64);
+        // отмена: всё, кроме комиссии, возвращается на свой адрес
+        let home = k.script(1, 7).unwrap();
+        let (back, to_script, _) =
+            replacement(&stuck, &previous, &places, 20.0, Some(home.clone()), 546).unwrap();
+        assert_eq!(to_script, home);
+        assert_eq!((back.amount + back.fee, back.change), (500_000, 0));
+        // сдачи не хватает на такую комиссию
+        assert!(replacement(&stuck, &previous, &places, 5000.0, None, 546).is_err());
+        // чужая монета во входах: не наш перевод
+        let foreign = HashMap::from([(k.script(1, 7).unwrap().to_bytes(), (1, 7))]);
+        assert!(replacement(&stuck, &previous, &foreign, 20.0, None, 546).is_err());
     }
 
     #[test]

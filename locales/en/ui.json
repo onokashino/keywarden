@@ -792,5 +792,13 @@
   "перевод свяжет адресов: {n}": "this transfer will link {n} addresses",
   "приём": "receive",
   "получатель {n}": "recipient {n}",
-  "Ещё получатель этим же переводом": "Another recipient in the same transfer"
+  "Ещё получатель этим же переводом": "Another recipient in the same transfer",
+  "Собираю замену перевода": "Building the replacement",
+  "Ускорить": "Speed up",
+  "Отменить перевод": "Cancel transfer",
+  "этот перевод отправлен без права замены": "this transfer was sent without the right to replace it",
+  "в переводе есть монеты не этого кошелька": "the transfer spends coins that are not from this wallet",
+  "монет не хватает на комиссию отмены": "not enough coins for the cancellation fee",
+  "сдачи не хватает, чтобы поднять комиссию": "the change is too small to raise the fee",
+  "у перевода нет получателя: его можно только отменить": "the transfer has no recipient: it can only be cancelled"
 }

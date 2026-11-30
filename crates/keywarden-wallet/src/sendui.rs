@@ -463,6 +463,81 @@ impl WalletWindow {
         }));
     }
 
+    /// Заменить застрявший перевод: с комиссией следующего блока (`cancel`: вернуть монеты
+    /// себе). Замену показывает и подписывает Keywarden, как обычный перевод.
+    pub(crate) fn send_replace(
+        &mut self,
+        txid: String,
+        cancel: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let coin = self.coin;
+        let addresses: Vec<(u32, u32)> = match self.network(coin).map(|n| &n.balance) {
+            Some(Balance::Ready(f)) => f.addresses.iter().map(|a| (a.chain, a.index)).collect(),
+            _ => return,
+        };
+        self.section = 2;
+        self.open_send(window, cx);
+        let Ok(keys) = self.send_keys() else { return };
+        if !matches!(self.send.as_ref().map(|f| &f.stage), Some(Stage::Edit)) {
+            return;
+        }
+        let (server, tor, epoch) = (self.server(coin), self.tor.clone(), self.epoch);
+        self.send_stage(Stage::Busy(tr!("Собираю замену перевода").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_spawn(async move {
+                    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+                    let id: bitcoin::Txid = txid.parse().map_err(|_| bad())?;
+                    let stuck = btc::transactions(&*tor, &server, vec![id])?
+                        .remove(&id)
+                        .filter(|t| t.compute_txid() == id)
+                        .ok_or_else(bad)?;
+                    let previous = btc::transactions(
+                        &*tor,
+                        &server,
+                        stuck.input.iter().map(|i| i.previous_output.txid).collect(),
+                    )?;
+                    let mut places = std::collections::HashMap::new();
+                    for (chain, index) in addresses {
+                        places.insert(keys.script(chain, index)?.to_bytes(), (chain, index));
+                    }
+                    // отмена возвращает монеты туда, откуда они взяты: новых связей не появляется
+                    let home = match (cancel, stuck.input.first()) {
+                        (true, Some(i)) => previous
+                            .get(&i.previous_output.txid)
+                            .and_then(|p| p.output.get(i.previous_output.vout as usize))
+                            .map(|o| o.script_pubkey.clone()),
+                        _ => None,
+                    };
+                    if cancel && home.is_none() {
+                        return Err(bad());
+                    }
+                    let rate = btc::rates(&*tor, &server)[2];
+                    let (plan, to, change_index) = send::replacement(
+                        &stuck,
+                        &previous,
+                        &places,
+                        rate,
+                        home,
+                        send::dust(coin),
+                    )?;
+                    send::build(&plan, &keys, to, change_index, &previous).map(|p| p.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match built {
+                    Ok(psbt) => this.send_sign(psbt, cx),
+                    Err(e) => this.send_fail(e, cx),
+                }
+            });
+        }));
+    }
+
     /// Попросить Keywarden подписать: он покажет своё окно с получателем, суммой и комиссией.
     fn send_sign(&mut self, psbt: String, cx: &mut Context<Self>) {
         let Some(id) = self.selected.clone() else {

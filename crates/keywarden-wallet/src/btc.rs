@@ -209,7 +209,15 @@ pub fn previous(
     server: &str,
     plan: &Plan,
 ) -> Result<HashMap<Txid, Transaction>, String> {
-    let mut ids: Vec<Txid> = plan.inputs.iter().map(|u| u.txid).collect();
+    transactions(net, server, plan.inputs.iter().map(|u| u.txid).collect())
+}
+
+/// Транзакции по номерам, как их отдаёт сервер.
+pub fn transactions(
+    net: &dyn Net,
+    server: &str,
+    mut ids: Vec<Txid>,
+) -> Result<HashMap<Txid, Transaction>, String> {
     ids.sort();
     ids.dedup();
     let txs = if electrum::is_electrum(server) {
