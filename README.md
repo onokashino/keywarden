@@ -21,7 +21,7 @@ keeps your devices in step.
   stored in the KeePassXC format. Every new site is confirmed in a Keywarden window.
 - **Entry types**: login, card, identity, note, SSH key, passkey, crypto wallet.
 - **2FA codes** like an authenticator app, with QR import and `.2fas` import and export.
-- **SSH agent** with per-use confirmation and `kw ssh`, a terminal server picker by vault folder; **autotype**, **password health** (weak, reused,
+- **SSH agent** with per-use confirmation, `kw ssh`, a terminal server picker by vault folder, and `kw ssh add` to add a server step by step; **autotype**, **password health** (weak, reused,
   Have I Been Pwned with k-anonymity), Secret Service replacement on Linux.
 - **Wallet** (preview, a separate app `keywarden-wallet`): Bitcoin, Litecoin, Dogecoin, Ethereum,
   BNB, Solana and TRON over a built-in Tor. Seed phrases and keys stay in the vault: every

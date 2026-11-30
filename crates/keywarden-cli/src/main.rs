@@ -425,7 +425,10 @@ enum Cmd {
         #[arg(long)]
         password_stdin: bool,
     },
-    #[command(about = tr!("Выбрать сервер и подключиться: хосты ключей SSH по папкам и из ~/.ssh/config"))]
+    #[command(
+        about = tr!("Выбрать сервер и подключиться: хосты ключей SSH по папкам и из ~/.ssh/config"),
+        after_help = tr!("Новый сервер по шагам: kw ssh add [имя] [user@host:port]")
+    )]
     Ssh {
         #[arg(long, help = tr!("только вывести хосты: папка, название, адрес"))]
         list: bool,
@@ -1643,6 +1646,10 @@ fn run(cli: Cli) -> Result<()> {
             let config =
                 std::fs::read_to_string(keywarden_core::platform::home().join(".ssh/config"))
                     .unwrap_or_default();
+            // kw ssh add [имя] [адрес]: новый сервер по шагам
+            if query.first().map(String::as_str) == Some("add") {
+                return ssh_add(&mut c, &query[1..]);
+            }
             let q = query.join(" ");
             if list || !q.is_empty() {
                 let keys = search_kind(&mut c, EntryKind::SshKey)?;
@@ -2167,6 +2174,159 @@ fn ssh_servers(c: &mut Client) -> Result<Vec<keywarden_core::ipc::SshHost>> {
         Response::SshHosts { hosts } => Ok(hosts),
         _ => bail!(tr!("нет ответа")),
     }
+}
+
+/// Строка с клавиатуры: подпись, подсказка серым, пустой ответ возвращает пустую строку.
+fn ask(label: &str, hint: &str) -> Result<String> {
+    use std::io::Write as _;
+    eprint!(
+        "{} {}\n{} ",
+        term::accent(label),
+        term::dim(hint),
+        term::accent(">")
+    );
+    std::io::stderr().flush()?;
+    let mut line = String::new();
+    if std::io::stdin().read_line(&mut line)? == 0 {
+        bail!(tr!("ввод прерван"));
+    }
+    Ok(line.trim().to_string())
+}
+
+/// Папка серверов по пути под «SSH»: недостающие создаются. Ответ: id папки.
+fn ssh_folder(c: &mut Client, path: &str) -> Result<String> {
+    let mut parent: Option<String> = None;
+    let mut at = String::new();
+    for name in std::iter::once("SSH").chain(path.split('/').filter(|p| !p.trim().is_empty())) {
+        let name = name.trim();
+        at = if at.is_empty() {
+            name.to_string()
+        } else {
+            format!("{at}/{name}")
+        };
+        let found = groups(c)?
+            .into_iter()
+            .find(|g| !g.is_recycle_bin && g.path.eq_ignore_ascii_case(&at));
+        let id = match found {
+            Some(g) => g.id,
+            None => match call(
+                c,
+                Request::AddGroup {
+                    parent: parent.clone(),
+                    name: name.into(),
+                },
+            )? {
+                Response::Created { id } => id,
+                _ => bail!(tr!("нет ответа")),
+            },
+        };
+        parent = Some(id);
+    }
+    parent.ok_or_else(|| anyhow!(tr!("нет ответа")))
+}
+
+/// `kw ssh add`: новая запись «Сервер SSH». Имя и адрес можно дать сразу, остальное
+/// спрашивается по шагам (в скрипте без терминала остальное остаётся пустым).
+fn ssh_add(c: &mut Client, given: &[String]) -> Result<()> {
+    use keywarden_core::ssh_hosts as h;
+    let interactive = std::io::stdin().is_terminal();
+    if interactive {
+        eprintln!("{}", term::bold(tr!("Новый сервер SSH")));
+    }
+    let need = |value: Option<&String>, label: &str, hint: &str| -> Result<String> {
+        match value {
+            Some(v) => Ok(v.trim().to_string()),
+            None if interactive => ask(label, hint),
+            None => bail!(tr!("укажите имя и адрес: kw ssh add имя user@host:port")),
+        }
+    };
+    let name = need(
+        given.first(),
+        tr!("Имя"),
+        tr!("как в команде ssh имя, например web-1"),
+    )?;
+    if h::alias(&name).as_deref() != Some(name.as_str()) {
+        bail!(tr!(
+            "имя сервера: латиница, цифры, точка, дефис, без пробелов"
+        ));
+    }
+    if ssh_servers(c)?
+        .iter()
+        .any(|s| s.alias.eq_ignore_ascii_case(&name))
+    {
+        bail!(tr!("сервер «{name}» уже есть в базе", name = name));
+    }
+    let address = need(given.get(1), tr!("Адрес"), "user@host:port")?;
+    if h::address(&address).is_none() {
+        bail!(tr!(
+            "адрес не разобран: нужен вид user@host:port, порт и пользователь не обязательны"
+        ));
+    }
+    let mut set = vec![
+        FieldSet::new("Title", name.clone()),
+        FieldSet::new("URL", address.clone()),
+    ];
+    let mut folder = String::new();
+    if interactive {
+        // ключ: номер из списка ключей базы; пусто: любой ключ агента
+        let keys = search_kind(c, EntryKind::SshKey)?;
+        if !keys.is_empty() {
+            for (i, k) in keys.iter().enumerate() {
+                eprintln!("  {} {}", term::dim(&format!("{:>2}", i + 1)), k.title);
+            }
+            let pick = ask(
+                tr!("Ключ"),
+                tr!("номер из списка; пусто: любой ключ агента"),
+            )?;
+            if !pick.is_empty() {
+                let key = pick
+                    .parse::<usize>()
+                    .ok()
+                    .and_then(|n| keys.get(n.wrapping_sub(1)))
+                    .or_else(|| keys.iter().find(|k| k.title.eq_ignore_ascii_case(&pick)))
+                    .ok_or_else(|| anyhow!(tr!("такого ключа в списке нет")))?;
+                set.push(FieldSet::new(h::KEY, key.title.clone()));
+            }
+        }
+        let proxy = ask(
+            tr!("Через хост"),
+            tr!("ProxyJump: bastion или user@bastion:2222; пусто: напрямую"),
+        )?;
+        if !proxy.is_empty() {
+            if !h::proxy_ok(&proxy) {
+                bail!(tr!("хост для ProxyJump не разобран"));
+            }
+            set.push(FieldSet::new(h::PROXY, proxy));
+        }
+        folder = ask(
+            tr!("Папка"),
+            tr!("например prod или clients/acme; пусто: без папки"),
+        )?;
+    }
+    let patch = EntryPatch {
+        kind: Some(EntryKind::SshHost),
+        group: Some(ssh_folder(c, &folder)?),
+        set,
+        ..Default::default()
+    };
+    let Response::Created { .. } = call(c, Request::Add { patch })? else {
+        bail!(tr!("нет ответа"))
+    };
+    term::ok(tr!("сервер «{name}» добавлен: kw ssh {name}", name = name));
+    if interactive && ask(tr!("Подключиться сейчас?"), "Y/n")?.to_lowercase() != "n"
+    {
+        let hosts = ssh_servers(c)?;
+        let host = hosts
+            .iter()
+            .find(|s| s.alias == name)
+            .ok_or_else(|| anyhow!(tr!("нет ответа")))?;
+        let args = host.args.clone();
+        if host.knock_first {
+            knock(c, &name)?;
+        }
+        return exec("ssh", &args, None);
+    }
+    Ok(())
 }
 
 fn knock(c: &mut Client, alias: &str) -> Result<()> {

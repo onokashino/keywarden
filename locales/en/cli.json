@@ -345,5 +345,20 @@
   "заметки": "notes",
   "Заблокирована": "Locked",
   "Открыта": "Open",
-  "Обменов пока не было. Настроить: kw sync lan on или kw sync webdav АДРЕС": "No exchanges yet. Set up: kw sync lan on or kw sync webdav URL"
+  "Обменов пока не было. Настроить: kw sync lan on или kw sync webdav АДРЕС": "No exchanges yet. Set up: kw sync lan on or kw sync webdav URL",
+  "ProxyJump: bastion или user@bastion:2222; пусто: напрямую": "ProxyJump: bastion or user@bastion:2222; empty: direct",
+  "Новый сервер SSH": "New SSH server",
+  "Новый сервер по шагам: kw ssh add [имя] [user@host:port]": "A new server step by step: kw ssh add [name] [user@host:port]",
+  "Подключиться сейчас?": "Connect now?",
+  "адрес не разобран: нужен вид user@host:port, порт и пользователь не обязательны": "the address is not understood: use user@host:port, the port and the user are optional",
+  "ввод прерван": "input interrupted",
+  "имя сервера: латиница, цифры, точка, дефис, без пробелов": "server name: Latin letters, digits, dot, hyphen, no spaces",
+  "как в команде ssh имя, например web-1": "as in ssh name, for example web-1",
+  "например prod или clients/acme; пусто: без папки": "for example prod or clients/acme; empty: no folder",
+  "номер из списка; пусто: любой ключ агента": "a number from the list; empty: any key of the agent",
+  "сервер «{name}» добавлен: kw ssh {name}": "server “{name}” added: kw ssh {name}",
+  "сервер «{name}» уже есть в базе": "server “{name}” is already in the vault",
+  "такого ключа в списке нет": "no such key in the list",
+  "укажите имя и адрес: kw ssh add имя user@host:port": "give a name and an address: kw ssh add name user@host:port",
+  "хост для ProxyJump не разобран": "the ProxyJump host is not understood"
 }
