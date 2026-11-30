@@ -31,7 +31,10 @@ const SPEED: [u128; 3] = [100, 115, 140];
 /// Что нужно знать о счёте перед переводом.
 #[derive(Debug, Clone)]
 pub(crate) struct Ready {
+    /// номер следующего перевода с учётом тех, что ждут в очереди сети
     pub nonce: u64,
+    /// номер первого перевода, который ещё не в блоке; меньше `nonce`: очередь не пуста
+    pub mined: u64,
     pub gas_price: u128,
     pub balance: u128,
     /// известные токены сети и сколько их на этом адресе
@@ -44,7 +47,9 @@ pub(crate) struct EvmForm {
     auth: Entity<InputState>,
     /// 0: монета сети, дальше токены по порядку из `Ready`
     asset: usize,
+    /// 0..2 по рынку, 3 своя цена газа из поля `gas_price`
     speed: usize,
+    gas_price: Entity<InputState>,
     all: bool,
     /// адрес, с которого идёт перевод, и его номер в счёте
     from: String,
@@ -90,9 +95,62 @@ pub(crate) fn prepare(
     }
     Ok(Ready {
         nonce: hex_u128(&ask("eth_getTransactionCount", json!([from, "pending"]))?)? as u64,
+        mined: hex_u128(&ask("eth_getTransactionCount", json!([from, "latest"]))?)? as u64,
         gas_price: hex_u128(&ask("eth_gasPrice", json!([]))?)?,
         balance: hex_u128(&ask("eth_getBalance", json!([from, "latest"]))?)?,
         tokens,
+    })
+}
+
+/// Своя цена газа из поля, в gwei. Выше рыночной в 50 раз это почти наверняка опечатка.
+fn own_gas_price(text: &str, market: u128) -> Result<u128, String> {
+    let price = evm::parse_units(text.trim().replace(',', ".").as_str(), 9)
+        .map_err(|_| tr!("укажите цену газа числом, в gwei"))?;
+    if price == 0 {
+        return Err(tr!("цена газа больше нуля").into());
+    }
+    if price > market.max(1_000_000_000).saturating_mul(50) {
+        return Err(tr!("цена газа в 50 раз выше обычной: проверьте число").into());
+    }
+    Ok(price)
+}
+
+/// Цена газа для замены перевода. Сеть принимает замену, только если она дороже прежней
+/// не меньше чем на десятую часть; берём с запасом и не ниже быстрой рыночной.
+fn replace_price(old: Option<u128>, market: u128) -> u128 {
+    let fast = market * SPEED[2] / 100;
+    old.map_or(fast * 2, |old| fast.max(old + old / 8 + 1))
+}
+
+/// Перевод с этим номером из тех, что кошелёк отправлял сам и что ещё не в блоке.
+fn queued(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    hashes: &[String],
+    nonce: u64,
+) -> Option<(Tx, u128)> {
+    hashes.iter().find_map(|hash| {
+        let t = chains::rpc(net, from, server, "eth_getTransactionByHash", json!([hash])).ok()?;
+        if !t["blockNumber"].is_null() || hex_u128(&t["nonce"]).ok()? as u64 != nonce {
+            return None;
+        }
+        let price = hex_u128(&t["gasPrice"]).ok()?;
+        let data = t["input"].as_str()?.trim_start_matches("0x");
+        Some((
+            Tx {
+                nonce,
+                gas_price: price,
+                gas: hex_u128(&t["gas"]).ok()? as u64,
+                to: evm::parse_address(t["to"].as_str()?).ok()?,
+                value: hex_u128(&t["value"]).ok()?,
+                data: data_encoding::HEXLOWER_PERMISSIVE
+                    .decode(data.as_bytes())
+                    .ok()?,
+                chain_id: 0,
+            },
+            price,
+        ))
     })
 }
 
@@ -134,8 +192,10 @@ impl WalletWindow {
         let to = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес получателя")));
         let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.01"));
         let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let gas_price = cx.new(|cx| InputState::new(window, cx).placeholder("gwei"));
         let subs = vec![
             cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&gas_price, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
                 if let (InputEvent::Change, Some(form)) = (ev, &mut this.evm) {
                     form.all = false;
@@ -156,6 +216,7 @@ impl WalletWindow {
             auth,
             asset: 0,
             speed: 1,
+            gas_price,
             all: false,
             from,
             index,
@@ -209,7 +270,10 @@ impl WalletWindow {
             .to_string();
         Some((|| {
             let to = evm::parse_address(&to)?;
-            let gas_price = ready.gas_price * SPEED[form.speed] / 100;
+            let gas_price = match SPEED.get(form.speed) {
+                Some(percent) => ready.gas_price * percent / 100,
+                None => own_gas_price(form.gas_price.read(cx).value().as_ref(), ready.gas_price)?,
+            };
             let short = || tr!("не хватает средств вместе с комиссией").to_string();
             let base = Tx {
                 nonce: ready.nonce,
@@ -423,11 +487,91 @@ impl WalletWindow {
                 .await;
             let _ = this.update(cx, |this, cx| match sent {
                 Ok(id) => {
+                    this.evm_remember(&id);
                     this.evm_stage(Stage::Done(id), cx);
                     this.flash(tr!("Перевод отправлен"), cx);
                     this.fetch(coin, true, cx);
                 }
                 Err(e) => this.evm_fail(e, cx),
+            });
+        }));
+    }
+
+    fn evm_sent_key(&self) -> Option<String> {
+        let form = self.evm.as_ref()?;
+        Some(format!(
+            "{}:{}",
+            chains::server_key(self.coin, self.config.testnet),
+            form.from
+        ))
+    }
+
+    /// Запомнить номер отправленного перевода: по нему его можно будет ускорить.
+    fn evm_remember(&mut self, hash: &str) {
+        let Some(key) = self.evm_sent_key() else {
+            return;
+        };
+        let list = self.config.sent.entry(key).or_default();
+        list.insert(0, hash.to_string());
+        list.truncate(10);
+        self.config.save();
+    }
+
+    /// Заменить первый перевод из очереди сети: тем же с ценой газа выше или, при отмене,
+    /// пустым переводом самому себе. Перевод, отправленный не из этого кошелька, можно
+    /// только отменить: что в нём было, кошелёк не знает.
+    fn evm_replace(&mut self, cancel: bool, cx: &mut Context<Self>) {
+        let (Some(form), Some(key)) = (&self.evm, self.evm_sent_key()) else {
+            return;
+        };
+        let Some(Ok(ready)) = &form.ready else { return };
+        if !matches!(form.stage, Stage::Edit) || ready.mined >= ready.nonce {
+            return;
+        }
+        let hashes = self.config.sent.get(&key).cloned().unwrap_or_default();
+        let (nonce, market, chain_id) = (ready.mined, ready.gas_price, self.evm_chain());
+        let (server, tor, from, epoch) = (
+            self.evm_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.epoch,
+        );
+        self.evm_stage(Stage::Busy(tr!("Собираю замену перевода").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_spawn(async move {
+                    let old = queued(&*tor, &server, &from, &hashes, nonce);
+                    let gas_price = replace_price(old.as_ref().map(|(_, price)| *price), market);
+                    match (cancel, old) {
+                        (false, Some((tx, _))) => Ok(Tx {
+                            gas_price,
+                            chain_id,
+                            ..tx
+                        }),
+                        (false, None) => Err(tr!(
+                            "этот перевод отправлен не отсюда: ускорить нельзя, можно отменить"
+                        )
+                        .to_string()),
+                        (true, _) => Ok(Tx {
+                            nonce,
+                            gas_price,
+                            gas: PLAIN_GAS,
+                            to: evm::parse_address(&from)?,
+                            value: 0,
+                            data: vec![],
+                            chain_id,
+                        }),
+                    }
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match built {
+                    Ok(tx) => this.evm_sign(tx, cx),
+                    Err(e) => this.evm_fail(e, cx),
+                }
             });
         }));
     }
@@ -558,7 +702,19 @@ impl WalletWindow {
                 format!("{} {}", evm::units_text(*have, t.decimals), t.symbol),
             )
         }));
-        let speeds = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")];
+        // на кнопках настоящая цена газа сейчас, в gwei
+        let gwei = |percent: u128| {
+            let price = ready.gas_price * percent / 100;
+            let text = evm::units_text(price / 10_000_000 * 10_000_000, 9);
+            format!("{text} gwei")
+        };
+        let mut speeds: Vec<String> = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")]
+            .iter()
+            .zip(SPEED)
+            .map(|(name, percent)| format!("{name} · {}", gwei(percent)))
+            .collect();
+        speeds.push(tr!("Своя").to_string());
+        let queue = ready.nonce.saturating_sub(ready.mined);
         let summary = match &planned {
             Some(Ok(p)) => Some(format!(
                 "{} · {}",
@@ -623,20 +779,62 @@ impl WalletWindow {
             ))
             .child(ui::row(
                 tr!("Скорость"),
-                hug(ui::segmented(
-                    "evm-speed",
-                    speeds.iter().map(|s| (None, s.to_string())).collect(),
-                    form.speed,
-                    cx,
-                    |this, ix, _, cx| {
-                        if let Some(form) = &mut this.evm {
-                            form.speed = ix;
-                        }
-                        cx.notify();
-                    },
-                )),
+                h_flex()
+                    .gap_3()
+                    .child(hug(ui::segmented(
+                        "evm-speed",
+                        speeds.iter().map(|s| (None, s.to_string())).collect(),
+                        form.speed,
+                        cx,
+                        |this, ix, _, cx| {
+                            if let Some(form) = &mut this.evm {
+                                form.speed = ix;
+                            }
+                            cx.notify();
+                        },
+                    )))
+                    .when(form.speed == 3, |d| {
+                        d.child(div().w(px(90.)).child(Input::new(&form.gas_price)))
+                    }),
                 &theme,
             ))
+            // пока первый перевод из очереди не пройдёт, следующие за ним тоже стоят
+            .when(queue > 0, |p| {
+                p.child(ui::row(
+                    tr!("Очередь сети"),
+                    h_flex()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.warning)
+                                .child(tr!(
+                                    "ждут подтверждения: {n}. Новый перевод встанет за ними",
+                                    n = queue
+                                )),
+                        )
+                        .child(
+                            Button::new("evm-fast")
+                                .outline()
+                                .small()
+                                .label(tr!("Ускорить первый"))
+                                .disabled(busy)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.evm_replace(false, cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("evm-back")
+                                .ghost()
+                                .small()
+                                .label(tr!("Отменить первый"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.evm_replace(true, cx))),
+                        ),
+                    &theme,
+                ))
+            })
             .when_some(summary, |p, text| {
                 p.child(ui::row(
                     tr!("Итого"),
@@ -696,6 +894,31 @@ impl WalletWindow {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn own_gas_price_is_in_gwei_and_refuses_typos() {
+        use super::own_gas_price;
+        let market = 3_000_000_000;
+        assert_eq!(own_gas_price(" 2,5 ", market).unwrap(), 2_500_000_000);
+        assert!(own_gas_price("0", market).is_err());
+        assert!(own_gas_price("abc", market).is_err());
+        assert!(own_gas_price("151", market).is_err());
+        // у сети с копеечным газом потолок считается от 1 gwei
+        assert!(own_gas_price("40", 1_000).is_ok());
+    }
+
+    #[test]
+    fn replacement_outbids_the_stuck_transfer() {
+        use super::replace_price;
+        let market = 1_000_000_000;
+        // старая цена выше рынка: замена дороже её больше чем на десятую часть
+        let old = 10_000_000_000u128;
+        assert!(replace_price(Some(old), market) >= old * 110 / 100);
+        // старая цена низкая: берём быструю рыночную
+        assert_eq!(replace_price(Some(1), market), market * 140 / 100);
+        // старая цена неизвестна: с большим запасом
+        assert_eq!(replace_price(None, market), market * 280 / 100);
+    }
+
     use super::hex_u128;
     use serde_json::json;
 

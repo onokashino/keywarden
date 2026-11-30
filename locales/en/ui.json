@@ -800,5 +800,13 @@
   "в переводе есть монеты не этого кошелька": "the transfer spends coins that are not from this wallet",
   "монет не хватает на комиссию отмены": "not enough coins for the cancellation fee",
   "сдачи не хватает, чтобы поднять комиссию": "the change is too small to raise the fee",
-  "у перевода нет получателя: его можно только отменить": "the transfer has no recipient: it can only be cancelled"
+  "у перевода нет получателя: его можно только отменить": "the transfer has no recipient: it can only be cancelled",
+  "укажите цену газа числом, в gwei": "enter the gas price as a number, in gwei",
+  "цена газа больше нуля": "the gas price must be above zero",
+  "цена газа в 50 раз выше обычной: проверьте число": "the gas price is 50 times the usual: check the number",
+  "этот перевод отправлен не отсюда: ускорить нельзя, можно отменить": "this transfer was not sent from here: it cannot be sped up, only cancelled",
+  "Очередь сети": "Network queue",
+  "ждут подтверждения: {n}. Новый перевод встанет за ними": "waiting for confirmation: {n}. A new transfer will queue behind them",
+  "Ускорить первый": "Speed up the first",
+  "Отменить первый": "Cancel the first"
 }

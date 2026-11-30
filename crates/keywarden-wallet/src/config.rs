@@ -52,6 +52,9 @@ pub struct Config {
     pub tokens: BTreeMap<String, Vec<crate::tokens::Saved>>,
     /// «кошелёк:сеть» -> замороженные монеты («транзакция:выход»): в переводы не берутся
     pub frozen: BTreeMap<String, Vec<String>>,
+    /// «сеть:адрес» -> номера последних отправленных переводов (Ethereum, BNB): по ним
+    /// находится застрявший перевод, чтобы его ускорить
+    pub sent: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Config {
@@ -69,6 +72,7 @@ impl Default for Config {
             wallets: BTreeMap::new(),
             tokens: BTreeMap::new(),
             frozen: BTreeMap::new(),
+            sent: BTreeMap::new(),
         }
     }
 }
