@@ -146,6 +146,10 @@ pub struct WalletWindow {
     pub(crate) look_edit: bool,
     /// показывать в меню и пустые сети
     pub(crate) show_empty: bool,
+    /// метки своих адресов: (сеть, адрес) -> метка; поле правки метки и поиск по адресам
+    pub(crate) labels: std::collections::HashMap<(String, String), String>,
+    pub(crate) label_edit: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
+    pub(crate) addr_query: Option<Entity<gpui_kit::component::input::InputState>>,
     /// адресаты открытого кошелька и поле с именем нового
     pub(crate) contacts: Vec<crate::contacts::Contact>,
     pub(crate) contact_name: Option<Entity<gpui_kit::component::input::InputState>>,
@@ -209,6 +213,9 @@ impl WalletWindow {
             looks: Default::default(),
             look_edit: false,
             show_empty: false,
+            labels: Default::default(),
+            label_edit: None,
+            addr_query: None,
             contacts: vec![],
             contact_name: None,
             server_edit: None,
@@ -402,6 +409,7 @@ impl WalletWindow {
         self.receive_at = None;
         self.tab = 0;
         self.contact_name = None;
+        self.label_edit = None;
         self.look_edit = false;
         self.load_contacts(cx);
         self.rebuild_networks(cx);
@@ -745,6 +753,10 @@ impl WalletWindow {
         cx: &mut Context<Self>,
     ) {
         self.section = section;
+        // точки групп связей в таблице адресов берутся из истории
+        if section == 1 && self.has_history(self.coin) {
+            self.open_history(cx);
+        }
         if section > 2 && self.coin == Coin::Tron {
             // форма при открытии спрашивает ресурсы сама; открытая спрашивает заново
             let fresh = self.acct.is_none();

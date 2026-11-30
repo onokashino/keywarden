@@ -37,6 +37,15 @@ pub(crate) fn parse(field: &str, value: &str) -> Option<Contact> {
     })
 }
 
+/// С чего начинается название поля записи с меткой своего адреса.
+const LABEL: &str = "label:";
+
+/// Поле записи -> (сеть и адрес, метка).
+pub(crate) fn parse_label(field: &str, value: &str) -> Option<((String, String), String)> {
+    let (net, address) = field.strip_prefix(LABEL)?.split_once(':')?;
+    Some(((net.into(), address.into()), value.into()))
+}
+
 fn field(c: &Contact) -> String {
     format!("{PREFIX}{}:{}", c.net, c.name)
 }
@@ -55,8 +64,54 @@ fn valid(coin: Coin, test: bool, address: &str) -> bool {
 }
 
 impl WalletWindow {
+    /// Метка своего адреса в открытой сети.
+    pub(crate) fn label(&self, coin: Coin, address: &str) -> Option<&str> {
+        self.labels
+            .get(&(net(coin, self.config.testnet), address.to_string()))
+            .map(String::as_str)
+    }
+
+    /// Сохранить метку из поля правки; пустая метка убирает её.
+    pub(crate) fn save_label(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        let (Some(id), Some((address, input))) = (self.selected.clone(), self.label_edit.take())
+        else {
+            return;
+        };
+        let text = input.read(cx).value().trim().to_string();
+        let key = (net(coin, self.config.testnet), address);
+        let name = format!("{LABEL}{}:{}", key.0, key.1);
+        let patch = if text.is_empty() {
+            self.labels.remove(&key);
+            EntryPatch {
+                remove: vec![name],
+                ..Default::default()
+            }
+        } else {
+            self.labels.insert(key, text.clone());
+            EntryPatch {
+                set: vec![FieldSet {
+                    name,
+                    value: text.into(),
+                    protected: Some(false),
+                }],
+                ..Default::default()
+            }
+        };
+        cx.notify();
+        self.tasks.push(client::call(
+            cx,
+            Request::Update { id, patch },
+            |this, res, cx| {
+                if let Err(e) = res {
+                    this.flash(e.message(), cx);
+                }
+            },
+        ));
+    }
+
     pub(crate) fn load_contacts(&mut self, cx: &mut Context<Self>) {
         self.contacts.clear();
+        self.labels.clear();
         let Some(id) = self.selected.clone() else {
             return;
         };
@@ -68,6 +123,11 @@ impl WalletWindow {
                     .fields
                     .iter()
                     .filter_map(|f| parse(&f.name, f.value.as_ref()?.expose()))
+                    .collect();
+                this.labels = entry
+                    .fields
+                    .iter()
+                    .filter_map(|f| parse_label(&f.name, f.value.as_ref()?.expose()))
                     .collect();
                 cx.notify();
             }
@@ -219,7 +279,7 @@ impl WalletWindow {
 
 #[cfg(test)]
 mod tests {
-    use super::{Contact, field, parse};
+    use super::{Contact, field, parse, parse_label};
 
     #[test]
     fn contact_survives_the_trip_through_an_entry_field() {
@@ -232,5 +292,10 @@ mod tests {
         // чужие поля записи адресатами не становятся
         assert_eq!(parse("Notes", "x"), None);
         assert_eq!(parse("contact:btc", "x"), None);
+        assert_eq!(
+            parse_label("label:btc:bc1qxyz", "Зарплата"),
+            Some((("btc".into(), "bc1qxyz".into()), "Зарплата".into()))
+        );
+        assert_eq!(parse_label("contact:btc:x", "y"), None);
     }
 }

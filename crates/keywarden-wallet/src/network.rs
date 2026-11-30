@@ -422,11 +422,13 @@ impl WalletWindow {
             )
     }
 
+    /// Строка таблицы адресов: метка, адрес, состояние, баланс; действия под курсором.
     fn address_row(
         &self,
         coin: Coin,
         a: &Address,
         receive: Option<&str>,
+        group: Option<Hsla>,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
@@ -435,6 +437,8 @@ impl WalletWindow {
             ui::badge(tr!("скопирован"), theme.primary)
         } else if receive == Some(a.address.as_str()) {
             ui::badge(tr!("для получения"), theme.primary)
+        } else if a.chain == 1 {
+            ui::badge(tr!("сдача"), theme.muted_foreground)
         } else if a.used {
             ui::badge(tr!("использован"), theme.muted_foreground)
         } else {
@@ -442,8 +446,46 @@ impl WalletWindow {
         };
         let (copy, index) = (a.address.clone(), a.index);
         let pick = a.chain == 0;
+        let row = SharedString::from(format!("addr-{}-{}", a.chain, a.index));
+        let editing = self
+            .label_edit
+            .as_ref()
+            .filter(|(address, _)| *address == a.address);
+        let label: AnyElement = match (editing, self.label(coin, &a.address)) {
+            (Some((_, input)), _) => h_flex()
+                .gap_1()
+                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
+                .child(
+                    Button::new(SharedString::from(format!("{row}-ok")))
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::Check)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.save_label(coin, cx)
+                        })),
+                )
+                .into_any_element(),
+            (None, Some(text)) => div()
+                .truncate()
+                .text_sm()
+                .font_weight(FontWeight::MEDIUM)
+                .child(text.to_string())
+                .into_any_element(),
+            (None, None) => div()
+                .truncate()
+                .text_sm()
+                .text_color(theme.muted_foreground)
+                .child(tr!("без метки"))
+                .into_any_element(),
+        };
+        let (edit_address, edit_text) = (
+            a.address.clone(),
+            self.label(coin, &a.address).unwrap_or_default().to_string(),
+        );
         h_flex()
-            .id(SharedString::from(format!("addr-{}-{}", a.chain, a.index)))
+            .id(row.clone())
+            .group(row.clone())
             .h(px(44.))
             .flex_shrink_0()
             .gap_3()
@@ -452,27 +494,60 @@ impl WalletWindow {
             .border_color(theme.table_row_border)
             .cursor_pointer()
             .hover(|d| d.bg(theme.secondary.opacity(0.4)))
+            // точка группы связей: адреса одного цвета наблюдатель считает одним владельцем
             .child(
                 div()
-                    .w(px(44.))
+                    .size(px(8.))
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .font_family(theme.mono_font_family.clone())
-                    .child(if chains::many_addresses(coin) {
-                        format!("{}/{}", a.chain, a.index)
-                    } else {
-                        format!("№{}", a.index + 1)
-                    }),
+                    .rounded_full()
+                    .bg(group.unwrap_or(theme.border)),
             )
+            .child(div().w(px(190.)).flex_shrink_0().child(label))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .truncate()
                     .text_sm()
+                    .text_color(theme.muted_foreground)
                     .font_family(theme.mono_font_family.clone())
                     .child(short(&a.address)),
+            )
+            .child(
+                h_flex()
+                    .flex_shrink_0()
+                    .invisible()
+                    .group_hover(row.clone(), |d| d.visible())
+                    .child(
+                        Button::new(SharedString::from(format!("{row}-label")))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Pencil)
+                            .tooltip(tr!("Метка"))
+                            .on_click(cx.listener(move |this, _, w, cx| {
+                                cx.stop_propagation();
+                                let input = cx.new(|cx| {
+                                    let mut s = InputState::new(w, cx)
+                                        .placeholder(tr!("От кого или за что"));
+                                    s.set_value(edit_text.clone(), w, cx);
+                                    s
+                                });
+                                cx.subscribe_in(
+                                    &input,
+                                    w,
+                                    move |this, _, ev: &InputEvent, _, cx| {
+                                        if let InputEvent::PressEnter { .. } = ev {
+                                            this.save_label(coin, cx);
+                                        }
+                                    },
+                                )
+                                .detach();
+                                input.update(cx, |i, cx| i.focus(w, cx));
+                                this.input_focused = true;
+                                this.label_edit = Some((edit_address.clone(), input));
+                                cx.notify();
+                            })),
+                    ),
             )
             .child(badge)
             .child(
@@ -489,7 +564,7 @@ impl WalletWindow {
                     })
                     .child(self.money(a.units, coin)),
             )
-            // нажатие копирует адрес, а адрес приёма ещё и показывает в QR-коде выше
+            // нажатие копирует адрес, а адрес приёма ещё и показывает в QR-коде
             .on_click(cx.listener(move |this, _, _, cx| {
                 if pick {
                     this.receive_at = Some(index);
@@ -503,11 +578,7 @@ impl WalletWindow {
         let many = chains::many_addresses(n.coin);
         let head = ui::section(
             tr!("Адреса"),
-            if many {
-                tr!("Использованные и ближайшие свободные. Нажатие копирует адрес")
-            } else {
-                tr!("Адреса этого кошелька в сети. Нажатие копирует адрес")
-            },
+            tr!("Нажатие копирует адрес. Метка видна только вам и хранится в базе"),
             &theme,
         );
         let panel = ui::panel(&theme).child(head);
@@ -558,34 +629,95 @@ impl WalletWindow {
             }
         };
         let receive = self.receive(n);
-        let of = |chain: u32| found.addresses.iter().filter(move |a| a.chain == chain);
-        let panel = panel.when(many, |p| {
-            let used = |chain| of(chain).filter(|a| a.used).count();
-            p.child(div().px_4().pb_3().child(hug(ui::segmented(
-                "addr-tabs",
-                vec![
-                    (None, tr!("Приём · {n}", n = used(0))),
-                    (None, tr!("Сдача · {n}", n = used(1))),
-                ],
-                self.tab as usize,
-                cx,
-                |this, ix, _, cx| {
-                    this.tab = ix as u32;
-                    cx.notify();
-                },
-            ))))
-        });
-        // у сетей с обходом: все использованные и три свободных после них
-        let mut free = 0;
-        let rows: Vec<&Address> = of(if many { self.tab } else { 0 })
-            .filter(|a| {
-                if !many || a.used {
-                    return true;
-                }
-                free += 1;
-                free <= 3 && self.tab == 0
+        // фильтры одним нажатием; у сетей с одним адресом на счёт сдачи не бывает
+        let mut filters = vec![tr!("Все"), tr!("С монетами"), tr!("Свободные")];
+        if many {
+            filters.push(tr!("Сдача"));
+        }
+        let filter = (self.tab as usize).min(filters.len() - 1);
+        let query = self
+            .addr_query
+            .as_ref()
+            .map(|q| q.read(cx).value().trim().to_lowercase())
+            .unwrap_or_default();
+        let tools = h_flex()
+            .flex_wrap()
+            .gap_2()
+            .px_4()
+            .pb_3()
+            .when_some(self.addr_query.as_ref(), |d, q| {
+                d.child(div().w(px(240.)).child(Input::new(q).small()))
             })
+            .children(filters.into_iter().enumerate().map(|(i, name)| {
+                let on = i == filter;
+                div()
+                    .id(("addr-filter", i))
+                    .px_2p5()
+                    .py_1()
+                    .rounded_full()
+                    .border_1()
+                    .text_xs()
+                    .cursor_pointer()
+                    .when(on, |d| {
+                        d.border_color(theme.primary.opacity(0.5))
+                            .bg(theme.primary.opacity(0.14))
+                    })
+                    .when(!on, |d| {
+                        d.border_color(theme.border)
+                            .text_color(theme.muted_foreground)
+                            .hover(|d| d.text_color(theme.foreground))
+                    })
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = i as u32;
+                        cx.notify();
+                    }))
+            }));
+        // «Все»: использованные и три ближайших свободных адреса приёма
+        let mut free = 0;
+        let rows: Vec<&Address> = found
+            .addresses
+            .iter()
+            .filter(|a| match filter {
+                1 => a.units > 0,
+                2 => a.chain == 0 && !a.used,
+                3 => a.chain == 1 && a.used,
+                _ => {
+                    if !many || a.used {
+                        return true;
+                    }
+                    free += 1;
+                    a.chain == 0 && free <= 3
+                }
+            })
+            .filter(|a| {
+                query.is_empty()
+                    || a.address.to_lowercase().contains(&query)
+                    || self
+                        .label(n.coin, &a.address)
+                        .is_some_and(|l| l.to_lowercase().contains(&query))
+            })
+            .take(200)
             .collect();
+        // цвет группы связей: известен, когда загружена история
+        let palette = [
+            theme.chart_1,
+            theme.chart_2,
+            theme.chart_3,
+            theme.chart_4,
+            theme.chart_5,
+        ];
+        let groups = match &n.history {
+            Some(Ok(h)) => crate::history::links(h).groups,
+            _ => vec![],
+        };
+        let group = |a: &Address| {
+            groups
+                .iter()
+                .position(|g| g.contains(&(a.chain, a.index)))
+                .map(|i| palette[i % palette.len()])
+        };
+        let panel = panel.child(tools);
         if rows.is_empty() {
             return panel.child(
                 div()
@@ -595,14 +727,12 @@ impl WalletWindow {
                     .border_color(theme.table_row_border)
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child(tr!(
-                        "Сдачи ещё не было: она появляется после первой отправки"
-                    )),
+                    .child(tr!("Под фильтр ничего не подходит")),
             );
         }
         panel.children(
             rows.into_iter()
-                .map(|a| self.address_row(n.coin, a, receive.as_deref(), cx))
+                .map(|a| self.address_row(n.coin, a, receive.as_deref(), group(a), cx))
                 .collect::<Vec<_>>(),
         )
     }

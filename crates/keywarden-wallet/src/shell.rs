@@ -197,6 +197,18 @@ impl Render for WalletWindow {
         if matches!(self.state, State::Locked) {
             self.ensure_unlock(window, cx);
         }
+        if self.addr_query.is_none() {
+            let input = cx.new(|cx| {
+                gpui_kit::component::input::InputState::new(window, cx)
+                    .placeholder(tr!("Метка или часть адреса"))
+            });
+            cx.subscribe(
+                &input,
+                |_, _, _: &gpui_kit::component::input::InputEvent, cx| cx.notify(),
+            )
+            .detach();
+            self.addr_query = Some(input);
+        }
         // фокус в поле ввода не трогаем; иначе он у окна, чтобы работали клавиши.
         // Стрелки и Ctrl+C принадлежат списку сетей только на странице кошелька.
         if !std::mem::take(&mut self.input_focused) && !self.focus.contains_focused(window, cx) {
