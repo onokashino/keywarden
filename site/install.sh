@@ -53,7 +53,7 @@ main() {
   if [ -z "$tag" ]; then
     # /releases/latest redirects to /releases/tag/vX.Y.Z; no API call, no rate limit
     tag=$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/$repo/releases/latest") \
-      || die "$(m 'cannot reach github.com to find the latest release. Check the connection or a proxy (https_proxy), or name the version: %s' 'KEYWARDEN_VERSION=v0.2.10')"
+      || die "$(m 'cannot reach github.com to find the latest release. Check the connection or a proxy (https_proxy), or name the version: %s' 'KEYWARDEN_VERSION=v0.3.0')"
     tag=${tag##*/}
   fi
   case "$tag" in v[0-9]*) ;; *) die "$(m 'no published release yet: %s' "https://github.com/$repo/releases")" ;; esac

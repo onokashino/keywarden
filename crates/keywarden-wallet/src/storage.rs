@@ -487,7 +487,8 @@ impl WalletWindow {
     }
 }
 
-#[cfg(test)]
+// тест поднимает настоящий движок через sh и каталоги XDG: это есть только в Unix
+#[cfg(all(test, unix))]
 mod tests {
     use super::{OWN, copy_wallets, ensure_profile, own_db};
     use keywarden_core::ipc::{KeySpec, Request, Response};

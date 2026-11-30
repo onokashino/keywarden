@@ -8,7 +8,7 @@
 # offers to fix what is broken, update, or pick the optional parts.
 # $env:KEYWARDEN_PARTS picks them without questions, space separated: browser ssh.
 # $env:KEYWARDEN_YES=1: no questions, install or update.
-# A specific version: $env:KEYWARDEN_VERSION='v0.2.10'. $env:KEYWARDEN_NO_LAUNCH=1: do not open the app.
+# A specific version: $env:KEYWARDEN_VERSION='v0.3.0'. $env:KEYWARDEN_NO_LAUNCH=1: do not open the app.
 # Everything is inside a function so a download cut off halfway runs nothing.
 
 function Install-Keywarden {
@@ -155,7 +155,7 @@ function Install-Keywarden {
       $tag = ($res.Headers['Location'] -split '/')[-1]
       $res.Close()
     }
-    catch { throw ((M 'cannot reach github.com to find the latest release. Check the connection or the proxy, or name the version: {0}') -f "`$env:KEYWARDEN_VERSION='v0.2.10'") }
+    catch { throw ((M 'cannot reach github.com to find the latest release. Check the connection or the proxy, or name the version: {0}') -f "`$env:KEYWARDEN_VERSION='v0.3.0'") }
   }
   if ($tag -notmatch '^v[0-9][0-9A-Za-z.\-]*$') { throw ((M 'no published release yet: {0}') -f "https://github.com/$repo/releases") }
 

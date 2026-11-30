@@ -26,12 +26,22 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## Upgrading to 0.2.10
+## New in 0.3.0
 
-- Autotype types straight away only into a window listed in the entry. When the entry is found by a word in the window title, it asks you to confirm first.
-- Extra sign-in fields (a last name, a client number) are filled only from entry fields named with the `KPH:` prefix, for example `KPH: Last Name`.
-- A site on a non-default port asks for your permission once more: the permission is now remembered per host and port.
-- The AUR, Homebrew and winget packages were never published and are no longer planned: the install command above is the single source.
+**Keywarden Wallet (preview).** A separate app, `keywarden-wallet`, installed together with Keywarden: Bitcoin, Litecoin, Dogecoin, Ethereum, BNB Chain, Solana and TRON with their tokens.
+
+- Seed phrases and keys stay in the vault. The wallet prepares a transfer; Keywarden parses it itself, shows the recipient, the amount and the fee in its own window, asks for your PIN or master password and signs. What it cannot fully parse, it refuses.
+- Everything goes through a built-in Tor and open servers that need no key or account. Every server can be replaced, explorer servers can be turned off.
+- History in every network, tokens by contract address, coin control and freezing, several recipients, your own fee, speeding up and cancelling a stuck transfer, a graph of which of your addresses are already linked, TRON resources and staking, Solana tokens and priority fee.
+- This is a preview: not every kind of transfer has been run with real coins yet. Start in Testnet (Ctrl+T) and with small amounts. Docs: https://onokashino.github.io/keywarden/docs/#wallet
+
+**Keywarden**
+
+- Fixed: after moving or deleting an entry that had been edited, every later save failed with "saved copy does not match" until the vault was locked and unlocked.
+- Fixed: clicking another entry while editing left the editor bound to the old entry, so the edit went into it. An editor without changes now closes; unsaved changes block the switch.
+- The generator keeps copied passwords in a history inside the vault, so a generated password you forgot to save is not lost.
+- 2FA can be moved from one entry to another or detached into its own entry.
+- `kw ssh add` adds an SSH server step by step or in one line, with its key, jump host and folder.
 
 ## Verify
 
