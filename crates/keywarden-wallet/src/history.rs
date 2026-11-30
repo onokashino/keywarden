@@ -265,9 +265,133 @@ pub fn links(history: &[Entry]) -> Links {
     out
 }
 
+/// Узел графа потока монет.
+#[derive(Debug, Clone, PartialEq)]
+pub enum NodeKind {
+    /// свой адрес; `funded`: на него приходило извне (а не только сдача)
+    Address { place: Place, funded: bool },
+    /// трата; `inputs`: со скольких своих адресов она взяла монеты
+    Spend {
+        txid: String,
+        height: i32,
+        inputs: usize,
+    },
+    /// куда ушло: скрипт получателя и сумма; `more`: сколько ещё получателей свёрнуто сюда
+    Out {
+        script: Vec<u8>,
+        units: u64,
+        more: usize,
+    },
+}
+
+/// Узел и его клетка на холсте: столбец слева направо по ходу денег, строка сверху вниз.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Node {
+    pub kind: NodeKind,
+    pub col: usize,
+    pub row: usize,
+}
+
+/// Граф потока: адрес -> трата -> получатель или сдача (новый узел адреса) -> следующая трата.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Flow {
+    pub nodes: Vec<Node>,
+    /// связи: из какого узла в какой
+    pub edges: Vec<(usize, usize)>,
+}
+
+/// Разложить траты кошелька в граф. Деньги текут слева направо, поэтому вернувшийся остаток
+/// это новый узел того же адреса правее траты, а не стрелка назад.
+pub fn flow(history: &[Entry]) -> Flow {
+    const OUTS: usize = 3;
+    let mut f = Flow::default();
+    let mut free: Vec<usize> = vec![];
+    // последний узел каждого адреса: с него пойдёт следующая трата
+    let mut at: HashMap<Place, usize> = HashMap::new();
+    let funded: std::collections::HashSet<Place> = history
+        .iter()
+        .filter(|e| e.spent.is_empty())
+        .flat_map(|e| e.received.iter().copied())
+        .collect();
+    let mut add = |f: &mut Flow, kind: NodeKind, col: usize, least: usize| {
+        if free.len() <= col {
+            free.resize(col + 1, 0);
+        }
+        let row = free[col].max(least);
+        free[col] = row + 1;
+        f.nodes.push(Node { kind, col, row });
+        f.nodes.len() - 1
+    };
+    let mut spends: Vec<&Entry> = history.iter().filter(|e| !e.spent.is_empty()).collect();
+    spends.sort_by_key(|e| if e.height <= 0 { i32::MAX } else { e.height });
+    for e in spends {
+        let inputs: Vec<usize> = e
+            .spent
+            .iter()
+            .map(|p| match at.get(p) {
+                Some(i) => *i,
+                None => {
+                    let kind = NodeKind::Address {
+                        place: *p,
+                        funded: funded.contains(p),
+                    };
+                    let i = add(&mut f, kind, 0, 0);
+                    at.insert(*p, i);
+                    i
+                }
+            })
+            .collect();
+        let col = inputs.iter().map(|i| f.nodes[*i].col).max().unwrap_or(0) + 1;
+        let top = inputs.iter().map(|i| f.nodes[*i].row).min().unwrap_or(0);
+        let spend = add(
+            &mut f,
+            NodeKind::Spend {
+                txid: e.txid.clone(),
+                height: e.height,
+                inputs: e.spent.len(),
+            },
+            col,
+            top,
+        );
+        f.edges.extend(inputs.iter().map(|i| (*i, spend)));
+        let row = f.nodes[spend].row;
+        // остаток, вернувшийся на свой адрес: новый узел, цепочка идёт дальше с него
+        for p in &e.received {
+            let kind = NodeKind::Address {
+                place: *p,
+                funded: false,
+            };
+            let i = add(&mut f, kind, col + 1, row);
+            at.insert(*p, i);
+            f.edges.push((spend, i));
+        }
+        // получатели: самые крупные, остальные одним узлом
+        let mut outs = e.outs.clone();
+        outs.sort_by_key(|o| std::cmp::Reverse(o.1));
+        let rest = outs.split_off(outs.len().min(OUTS));
+        for (n, (script, units)) in outs.into_iter().enumerate() {
+            let more = if n + 1 == OUTS { rest.len() } else { 0 };
+            let units = units
+                + if more > 0 {
+                    rest.iter().map(|o| o.1).sum()
+                } else {
+                    0
+                };
+            let kind = NodeKind::Out {
+                script,
+                units,
+                more,
+            };
+            let i = add(&mut f, kind, col + 1, row);
+            f.edges.push((spend, i));
+        }
+    }
+    f
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{Entry, Links, entries, links};
+    use super::{Entry, Links, NodeKind, entries, flow, links};
     use bitcoin::absolute::LockTime;
     use bitcoin::transaction::Version;
     use bitcoin::{Amount, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
@@ -358,6 +482,36 @@ mod tests {
         assert_eq!(l.joins.len(), 1);
         assert_eq!(l.joins[0].places, [(0, 0), (0, 1), (1, 0)]);
         assert!(l.reused.is_empty());
+    }
+
+    #[test]
+    fn flow_runs_left_to_right_from_addresses_through_the_spend() {
+        let f = flow(&sample());
+        // два адреса слева, трата правее, получатель и сдача ещё правее
+        let cols: Vec<usize> = f.nodes.iter().map(|n| n.col).collect();
+        assert_eq!(cols, [0, 0, 1, 2, 2]);
+        assert!(matches!(f.nodes[2].kind, NodeKind::Spend { inputs: 2, .. }));
+        assert!(matches!(
+            f.nodes[3].kind,
+            NodeKind::Address {
+                place: (1, 0),
+                funded: false
+            }
+        ));
+        assert!(matches!(
+            f.nodes[4].kind,
+            NodeKind::Out {
+                units: 60_000,
+                more: 0,
+                ..
+            }
+        ));
+        assert_eq!(f.edges, [(0, 2), (1, 2), (2, 3), (2, 4)]);
+        // в одном столбце узлы не накладываются
+        assert_ne!(f.nodes[0].row, f.nodes[1].row);
+        assert_ne!(f.nodes[3].row, f.nodes[4].row);
+        // без трат графа нет
+        assert_eq!(flow(&sample()[1..]).nodes.len(), 0);
     }
 
     #[test]

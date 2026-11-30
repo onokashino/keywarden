@@ -146,6 +146,9 @@ pub struct WalletWindow {
     pub(crate) look_edit: bool,
     /// показывать в меню и пустые сети
     pub(crate) show_empty: bool,
+    /// сдвиг холста графа связей и перетаскивание: откуда начали и какой был сдвиг
+    pub(crate) flow_pan: Point<Pixels>,
+    pub(crate) flow_drag: Option<(Point<Pixels>, Point<Pixels>)>,
     /// адреса других своих кошельков в открытой сети: адрес -> запись кошелька. По ним граф
     /// связей узнаёт перевод самому себе. Второе поле: для какой сети и режима собрано
     pub(crate) elsewhere: std::collections::HashMap<String, String>,
@@ -217,6 +220,8 @@ impl WalletWindow {
             looks: Default::default(),
             look_edit: false,
             show_empty: false,
+            flow_pan: Default::default(),
+            flow_drag: None,
             elsewhere: Default::default(),
             elsewhere_for: None,
             labels: Default::default(),

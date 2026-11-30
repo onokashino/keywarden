@@ -1,7 +1,7 @@
 //! Вкладки «История» и «Связи» у Bitcoin: операции кошелька и то, что о нём видно со стороны.
 
 use crate::chains;
-use crate::history::{self, Entry, Place};
+use crate::history::{self, Entry, NodeKind, Place};
 use crate::shell::short;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -34,7 +34,8 @@ impl WalletWindow {
         };
         self.load_elsewhere(cx);
         let Some(n) = self.network(coin) else { return };
-        if n.history.is_some() {
+        // ошибка не окончательна: при следующем открытии вкладки спрашиваем заново
+        if matches!(n.history, Some(Ok(_))) {
             return;
         }
         let (Balance::Ready(found), Some(Ok(account))) = (&n.balance, &n.account) else {
@@ -307,10 +308,16 @@ impl WalletWindow {
         }
     }
 
-    /// Цепочка трат: каждая трата кошелька карточкой «с каких адресов → куда». По ней видно,
-    /// какая трата связала адреса, куда ушли монеты и где цепочка продолжается сдачей.
+    /// Граф потока монет узлами и связями: адрес -> трата -> получатель или остаток -> дальше.
+    /// Холст двигается перетаскиванием. Жёлтая трата взяла монеты с нескольких адресов и тем
+    /// связала их для наблюдателя.
     pub(crate) fn graph_panel(&self, n: &Network, cx: &mut Context<Self>) -> Option<Div> {
-        const SHOWN: usize = 30;
+        const COL: f32 = 236.;
+        const ROW: f32 = 52.;
+        const W: f32 = 184.;
+        const H: f32 = 36.;
+        const PAD: f32 = 20.;
+        const VIEW: f32 = 520.;
         let theme = cx.theme().clone();
         let Some(Ok(history)) = &n.history else {
             return None;
@@ -365,16 +372,13 @@ impl WalletWindow {
                 .text_color(theme.muted_foreground)
                 .child(title)
         };
-        // траты от старых к новым: цепочка читается сверху вниз
-        let mut spends: Vec<&Entry> = history.iter().filter(|e| !e.spent.is_empty()).collect();
-        spends.sort_by_key(|e| if e.height <= 0 { i32::MAX } else { e.height });
-        let hidden = spends.len().saturating_sub(SHOWN);
         let panel = ui::panel(&theme).child(ui::section(
-            tr!("Цепочка трат"),
-            tr!("Каждая трата: с каких ваших адресов ушли монеты и куда. Адреса одного цвета наблюдатель считает одним владельцем"),
+            tr!("Граф связей"),
+            tr!("Деньги текут слева направо: адрес, трата, получатель или остаток. Холст двигается перетаскиванием"),
             &theme,
         ));
-        if spends.is_empty() {
+        let flow = history::flow(history);
+        if flow.nodes.is_empty() {
             return Some(
                 panel.child(
                     div()
@@ -388,122 +392,186 @@ impl WalletWindow {
                 ),
             );
         }
-        let cards = spends.into_iter().skip(hidden).map(|e| {
-            let change: Vec<&Place> = e.received.iter().filter(|p| p.0 == 1).collect();
-            let to_self: Vec<&Place> = e.received.iter().filter(|p| p.0 == 0).collect();
-            let joined = e.spent.len() > 1;
-            // что эта трата значит для наблюдателя, одной строкой
-            let verdict = if joined {
-                tr!(
-                    "Связала адреса: {n}. С этой траты наблюдатель считает их одним владельцем",
-                    n = e.spent.len()
+        let spot =
+            |node: &history::Node| (PAD + node.col as f32 * COL, PAD + node.row as f32 * ROW);
+        let tone = |node: &history::Node| match &node.kind {
+            NodeKind::Address { place, .. } => color(place),
+            NodeKind::Spend { inputs, .. } if *inputs > 1 => theme.warning,
+            _ => theme.muted_foreground,
+        };
+        // связи: от правого края узла к левому краю следующего, плавной кривой
+        let pan = self.flow_pan;
+        let wires: Vec<(Point<Pixels>, Point<Pixels>, Hsla)> = flow
+            .edges
+            .iter()
+            .map(|(a, b)| {
+                let ((ax, ay), (bx, by)) = (spot(&flow.nodes[*a]), spot(&flow.nodes[*b]));
+                // связь красится по трате: жёлтая у той, что связала адреса
+                let spend = [a, b]
+                    .into_iter()
+                    .find(|i| matches!(flow.nodes[**i].kind, NodeKind::Spend { .. }));
+                let c = match spend.map(|i| &flow.nodes[*i].kind) {
+                    Some(NodeKind::Spend { inputs, .. }) if *inputs > 1 => theme.warning,
+                    _ => theme.muted_foreground,
+                };
+                (
+                    point(px(ax + W) + pan.x, px(ay + H / 2.) + pan.y),
+                    point(px(bx) + pan.x, px(by + H / 2.) + pan.y),
+                    c.opacity(0.7),
                 )
-            } else if !change.is_empty() || !to_self.is_empty() {
-                tr!("Новых связей нет. Остаток вернулся на ваш адрес: цепочка продолжается")
-                    .to_string()
-            } else {
-                tr!("Новых связей нет. Сдачи нет: на этом адресе цепочка обрывается").to_string()
-            };
-            let outs = e.outs.iter().map(|(script, units)| {
-                let (who, wallet) = self.recipient_name(n.coin, script);
-                h_flex()
-                    .gap_2()
-                    .child(chip(
-                        who,
-                        wallet.unwrap_or(theme.muted_foreground),
-                        wallet.is_some(),
-                    ))
+            })
+            .collect();
+        let boxes = flow.nodes.iter().enumerate().map(|(i, node)| {
+            let (x, y) = spot(node);
+            let c = tone(node);
+            let base = h_flex()
+                .id(("flow-node", i))
+                .absolute()
+                .left(px(x) + pan.x)
+                .top(px(y) + pan.y)
+                .w(px(W))
+                .h(px(H))
+                .gap_2()
+                .px_2p5()
+                .rounded_lg()
+                .border_1()
+                .border_color(c.opacity(0.6))
+                .bg(theme.background)
+                .text_xs();
+            match &node.kind {
+                NodeKind::Address { place, funded } => base
+                    .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(c))
+                    .child(div().flex_1().min_w_0().truncate().child(name(place)))
                     .child(
                         div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
+                            .flex_shrink_0()
                             .text_color(theme.muted_foreground)
-                            .child(self.money(u128::from(*units), n.coin)),
+                            .child(if *funded {
+                                tr!("извне")
+                            } else if place.0 == 1 {
+                                tr!("сдача")
+                            } else {
+                                tr!("остаток")
+                            }),
+                    ),
+                NodeKind::Spend {
+                    txid,
+                    height,
+                    inputs,
+                } => base
+                    .bg(c.opacity(if *inputs > 1 { 0.14 } else { 0.06 }))
+                    .child(
+                        gpui_kit::component::Icon::new(IconName::ArrowRight)
+                            .small()
+                            .text_color(c),
                     )
-            });
-            v_flex()
-                .gap_2p5()
-                .px_4()
-                .py_3()
-                .border_t_1()
-                .border_color(theme.table_row_border)
-                .child(
-                    h_flex()
-                        .gap_2()
+                    .child(div().flex_1().min_w_0().truncate().child(format!(
+                        "{} · {}",
+                        when(*height),
+                        short(txid)
+                    )))
+                    .when(*inputs > 1, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(c)
+                                .child(tr!("связала {n}", n = inputs)),
+                        )
+                    }),
+                NodeKind::Out {
+                    script,
+                    units,
+                    more,
+                } => {
+                    let (who, wallet) = self.recipient_name(n.coin, script);
+                    base.border_color(wallet.unwrap_or(theme.border))
+                        .when_some(wallet, |d, w| d.bg(w.opacity(0.14)))
+                        .child(div().flex_1().min_w_0().truncate().child(if *more > 0 {
+                            tr!("{who} и ещё {n}", who = who, n = more)
+                        } else {
+                            who
+                        }))
                         .child(
                             div()
-                                .text_xs()
+                                .flex_shrink_0()
+                                .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
-                                .child(format!("{} · {}", when(e.height), short(&e.txid))),
+                                .child(self.money(u128::from(*units), n.coin)),
                         )
-                        .when(joined, |d| {
-                            d.child(ui::badge(
-                                tr!("связала адреса: {n}", n = e.spent.len()),
-                                theme.warning,
-                            ))
-                        }),
-                )
-                .child(
-                    h_flex()
-                        .items_start()
-                        .gap_3()
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1p5()
-                                .child(side(tr!("С ваших адресов")))
-                                .child(h_flex().flex_wrap().gap_1p5().children(
-                                    e.spent.iter().map(|p| chip(name(p), color(p), true)),
-                                )),
-                        )
-                        .child(
-                            div().pt(px(24.)).child(
-                                gpui_kit::component::Icon::new(IconName::ArrowRight)
-                                    .small()
-                                    .text_color(if joined {
-                                        theme.warning
-                                    } else {
-                                        theme.muted_foreground
-                                    }),
-                            ),
-                        )
-                        .child(
-                            v_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_1p5()
-                                .child(side(tr!("Куда")))
-                                .children(outs)
-                                .children(to_self.iter().map(|p| {
-                                    h_flex().gap_2().child(chip(name(p), color(p), true)).child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr!("вернулось на свой адрес")),
-                                    )
-                                }))
-                                .children(change.iter().map(|p| {
-                                    h_flex().gap_2().child(chip(name(p), color(p), true)).child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr!("сдача: цепочка продолжается")),
-                                    )
-                                })),
-                        ),
-                )
+                }
+            }
+        });
+        let rows = flow.nodes.iter().map(|n| n.row).max().unwrap_or(0) + 1;
+        let view = (rows as f32 * ROW + PAD * 2.).min(VIEW);
+        let canvas_el = canvas(
+            |_, _, _| {},
+            move |bounds, _, window, _| {
+                for (from, to, color) in &wires {
+                    let (a, b) = (bounds.origin + *from, bounds.origin + *to);
+                    let bend = (b.x - a.x).abs() / 2.;
+                    let mut path = PathBuilder::stroke(px(1.5));
+                    path.move_to(a);
+                    path.cubic_bezier_to(b, point(a.x + bend, a.y), point(b.x - bend, b.y));
+                    if let Ok(path) = path.build() {
+                        window.paint_path(path, *color);
+                    }
+                }
+            },
+        )
+        .absolute()
+        .size_full();
+        let stage = div()
+            .id("flow")
+            .relative()
+            .h(px(view))
+            .overflow_hidden()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .bg(theme.title_bar)
+            .cursor_grab()
+            .child(canvas_el)
+            .children(boxes)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, _| {
+                    this.flow_drag = Some((ev.position, this.flow_pan));
+                }),
+            )
+            .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, _, cx| {
+                match (this.flow_drag, ev.pressed_button) {
+                    (Some((from, pan)), Some(MouseButton::Left)) => {
+                        this.flow_pan = pan + (ev.position - from);
+                        cx.notify();
+                    }
+                    (Some(_), _) => this.flow_drag = None,
+                    _ => {}
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.flow_drag = None),
+            );
+        let panel = panel.child(stage).child(
+            ui::footer(&theme)
                 .child(
                     div()
+                        .flex_1()
                         .text_xs()
-                        .text_color(if joined {
-                            theme.warning
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(verdict),
+                        .text_color(theme.muted_foreground)
+                        .child(tr!("Жёлтая трата взяла монеты с нескольких адресов: для наблюдателя они теперь один владелец")),
                 )
-        });
+                .child(
+                    Button::new("flow-home")
+                        .ghost()
+                        .small()
+                        .label(tr!("В начало"))
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.flow_pan = Default::default();
+                            cx.notify();
+                        })),
+                ),
+        );
         // адреса, с которых ещё не тратили: пока молчат, связать их не с чем
         let quiet: Vec<&Place> = links.alone.iter().collect();
         let rule = |title: &'static str, text: &'static str| {
@@ -544,19 +612,6 @@ impl WalletWindow {
             ));
         Some(v_flex().gap_5().child(
             panel
-                .when(hidden > 0, |p| {
-                    p.child(
-                        div()
-                            .px_4()
-                            .py_2()
-                            .border_t_1()
-                            .border_color(theme.table_row_border)
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr!("Более ранних трат: {n}. Показаны последние", n = hidden)),
-                    )
-                })
-                .children(cards)
                 .when(!quiet.is_empty(), |p| {
                     p.child(
                         v_flex()
