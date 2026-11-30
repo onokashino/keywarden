@@ -4,7 +4,7 @@
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -166,20 +166,29 @@ impl WalletWindow {
         let creating = self.own() && form.creating();
         let quick = !creating && status.is_some_and(|s| s.quick_unlock);
         let yubikey = status.is_some_and(|s| s.yubikey.is_some());
-        let card = ui::panel(&theme)
-            .w(px(460.))
+        let failed = form.error.is_some();
+        let card = v_flex()
+            .w(px(420.))
+            .gap_5()
+            .p_8()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.background)
+            .shadow_lg()
+            // шапка по центру: значок, что это и какая база
             .child(
-                h_flex()
+                v_flex()
+                    .items_center()
                     .gap_3()
-                    .px_4()
-                    .py_4()
-                    .child(ui::icon_tile(IconName::Lock, 40., &theme))
+                    .child(ui::icon_tile(IconName::Wallet, 56., &theme))
                     .child(
                         v_flex()
-                            .min_w_0()
+                            .items_center()
+                            .gap_1()
                             .child(
                                 div()
-                                    .text_base()
+                                    .text_lg()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(if creating {
                                         tr!("Своё хранилище кошелька")
@@ -189,8 +198,10 @@ impl WalletWindow {
                             )
                             .child(
                                 div()
+                                    .max_w_full()
                                     .truncate()
-                                    .text_xs()
+                                    .text_center()
+                                    .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child(if creating {
                                         tr!("Придумайте мастер-пароль: им шифруются сид-фразы").to_string()
@@ -203,7 +214,7 @@ impl WalletWindow {
                     ),
             )
             .when(quick, |p| {
-                p.child(div().px_4().pb_3().child(ui::segmented(
+                p.child(h_flex().justify_center().child(ui::segmented(
                     "unlock-kind",
                     vec![
                         (None, "PIN".to_string()),
@@ -223,10 +234,6 @@ impl WalletWindow {
             .child(
                 v_flex()
                     .gap_2()
-                    .px_4()
-                    .py_3()
-                    .border_t_1()
-                    .border_color(theme.table_row_border)
                     .child(ui::field_label(
                         if form.pin() {
                             "PIN"
@@ -235,10 +242,20 @@ impl WalletWindow {
                         },
                         &theme,
                     ))
-                    .child(Input::new(&form.input))
+                    .child(
+                        Input::new(&form.input)
+                            .large()
+                            .prefix(Icon::new(IconName::Lock).small())
+                            .mask_toggle(),
+                    )
                     .when(creating, |d| {
                         d.child(ui::field_label(tr!("Ещё раз"), &theme))
-                            .child(Input::new(&form.repeat))
+                            .child(
+                                Input::new(&form.repeat)
+                                    .large()
+                                    .prefix(Icon::new(IconName::Lock).small())
+                                    .mask_toggle(),
+                            )
                             .child(
                                 div()
                                     .text_xs()
@@ -255,28 +272,33 @@ impl WalletWindow {
                         )
                     }),
             )
-            .child(
-                ui::footer(&theme)
-                    .when_some(form.error.clone(), |d, e| {
-                        d.child(div().flex_1().text_xs().text_color(theme.danger).child(e))
-                    })
-                    // из своего хранилища всегда есть путь назад, к базе Keywarden: без него
-                    // человек, случайно выбравший своё хранилище, застревал на этом экране
-                    .when(self.own(), |d| {
-                        d.child(
-                            Button::new("unlock-back")
-                                .outline()
-                                .label(if creating {
-                                    tr!("Отмена")
-                                } else {
-                                    tr!("К базе Keywarden")
-                                })
-                                .on_click(cx.listener(|this, _, _, cx| this.set_storage(false, cx))),
+            .when_some(form.error.clone(), |d, e| {
+                d.child(
+                    h_flex()
+                        .gap_2()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .border_1()
+                        .border_color(theme.danger.opacity(0.35))
+                        .bg(theme.danger.opacity(0.1))
+                        .text_sm()
+                        .child(
+                            Icon::new(IconName::CircleX)
+                                .small()
+                                .text_color(theme.danger),
                         )
-                    })
+                        .child(div().flex_1().min_w_0().child(e)),
+                )
+            })
+            .child(
+                v_flex()
+                    .gap_2()
                     .child(
                         Button::new("unlock")
                             .primary()
+                            .large()
+                            .w_full()
                             .icon(IconName::LockOpen)
                             .label(if creating {
                                 tr!("Создать хранилище")
@@ -286,12 +308,42 @@ impl WalletWindow {
                             .loading(form.busy)
                             .disabled(form.busy)
                             .on_click(cx.listener(|this, _, _, cx| this.unlock_submit(cx))),
-                    ),
+                    )
+                    // из своего хранилища всегда есть путь назад, к базе Keywarden: без него
+                    // человек, случайно выбравший своё хранилище, застревал на этом экране
+                    .when(self.own(), |d| {
+                        d.child(
+                            Button::new("unlock-back")
+                                .ghost()
+                                .w_full()
+                                .label(if creating {
+                                    tr!("Отмена")
+                                } else {
+                                    tr!("К базе Keywarden")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.set_storage(false, cx))),
+                        )
+                    }),
+            )
+            // появление карточки; на отказ она коротко покачивается
+            .with_animation(
+                if failed { "unlock-card-no" } else { "unlock-card" },
+                Animation::new(std::time::Duration::from_millis(if failed { 420 } else { 260 }))
+                    .with_easing(ease_out_quint()),
+                move |el, t| {
+                    if failed {
+                        let x = (t * std::f32::consts::PI * 6.).sin() * 9. * (1. - t);
+                        el.relative().left(px(x))
+                    } else {
+                        el.opacity(t).relative().top(px(10. * (1. - t)))
+                    }
+                },
             );
         v_flex()
             .size_full()
             .items_center()
             .justify_center()
+            .bg(theme.sidebar)
             .child(card)
             .into_any_element()
     }
