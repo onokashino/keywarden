@@ -26,22 +26,25 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.3.0
+## New in 0.4.0
 
-**Keywarden Wallet (preview).** A separate app, `keywarden-wallet`, installed together with Keywarden: Bitcoin, Litecoin, Dogecoin, Ethereum, BNB Chain, Solana and TRON with their tokens.
+**Keywarden Wallet (preview)**
 
-- Seed phrases and keys stay in the vault. The wallet prepares a transfer; Keywarden parses it itself, shows the recipient, the amount and the fee in its own window, asks for your PIN or master password and signs. What it cannot fully parse, it refuses.
-- Everything goes through a built-in Tor and open servers that need no key or account. Every server can be replaced, explorer servers can be turned off.
-- History in every network, tokens by contract address, coin control and freezing, several recipients, your own fee, speeding up and cancelling a stuck transfer, a graph of which of your addresses are already linked, TRON resources and staking, Solana tokens and priority fee.
-- This is a preview: not every kind of transfer has been run with real coins yet. Start in Testnet (Ctrl+T) and with small amounts. Docs: https://onokashino.github.io/keywarden/docs/#wallet
+- Swap inside a network: Uniswap V2 on Ethereum and PancakeSwap V2 on BNB Chain. The rate comes from the router contract itself, a token approval is given for the exact amount only, and the swap carries a floor 1% below the quote. Keywarden reads the whole call and shows what you give, the least you get and where it arrives; other contract calls stay refused.
+- Swap between networks through THORChain from Bitcoin, Litecoin, Dogecoin, Ethereum and BNB Chain to any of the seven networks. The wallet writes the memo itself, Keywarden parses it and shows what comes back and to which of your addresses.
+- Solana staking: stake with a validator, stop and withdraw, with a list of validators, their commission and stake. The stake account is derived from your own address, so Keywarden can check it is yours before signing.
+- TRON: vote for network representatives and claim the reward.
+- Sign a message with a wallet address and verify a signature, in every network.
+- Watch-only wallets by account key or addresses, and wallets from a private key of a single address (Ethereum, BNB, TRON, Solana).
+- Value in ordinary money (USD, EUR, RUB), an overview of all wallets, search with Ctrl+K, saved payment requests, history export to CSV.
+- A journal page (Ctrl+L) with every request the wallet makes and how long it took. Addresses and transaction numbers are shortened, secrets never get there.
+- A server picker: public servers that need no key, with response time measured over the same route the wallet uses, fastest first.
+- Interface: a new unlock screen, placeholders while the network answers, page transitions, its own app icon.
+- Still a preview: none of the new operations has been broadcast with real coins by us yet. Start in Testnet (Ctrl+T) and with small amounts.
 
-**Keywarden**
+**Installer**
 
-- Fixed: after moving or deleting an entry that had been edited, every later save failed with "saved copy does not match" until the vault was locked and unlocked.
-- Fixed: clicking another entry while editing left the editor bound to the old entry, so the edit went into it. An editor without changes now closes; unsaved changes block the switch.
-- The generator keeps copied passwords in a history inside the vault, so a generated password you forgot to save is not lost.
-- 2FA can be moved from one entry to another or detached into its own entry.
-- `kw ssh add` adds an SSH server step by step or in one line, with its key, jump host and folder.
+- Arrow-key menus, and the optional parts as one checklist shown on a first install.
 
 ## Verify
 
