@@ -271,7 +271,17 @@ pub fn normalize(input: &str, issuer: &str, account: &str) -> Result<Zeroizing<S
 
 /// Матрица QR-кода (true = тёмная клетка) и её сторона.
 pub fn qr_matrix(text: &str) -> Option<(usize, Vec<bool>)> {
-    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::M).ok()?;
+    qr_matrix_at(text, qrcode::EcLevel::M)
+}
+
+/// То же с запасом на значок в середине кода: часть клеток под ним теряется, и код должен
+/// читаться без них.
+pub fn qr_matrix_strong(text: &str) -> Option<(usize, Vec<bool>)> {
+    qr_matrix_at(text, qrcode::EcLevel::Q)
+}
+
+fn qr_matrix_at(text: &str, level: qrcode::EcLevel) -> Option<(usize, Vec<bool>)> {
+    let code = qrcode::QrCode::with_error_correction_level(text, level).ok()?;
     let w = code.width();
     let cells = code
         .to_colors()

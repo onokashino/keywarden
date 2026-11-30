@@ -14,11 +14,24 @@ use keywarden_core::tr;
 use keywarden_core::wallet_derive::{Coin, Script};
 use keywarden_kit::ui;
 
-/// QR-код в рамке постоянного размера: у длинного адреса клеток больше, и без рамки код
-/// менял бы высоту карточки при каждой смене сети. Без текста остаётся пустая рамка.
-fn qr_box(text: Option<&str>, theme: &Theme) -> Div {
-    const BOX: f32 = 180.;
-    const INNER: f32 = 148.;
+/// Сторона пустого места под значок в середине кода, в клетках (нечётная, чтобы стоять ровно
+/// по центру): около пятой части стороны. Запаса кода хватает с лихвой.
+fn qr_hole(w: usize) -> usize {
+    (w / 5) | 1
+}
+
+/// Клетка принадлежит одному из трёх угловых «глаз»: они рисуются отдельно, целиком.
+fn qr_eye(w: usize, x: usize, y: usize) -> bool {
+    (x < 7 && y < 7) || (x >= w - 7 && y < 7) || (x < 7 && y >= w - 7)
+}
+
+/// Фирменный QR-код в рамке постоянного размера: модули сливаются в скруглённые фигуры,
+/// «глаза» скруглены, в середине значок сети. Тёмное на белом и с полями: так код читает
+/// любая камера. Размер рамки не зависит от длины адреса, иначе карточка прыгала бы при
+/// смене сети. Без текста остаётся пустая рамка.
+fn qr_box(text: Option<&str>, coin: Coin, theme: &Theme) -> Div {
+    const BOX: f32 = 220.;
+    const INNER: f32 = 190.;
     let frame = div()
         .size(px(BOX))
         .flex_shrink_0()
@@ -26,22 +39,94 @@ fn qr_box(text: Option<&str>, theme: &Theme) -> Div {
         .items_center()
         .justify_center()
         .rounded_lg();
-    match text.and_then(keywarden_core::totp::qr_matrix) {
-        Some((w, cells)) => {
-            // клетка целым числом пикселей: дробные дают полосы между клетками
-            let cell = px((INNER / w as f32).floor().max(1.));
-            frame
-                .bg(gpui_kit::white())
-                .child(div().flex().flex_col().children((0..w).map(|y| {
-                    div().flex().children((0..w).map(|x| {
-                        div()
-                            .size(cell)
-                            .when(cells[y * w + x], |d| d.bg(gpui_kit::black()))
-                    }))
-                })))
-        }
-        None => frame.bg(theme.secondary),
-    }
+    let Some((w, cells)) = text.and_then(keywarden_core::totp::qr_matrix_strong) else {
+        return frame.bg(theme.secondary);
+    };
+    // клетка целым числом пикселей: дробные дают полосы между клетками
+    let c = (INNER / w as f32).floor().max(1.);
+    let ink: Hsla = rgb(0x16132B).into();
+    let hole = qr_hole(w);
+    let from = (w - hole) / 2;
+    let in_hole =
+        |x: usize, y: usize| (from..from + hole).contains(&x) && (from..from + hole).contains(&y);
+    let dark = |x: i32, y: i32| {
+        x >= 0
+            && y >= 0
+            && (x as usize) < w
+            && (y as usize) < w
+            && cells[y as usize * w + x as usize]
+            && !in_hole(x as usize, y as usize)
+    };
+    let r = px((c * 0.5).floor());
+    let grid = div().flex().flex_col().children((0..w).map(|y| {
+        div().flex().children((0..w).map(|x| {
+            let (xi, yi) = (x as i32, y as i32);
+            let cell = div().size(px(c));
+            if qr_eye(w, x, y) || !dark(xi, yi) {
+                return cell;
+            }
+            // угол скруглён, если с обеих его сторон светло: соседние модули сливаются
+            let (up, down, left, right) = (
+                dark(xi, yi - 1),
+                dark(xi, yi + 1),
+                dark(xi - 1, yi),
+                dark(xi + 1, yi),
+            );
+            cell.bg(ink)
+                .when(!up && !left, |d| d.rounded_tl(r))
+                .when(!up && !right, |d| d.rounded_tr(r))
+                .when(!down && !left, |d| d.rounded_bl(r))
+                .when(!down && !right, |d| d.rounded_br(r))
+        }))
+    }));
+    // «глаз»: тёмная рамка 7×7, белая 5×5 и тёмная середина 3×3, все скруглённые
+    let eye = |x: usize, y: usize| {
+        div()
+            .absolute()
+            .left(px(x as f32 * c))
+            .top(px(y as f32 * c))
+            .size(px(7. * c))
+            .rounded(px(2. * c))
+            .bg(ink)
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .size(px(5. * c))
+                    .rounded(px(1.4 * c))
+                    .bg(gpui_kit::white())
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(div().size(px(3. * c)).rounded(px(0.9 * c)).bg(ink)),
+            )
+    };
+    frame.bg(gpui_kit::white()).child(
+        div()
+            .relative()
+            .size(px(c * w as f32))
+            .child(grid)
+            .child(eye(0, 0))
+            .child(eye(w - 7, 0))
+            .child(eye(0, w - 7))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(from as f32 * c))
+                    .top(px(from as f32 * c))
+                    .size(px(hole as f32 * c))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        svg()
+                            .path(format!("line/{}.svg", coin.id()))
+                            .size(px(((hole as f32 - 1.) * c).round()))
+                            .text_color(theme.primary),
+                    ),
+            ),
+    )
 }
 
 impl WalletWindow {
@@ -264,7 +349,7 @@ impl WalletWindow {
                         .items_start()
                         .border_t_1()
                         .border_color(theme.table_row_border)
-                        .child(qr_box(None, &theme))
+                        .child(qr_box(None, n.coin, &theme))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -305,7 +390,7 @@ impl WalletWindow {
                     .items_start()
                     .border_t_1()
                     .border_color(theme.table_row_border)
-                    .child(qr_box(Some(link.as_deref().unwrap_or(&address)), &theme))
+                    .child(qr_box(Some(link.as_deref().unwrap_or(&address)), n.coin, &theme))
                     .child(
                         v_flex()
                             .flex_1()
