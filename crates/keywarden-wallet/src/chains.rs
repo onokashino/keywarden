@@ -400,6 +400,20 @@ pub fn get_text(net: &dyn Net, key: &str, url: &str) -> Result<String, String> {
     attempt_text(&|k| net.agent(k), circuit(key, url), |a| a.get(url).call())
 }
 
+/// Запрос, у которого и отказ приходит осмысленным JSON (оценка обмена): тело ответа
+/// читается при любом коде. Без повторов: отказ здесь это ответ, а не сбой.
+#[allow(clippy::result_large_err)]
+pub fn get_json_any(net: &dyn Net, key: &str, url: &str) -> Result<Value, String> {
+    let agent = net
+        .agent(circuit(key, url))
+        .ok_or(tr!("нет связи через Tor"))?;
+    let reply = match agent.get(url).call() {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(http_error(e)),
+    };
+    reply.into_json().map_err(|_| unexpected())
+}
+
 /// Отправить текст (подписанную транзакцию). Без повторов по своей воле: повторная отправка
 /// той же транзакции безвредна, но ошибку сервера человек должен увидеть как есть.
 #[allow(clippy::result_large_err)]

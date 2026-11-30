@@ -1,0 +1,147 @@
+//! Обмен между сетями через THORChain. Для сети-отправителя это перевод на адрес
+//! хранилища с пометкой; пометку кошелёк пишет сам, а у сервера берёт только адрес
+//! хранилища и оценку курса. Keywarden перед подписью разбирает пометку заново.
+
+use crate::chains::{self, Net};
+use keywarden_core::swap::{Memo, asset};
+use keywarden_core::tr;
+use keywarden_core::wallet_derive::Coin;
+use serde_json::Value;
+
+/// Открытый шлюз к нодам THORChain: без ключа и учётной записи.
+pub const NODE: &str = "https://gateway.liquify.com/chain/thorchain_api";
+
+/// На сколько ниже оценки может оказаться итог, чтобы обмен всё ещё состоялся, в сотых
+/// долях процента. Курс меняется, пока перевод идёт до хранилища.
+pub const SLIP_BPS: u64 = 300;
+
+/// Оценка обмена. Суммы в единицах 10^-8 монеты: так считает THORChain во всех сетях.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Quote {
+    /// адрес хранилища в сети-отправителе
+    pub inbound: String,
+    pub expected: u64,
+    /// меньше этого отправлять нельзя: комиссии съедят всё
+    pub min_in: u64,
+    /// после этого времени (секунды Unix) адрес хранилища может смениться
+    pub expiry: i64,
+    /// сколько примерно ждать, секунды
+    pub seconds: u64,
+    /// все комиссии обмена, в сотых долях процента от суммы
+    pub fee_bps: u64,
+}
+
+fn parse_quote(v: &Value) -> Result<Quote, String> {
+    // отказ приходит словами: слишком мало, пара остановлена
+    if let Some(e) = v["message"].as_str().or(v["error"].as_str()) {
+        tracing::debug!("THORChain: {e}");
+        return Err(tr!("обмен сейчас невозможен: {reason}", reason = e));
+    }
+    let num = |v: &Value| match v {
+        Value::String(s) => s.parse::<u64>().ok(),
+        v => v.as_u64(),
+    };
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    Ok(Quote {
+        inbound: v["inbound_address"].as_str().ok_or_else(bad)?.to_string(),
+        expected: num(&v["expected_amount_out"])
+            .filter(|x| *x > 0)
+            .ok_or_else(bad)?,
+        min_in: num(&v["recommended_min_amount_in"]).unwrap_or(0),
+        expiry: v["expiry"].as_i64().ok_or_else(bad)?,
+        seconds: num(&v["total_swap_seconds"]).unwrap_or(0),
+        fee_bps: num(&v["fees"]["total_bps"]).unwrap_or(0),
+    })
+}
+
+/// Спросить оценку: сколько `to` выйдет за `amount` монеты `from` с доставкой на `dest`.
+pub fn quote(
+    net: &dyn Net,
+    from: Coin,
+    to: Coin,
+    amount: u64,
+    dest: &str,
+) -> Result<Quote, String> {
+    let url = format!(
+        "{NODE}/thorchain/quote/swap?from_asset={}&to_asset={}&amount={amount}&destination={dest}",
+        asset(from),
+        asset(to)
+    );
+    // свой адрес в запросе есть, но цепочка Tor своя: с другими запросами он не связан
+    parse_quote(&chains::get_json_any(net, "swap", &url)?)
+}
+
+/// Пометка для перевода: что получить, куда и не меньше скольки.
+pub fn memo(to: Coin, dest: &str, q: &Quote) -> Memo {
+    Memo {
+        coin: to,
+        dest: dest.to_string(),
+        limit: (u128::from(q.expected) * u128::from(10_000 - SLIP_BPS) / 10_000) as u64,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn quote_is_read_and_refusals_come_as_words() {
+        let v = json!({"inbound_address": "bc1qvault", "expected_amount_out": "35734608",
+            "recommended_min_amount_in": "6246", "expiry": 1796072239i64,
+            "total_swap_seconds": 606, "fees": {"total_bps": 24}});
+        let q = parse_quote(&v).unwrap();
+        assert_eq!(
+            (q.expected, q.min_in, q.seconds, q.fee_bps),
+            (35734608, 6246, 606, 24)
+        );
+        // нижняя граница на три процента ниже оценки
+        let m = memo(Coin::Eth, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045", &q);
+        assert_eq!(m.limit, 34662569);
+        assert!(Memo::parse(&m.text()).is_ok());
+        assert!(parse_quote(&json!({"code": 3, "message": "amount less than min"})).is_err());
+        assert!(
+            parse_quote(&json!({"inbound_address": "x", "expected_amount_out": "0", "expiry": 1}))
+                .is_err()
+        );
+    }
+}
+
+#[cfg(test)]
+mod live {
+    use super::*;
+
+    struct Direct;
+    impl Net for Direct {
+        fn agent(&self, _: &str) -> Option<ureq::Agent> {
+            Some(ureq::agent())
+        }
+        fn socks(&self, _: &str) -> Option<crate::tor::Socks> {
+            None
+        }
+    }
+
+    /// Живой шлюз: `cargo test -p keywarden-wallet swap::live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn every_pair_from_bitcoin_gets_a_quote() {
+        for (to, dest) in [
+            (Coin::Eth, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"),
+            (Coin::Bnb, "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"),
+            (Coin::Sol, "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk"),
+            (Coin::Tron, "TNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF"),
+        ] {
+            let q = quote(&Direct, Coin::Btc, to, 1_000_000, dest).unwrap();
+            println!(
+                "{} expected {} min_in {} fee_bps {} secs {}",
+                to.id(),
+                q.expected,
+                q.min_in,
+                q.fee_bps,
+                q.seconds
+            );
+            assert!(crate::send::recipient(&q.inbound, Coin::Btc, false).is_ok());
+            assert!(memo(to, dest, &q).text().len() <= keywarden_core::swap::MAX_MEMO);
+        }
+    }
+}

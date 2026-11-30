@@ -28,6 +28,8 @@ mod shell;
 mod sidebar;
 mod signui;
 mod storage;
+mod swap;
+mod swapui;
 mod tokens;
 mod tokui;
 mod tor;

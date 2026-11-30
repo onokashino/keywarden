@@ -235,5 +235,6 @@
   "в сообщении есть скрытые знаки": "the message contains hidden characters",
   "подпись не разобрана": "the signature cannot be parsed",
   "сообщение длиннее {n} знаков": "the message is longer than {n} characters",
-  "сообщение пустое": "the message is empty"
+  "сообщение пустое": "the message is empty",
+  "пометка обмена не разобрана": "the swap memo cannot be parsed"
 }

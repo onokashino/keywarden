@@ -259,5 +259,12 @@
   "Награда придёт на этот же адрес": "The reward comes to this same address",
   "{count} голосов за {to}": "{count} votes for {to}",
   "Голосование за представителей сети": "Voting for network representatives",
-  "Новое голосование заменяет прежнее": "A new vote replaces the previous one"
+  "Новое голосование заменяет прежнее": "A new vote replaces the previous one",
+  "Адрес хранилища {vault}: его сообщил сервер обмена, проверить его Keywarden не может": "Vault address {vault}: the swap server reported it, Keywarden cannot verify it",
+  "Если курс окажется хуже, обмен не состоится и монеты вернутся за вычетом комиссий сетей": "If the rate turns out worse, the swap does not happen and the coins come back minus network fees",
+  "Обмен через THORChain": "Swap through THORChain",
+  "Отдаёте {amount}": "You give {amount}",
+  "Получите не меньше {amount} на {to}": "You get at least {amount} to {to}",
+  "в транзакции есть данные, которые Keywarden не может показать": "the transaction carries data Keywarden cannot show",
+  "обмен должен быть одним переводом на адрес хранилища": "a swap must be one transfer to the vault address"
 }

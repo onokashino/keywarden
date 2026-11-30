@@ -127,7 +127,11 @@ pub fn plan_many(
 ) -> Result<Plan, String> {
     let short = || tr!("не хватает средств вместе с комиссией").to_string();
     let small = || tr!("сумма слишком мала: сеть не передаст такой перевод").to_string();
-    if extra.iter().any(|(_, value)| *value < dust) {
+    // выход с данными (пометка обмена) монет не несёт; остальным получателям «пыль» нельзя
+    if extra
+        .iter()
+        .any(|(script, value)| !script.is_op_return() && *value < dust)
+    {
         return Err(small());
     }
     let others: u64 = extra.iter().map(|(_, value)| value).sum();
@@ -285,16 +289,19 @@ pub fn build(
         value: Amount::from_sat(plan.amount),
         script_pubkey: to,
     }];
-    output.extend(plan.extra.iter().map(|(script, value)| TxOut {
+    let out = |(script, value): &(ScriptBuf, u64)| TxOut {
         value: Amount::from_sat(*value),
         script_pubkey: script.clone(),
-    }));
+    };
+    output.extend(plan.extra.iter().filter(|e| !e.0.is_op_return()).map(out));
     if plan.change > 0 {
         output.push(TxOut {
             value: Amount::from_sat(plan.change),
             script_pubkey: keys.script(1, change_index)?,
         });
     }
+    // данные идут последними: так их ждёт обмен (получатель, сдача, пометка)
+    output.extend(plan.extra.iter().filter(|e| e.0.is_op_return()).map(out));
     let tx = Transaction {
         version: Version::TWO,
         lock_time: LockTime::ZERO,
@@ -469,6 +476,16 @@ pub fn replacement(
         change: if left < dust { 0 } else { left },
     };
     Ok((plan, to, change_index))
+}
+
+/// Выход с пометкой обмена: данные без монет.
+pub fn memo_output(text: &str) -> Result<(ScriptBuf, u64), String> {
+    let push = bitcoin::script::PushBytesBuf::try_from(text.as_bytes().to_vec())
+        .map_err(|_| tr!("пометка обмена слишком длинная").to_string())?;
+    if text.len() > keywarden_core::swap::MAX_MEMO {
+        return Err(tr!("пометка обмена слишком длинная").into());
+    }
+    Ok((ScriptBuf::new_op_return(push), 0))
 }
 
 /// Имя монеты в настройках и в выборе: транзакция и номер выхода.
@@ -873,6 +890,56 @@ mod tests {
         // чужая монета во входах: не наш перевод
         let foreign = HashMap::from([(k.script(1, 7).unwrap().to_bytes(), (1, 7))]);
         assert!(replacement(&stuck, &previous, &foreign, 20.0, None, 546).is_err());
+    }
+
+    #[test]
+    fn swap_memo_rides_last_and_costs_only_its_bytes() {
+        use super::{memo_output, plan_many};
+        let k = keys();
+        let change = k.script(1, 7).unwrap();
+        let memo =
+            memo_output("=:ETH.ETH:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045:35000000").unwrap();
+        let prev = funding(&k, 3, 500_000);
+        let utxo = Utxo {
+            txid: prev.compute_txid(),
+            vout: 0,
+            value: 500_000,
+            chain: 0,
+            index: 3,
+        };
+        let coins = [utxo.clone()];
+        let plain = plan_many(
+            &coins,
+            Script::Segwit,
+            &to(),
+            &[],
+            &change,
+            Some(100_000),
+            1.0,
+            546,
+        )
+        .unwrap();
+        let p = plan_many(
+            &coins,
+            Script::Segwit,
+            &to(),
+            std::slice::from_ref(&memo),
+            &change,
+            Some(100_000),
+            1.0,
+            546,
+        )
+        .unwrap();
+        // пометка не «пыль» и стоит только своего места в транзакции
+        assert!(p.fee > plain.fee && p.fee < plain.fee + 100);
+        assert_eq!(p.amount + p.fee + p.change, 500_000);
+        let previous = HashMap::from([(utxo.txid, prev)]);
+        let tx = build(&p, &k, to(), 7, &previous).unwrap().unsigned_tx;
+        assert_eq!(tx.output.len(), 3);
+        assert_eq!(tx.output[0].script_pubkey, to());
+        assert_eq!(tx.output[1].script_pubkey, change);
+        assert!(tx.output[2].script_pubkey.is_op_return() && tx.output[2].value.to_sat() == 0);
+        assert!(memo_output(&"x".repeat(81)).is_err());
     }
 
     #[test]

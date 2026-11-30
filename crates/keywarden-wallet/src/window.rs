@@ -179,6 +179,8 @@ pub struct WalletWindow {
     pub(crate) section_stale: bool,
     /// вкладка «Подпись»
     pub(crate) sign: Option<crate::signui::SignForm>,
+    /// вкладка «Обмен»
+    pub(crate) swap: Option<crate::swapui::SwapForm>,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) token_busy: bool,
     pub(crate) token_error: Option<String>,
@@ -265,6 +267,7 @@ impl WalletWindow {
             labels: Default::default(),
             section_stale: false,
             sign: None,
+            swap: None,
             token_input: None,
             token_busy: false,
             token_error: None,
@@ -937,7 +940,9 @@ impl WalletWindow {
         if section == 1 && self.has_history(self.coin) {
             self.open_history(cx);
         }
-        if section == Self::sign_tab(self.coin) {
+        if Some(section) == Self::swap_tab(self.coin) {
+            self.open_swap(window, cx);
+        } else if section == Self::sign_tab(self.coin) {
             self.open_sign(window, cx);
         } else if Some(section) == Self::activity_tab(self.coin) {
             self.open_activity(cx);
@@ -977,6 +982,7 @@ impl WalletWindow {
             self.copied = None;
             self.tab = 0;
             self.sign = None;
+            self.swap = None;
             // вкладка осталась открытой, а сеть другая: её содержимое надо запросить заново
             self.section_stale = true;
         }
@@ -1022,7 +1028,7 @@ impl WalletWindow {
 
     /// Сколько вкладок у страницы открытой сети.
     pub(crate) fn sections(&self) -> usize {
-        Self::sign_tab(self.coin) + 1
+        Self::swap_tab(self.coin).unwrap_or(Self::sign_tab(self.coin)) + 1
     }
 
     pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {

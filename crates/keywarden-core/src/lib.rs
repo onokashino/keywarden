@@ -25,6 +25,7 @@ pub mod settings;
 pub mod sol;
 pub mod ssh_hosts;
 pub mod ssh_setup;
+pub mod swap;
 pub mod sync;
 pub mod theme;
 pub mod totp;

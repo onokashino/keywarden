@@ -463,6 +463,75 @@ impl WalletWindow {
         }));
     }
 
+    /// Обмен: перевод суммы на адрес хранилища с пометкой, что и куда вернуть. Идёт тем же
+    /// путём, что и обычный перевод: Keywarden разбирает пометку и показывает обмен.
+    pub(crate) fn send_swap(
+        &mut self,
+        inbound: String,
+        amount: u64,
+        memo: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let coin = self.coin;
+        self.open_send(window, cx);
+        let Some(form) = &self.send else { return };
+        if !matches!(form.stage, Stage::Edit) {
+            return;
+        }
+        let Some(Ok(prepared)) = form.prepared.clone() else {
+            self.section = 2;
+            return self.send_fail(
+                tr!("Монеты кошелька ещё не посчитаны: повторите обмен через несколько секунд")
+                    .into(),
+                cx,
+            );
+        };
+        let planned = (|| {
+            let keys = self.send_keys()?;
+            // адрес хранилища пришёл от сервера: он должен быть хотя бы адресом этой сети
+            let to = send::recipient(&inbound, coin, false)?;
+            let change = keys.script(1, prepared.change_index)?;
+            let plan = send::plan_many(
+                &send::spendable(&prepared.utxos, &self.frozen_coins(), &Default::default()),
+                keys.kind,
+                &to,
+                &[send::memo_output(&memo)?],
+                &change,
+                Some(amount),
+                // обмен ограничен по времени: комиссия следующего блока
+                prepared.rates[2],
+                send::dust(coin),
+            )?;
+            Ok::<_, String>((keys, plan, to))
+        })();
+        self.section = 2;
+        let (keys, plan, to) = match planned {
+            Ok(p) => p,
+            Err(e) => return self.send_fail(e, cx),
+        };
+        let (server, tor, epoch) = (self.server(coin), self.tor.clone(), self.epoch);
+        self.send_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_spawn(async move {
+                    let previous = btc::previous(&*tor, &server, &plan)?;
+                    send::build(&plan, &keys, to, prepared.change_index, &previous)
+                        .map(|p| p.to_string())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match built {
+                    Ok(psbt) => this.send_sign(psbt, cx),
+                    Err(e) => this.send_fail(e, cx),
+                }
+            });
+        }));
+    }
+
     /// Заменить застрявший перевод: с комиссией следующего блока (`cancel`: вернуть монеты
     /// себе). Замену показывает и подписывает Keywarden, как обычный перевод.
     pub(crate) fn send_replace(

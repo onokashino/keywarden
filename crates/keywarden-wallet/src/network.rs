@@ -1156,6 +1156,9 @@ impl WalletWindow {
             tabs.push((Some(IconName::Coins), tr!("Токены").to_string()));
         }
         tabs.push((Some(IconName::KeySquare), tr!("Подпись").to_string()));
+        if Self::swap_tab(coin).is_some() {
+            tabs.push((Some(IconName::ArrowLeftRight), tr!("Обмен").to_string()));
+        }
         let section = self.section.min(tabs.len() - 1);
         let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
@@ -1179,6 +1182,12 @@ impl WalletWindow {
                         .when_some(faucet, |d, url| {
                             d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                         }),
+                    s if Some(s) == Self::swap_tab(coin) && self.watching(coin) => {
+                        d.child(self.watch_panel(tr!("Обмен"), cx).flex_shrink_0())
+                    }
+                    s if Some(s) == Self::swap_tab(coin) => {
+                        d.child(self.swap_panel(cx).flex_shrink_0())
+                    }
                     2 if self.watching(coin) => {
                         d.child(self.watch_panel(tr!("Отправить"), cx).flex_shrink_0())
                     }

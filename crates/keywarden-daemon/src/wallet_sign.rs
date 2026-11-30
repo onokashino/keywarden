@@ -156,6 +156,30 @@ pub struct Review {
     pub fee: Amount,
     /// уходит из кошелька: его входы минус сдача (получатели и комиссия)
     pub spend: Amount,
+    /// перевод несёт пометку обмена: что и куда вернёт THORChain
+    pub swap: Option<keywarden_core::swap::Memo>,
+}
+
+/// Пометка обмена из выхода с данными (OP_RETURN). Ошибка: данные есть, но это не пометка,
+/// которую Keywarden может показать человеку.
+fn swap_memo(script: &bitcoin::Script) -> Result<keywarden_core::swap::Memo, String> {
+    use bitcoin::script::Instruction;
+    let unreadable =
+        || tr!("в транзакции есть данные, которые Keywarden не может показать").to_string();
+    let mut parts = script.instructions();
+    // OP_RETURN и ровно одна строка данных после него
+    match parts.next() {
+        Some(Ok(Instruction::Op(op))) if op == bitcoin::opcodes::all::OP_RETURN => {}
+        _ => return Err(unreadable()),
+    }
+    let Some(Ok(Instruction::PushBytes(data))) = parts.next() else {
+        return Err(unreadable());
+    };
+    if parts.next().is_some() || data.len() > keywarden_core::swap::MAX_MEMO {
+        return Err(unreadable());
+    }
+    let text = std::str::from_utf8(data.as_bytes()).map_err(|_| unreadable())?;
+    keywarden_core::swap::Memo::parse(text).map_err(|_| unreadable())
 }
 
 /// Стандартный путь адреса: вид/монета/аккаунт усиленные, затем приём или сдача и номер.
@@ -269,8 +293,19 @@ pub fn review_coin(
     let mut total_out = Amount::ZERO;
     let mut change = Amount::ZERO;
     let mut recipients = Vec::new();
+    let mut swap = None;
     for (out, meta) in tx.output.iter().zip(&psbt.outputs) {
         total_out = total_out.checked_add(out.value).ok_or_else(too_big)?;
+        // выход с данными монет не несёт: в нём может быть только пометка обмена, одна
+        if out.script_pubkey.is_op_return() {
+            if out.value != Amount::ZERO || swap.is_some() {
+                return Err(
+                    tr!("в транзакции есть данные, которые Keywarden не может показать").into(),
+                );
+            }
+            swap = Some(swap_memo(&out.script_pubkey)?);
+            continue;
+        }
         let ours = meta.bip32_derivation.iter().any(|(key, (f, path))| {
             let steps: &[ChildNumber] = path.as_ref();
             *f == fingerprint
@@ -306,7 +341,13 @@ pub fn review_coin(
     let fee = total_in
         .checked_sub(total_out)
         .ok_or(tr!("выходы транзакции больше входов"))?;
+    // обмен это один перевод на адрес хранилища: остальные получатели сделали бы неясным,
+    // что именно меняется
+    if swap.is_some() && recipients.len() != 1 {
+        return Err(tr!("обмен должен быть одним переводом на адрес хранилища").into());
+    }
     Ok(Review {
+        swap,
         recipients,
         change,
         fee,
@@ -318,6 +359,27 @@ pub fn review_coin(
 /// Текст для окна подтверждения.
 pub fn describe(r: &Review, unit: &str) -> String {
     const SHOWN: usize = 3;
+    if let (Some(memo), Some((vault, amount))) = (&r.swap, r.recipients.first()) {
+        let name = keywarden_core::swap::asset(memo.coin);
+        let ticker = name.split('.').nth(1).unwrap_or(name);
+        return [
+            tr!("Обмен через THORChain").to_string(),
+            tr!("Отдаёте {amount}", amount = money(*amount, unit)),
+            tr!(
+                "Получите не меньше {amount} на {to}",
+                amount = format!(
+                    "{} {ticker}",
+                    keywarden_core::evm::units_text(u128::from(memo.limit), 8)
+                ),
+                to = memo.dest
+            ),
+            tr!("Если курс окажется хуже, обмен не состоится и монеты вернутся за вычетом комиссий сетей").to_string(),
+            tr!("Адрес хранилища {vault}: его сообщил сервер обмена, проверить его Keywarden не может", vault = vault),
+            tr!("Комиссия {fee}", fee = money(r.fee, unit)),
+            tr!("Всего спишется {spend}", spend = money(r.spend, unit)),
+        ]
+        .join("\n");
+    }
     let mut lines: Vec<String> = r
         .recipients
         .iter()
@@ -691,6 +753,48 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn swap_memo_is_shown_and_other_data_is_refused() {
+        let m = wallet();
+        let (base, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let with = |data: &[u8]| {
+            let mut p = base.clone();
+            let push = bitcoin::script::PushBytesBuf::try_from(data.to_vec()).unwrap();
+            p.unsigned_tx.output.push(TxOut {
+                value: Amount::ZERO,
+                script_pubkey: ScriptBuf::new_op_return(push),
+            });
+            p.outputs.push(Default::default());
+            p
+        };
+        let memo = "=:ETH.ETH:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045:35000000";
+        let r = review(&with(memo.as_bytes()), &m, NET).unwrap();
+        assert_eq!(r.recipients.len(), 1);
+        let text = describe(&r, "tBTC");
+        assert!(
+            text.contains("THORChain") && text.contains("0.35 ETH"),
+            "{text}"
+        );
+        assert!(
+            text.contains("0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045"),
+            "{text}"
+        );
+        // обмен без нижней границы и произвольные данные не подписываются
+        let open = "=:ETH.ETH:0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+        assert!(review(&with(open.as_bytes()), &m, NET).is_err());
+        assert!(review(&with(b"hello"), &m, NET).is_err());
+        // две пометки и пометка с монетами тоже
+        let mut two = with(memo.as_bytes());
+        two.unsigned_tx
+            .output
+            .push(two.unsigned_tx.output[2].clone());
+        two.outputs.push(Default::default());
+        assert!(review(&two, &m, NET).is_err());
+        let mut paid = with(memo.as_bytes());
+        paid.unsigned_tx.output[2].value = Amount::from_sat(1);
+        assert!(review(&paid, &m, NET).is_err());
+    }
+
     #[test]
     fn watch_only_entry_answers_from_its_public_fields() {
         use keywarden_core::ipc::Response;
