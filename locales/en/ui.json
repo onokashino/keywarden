@@ -867,5 +867,9 @@
   "приватный ключ: {format}": "private key: {format}",
   "Стоимость": "Value",
   "Сколько стоят монеты в обычных деньгах. Курсы спрашиваются одним запросом на все сети, через Tor: по нему не видно, что у вас есть": "What the coins are worth in ordinary money. Rates come in one request for all networks, over Tor: it does not reveal what you hold",
-  "Показывать в": "Show in"
+  "Показывать в": "Show in",
+  "Сохранить в CSV": "Save as CSV",
+  "Сохранять нечего: история пуста": "Nothing to save: the history is empty",
+  "Сохранено: {path}": "Saved: {path}",
+  "Файл не записан: {e}": "The file was not written: {e}"
 }

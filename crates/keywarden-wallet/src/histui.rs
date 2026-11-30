@@ -145,83 +145,87 @@ impl WalletWindow {
             );
         }
         let (coin, test) = (n.coin, self.config.testnet);
-        panel.children(history.into_iter().enumerate().map(|(ix, e)| {
-            let copy = e.txid.clone();
-            let came = e.delta >= 0;
-            let amount = chains::amount(e.delta.unsigned_abs().into(), coin, test);
-            h_flex()
-                .id(("tx", ix))
-                .h(px(44.))
-                .flex_shrink_0()
-                .gap_3()
-                .px_4()
-                .border_t_1()
-                .border_color(theme.table_row_border)
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.secondary.opacity(0.4)))
-                .child(
-                    div()
-                        .w(px(150.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(when(e.height)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(theme.muted_foreground)
-                        .child(short(&e.txid)),
-                )
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(if came {
-                            theme.success
-                        } else {
-                            theme.foreground
-                        })
-                        .child(format!("{}{amount}", if came { "+" } else { "−" })),
-                )
-                // свой перевод, который ещё не в блоке, можно заменить: поднять комиссию или
-                // вернуть монеты себе. У Dogecoin узлы замену не передают
-                .when(
-                    e.height <= 0 && !e.spent.is_empty() && matches!(coin, Coin::Btc | Coin::Ltc),
-                    |d| {
-                        let (fast, back) = (e.txid.clone(), e.txid.clone());
-                        d.child(
-                            Button::new(("tx-fast", ix))
-                                .outline()
-                                .small()
-                                .label(tr!("Ускорить"))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.send_replace(fast.clone(), false, w, cx)
-                                })),
-                        )
-                        .child(
-                            Button::new(("tx-back", ix))
-                                .ghost()
-                                .small()
-                                .label(tr!("Отменить перевод"))
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    cx.stop_propagation();
-                                    this.send_replace(back.clone(), true, w, cx)
-                                })),
-                        )
-                    },
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    this.flash(tr!("Номер перевода скопирован"), cx);
-                }))
-        }))
+        panel
+            .children(history.into_iter().enumerate().map(|(ix, e)| {
+                let copy = e.txid.clone();
+                let came = e.delta >= 0;
+                let amount = chains::amount(e.delta.unsigned_abs().into(), coin, test);
+                h_flex()
+                    .id(("tx", ix))
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.secondary.opacity(0.4)))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(when(e.height)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(short(&e.txid)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(if came {
+                                theme.success
+                            } else {
+                                theme.foreground
+                            })
+                            .child(format!("{}{amount}", if came { "+" } else { "−" })),
+                    )
+                    // свой перевод, который ещё не в блоке, можно заменить: поднять комиссию или
+                    // вернуть монеты себе. У Dogecoin узлы замену не передают
+                    .when(
+                        e.height <= 0
+                            && !e.spent.is_empty()
+                            && matches!(coin, Coin::Btc | Coin::Ltc),
+                        |d| {
+                            let (fast, back) = (e.txid.clone(), e.txid.clone());
+                            d.child(
+                                Button::new(("tx-fast", ix))
+                                    .outline()
+                                    .small()
+                                    .label(tr!("Ускорить"))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.send_replace(fast.clone(), false, w, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new(("tx-back", ix))
+                                    .ghost()
+                                    .small()
+                                    .label(tr!("Отменить перевод"))
+                                    .on_click(cx.listener(move |this, _, w, cx| {
+                                        cx.stop_propagation();
+                                        this.send_replace(back.clone(), true, w, cx)
+                                    })),
+                            )
+                        },
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.flash(tr!("Номер перевода скопирован"), cx);
+                    }))
+            }))
+            .child(self.export_row(n.coin, cx))
     }
 
     fn fact(label: &'static str, value: String, hint: String, theme: &Theme) -> Div {
@@ -741,6 +745,106 @@ impl WalletWindow {
         )
     }
 
+    /// Строка под историей: выгрузить её в файл для учёта.
+    fn export_row(&self, coin: Coin, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        h_flex()
+            .px_4()
+            .py_2()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .child(
+                Button::new("history-export")
+                    .ghost()
+                    .small()
+                    .icon(IconName::FileDown)
+                    .label(tr!("Сохранить в CSV"))
+                    .on_click(cx.listener(move |this, _, _, cx| this.export_history(coin, cx))),
+            )
+    }
+
+    /// Записать историю открытой сети в CSV в папку загрузок. Файл открывается таблицами.
+    fn export_history(&mut self, coin: Coin, cx: &mut Context<Self>) {
+        let test = self.config.testnet;
+        let Some(n) = self.network(coin) else { return };
+        let mut rows = vec![];
+        if let Some(Ok(moves)) = &n.activity {
+            for m in moves {
+                let date = chrono::DateTime::from_timestamp(m.time, 0)
+                    .filter(|_| m.time > 0)
+                    .map(|t| t.format("%Y-%m-%d %H:%M:%S").to_string())
+                    .unwrap_or_default();
+                let amount = crate::activity::amount(m.delta.unsigned_abs(), m.decimals, "");
+                rows.push(vec![
+                    date,
+                    m.txid.clone(),
+                    m.asset.clone(),
+                    format!("{}{}", if m.delta < 0 { "-" } else { "" }, amount.trim()),
+                    m.peer.clone(),
+                    if m.failed { "failed" } else { "ok" }.to_string(),
+                ]);
+            }
+        } else if let Some(Ok(history)) = &n.history {
+            for e in history {
+                let amount = chains::amount(e.delta.unsigned_abs().into(), coin, test);
+                let (number, asset) = amount.split_once(' ').unwrap_or((&amount, ""));
+                rows.push(vec![
+                    if e.height > 0 {
+                        e.height.to_string()
+                    } else {
+                        String::new()
+                    },
+                    e.txid.clone(),
+                    asset.to_string(),
+                    format!("{}{number}", if e.delta < 0 { "-" } else { "" }),
+                    String::new(),
+                    if e.height > 0 { "ok" } else { "pending" }.to_string(),
+                ]);
+            }
+        }
+        if rows.is_empty() {
+            return self.flash(tr!("Сохранять нечего: история пуста"), cx);
+        }
+        // у сетей с обходом адресов сервер сообщает блок, а не время
+        let first = if chains::many_addresses(coin) {
+            "block"
+        } else {
+            "date_utc"
+        };
+        let text = csv(
+            &[
+                first,
+                "transaction",
+                "asset",
+                "amount",
+                "counterparty",
+                "status",
+            ],
+            &rows,
+        );
+        let dir = dirs::download_dir()
+            .or_else(dirs::home_dir)
+            .unwrap_or_else(std::env::temp_dir);
+        let name = format!(
+            "keywarden-{}{}-{}.csv",
+            coin.id(),
+            if test { "-testnet" } else { "" },
+            chrono::Local::now().format("%Y%m%d-%H%M%S")
+        );
+        let path = dir.join(name);
+        // история это учёт без секретов, но чужим пользователям компьютера её видеть незачем
+        match keywarden_core::vault::write_private(&path, text.as_bytes()) {
+            Ok(()) => self.flash(
+                tr!(
+                    "Сохранено: {path}",
+                    path = keywarden_kit::ui::tilde(&path.to_string_lossy())
+                ),
+                cx,
+            ),
+            Err(e) => self.flash(tr!("Файл не записан: {e}", e = e), cx),
+        }
+    }
+
     /// У каких сетей история собирается из транзакций и есть карта связей между адресами.
     pub(crate) fn has_history(&self, coin: Coin) -> bool {
         chains::many_addresses(coin)
@@ -851,102 +955,158 @@ impl WalletWindow {
             }
         };
         let coin = n.coin;
-        panel.children(moves.into_iter().enumerate().map(|(ix, m)| {
-            let copy = m.txid.clone();
-            let came = m.delta >= 0;
-            let amount = if self.config.hide_balances {
-                format!("•••• {}", m.asset)
-            } else {
-                crate::activity::amount(m.delta.unsigned_abs(), m.decimals, &m.asset)
-            };
-            let date = chrono::DateTime::from_timestamp(m.time, 0)
-                .filter(|_| m.time > 0)
-                .map(|t| {
-                    t.with_timezone(&chrono::Local)
-                        .format("%d.%m.%Y %H:%M")
-                        .to_string()
-                })
-                .unwrap_or_default();
-            // свой кошелёк и сохранённый адресат называются по имени
-            let peer = self
-                .contacts
-                .iter()
-                .find(|c| c.net == coin.id() && c.address.eq_ignore_ascii_case(&m.peer))
-                .map(|c| c.name.clone())
-                .unwrap_or_else(|| short(&m.peer));
-            // у TRON операция без получателя: вызов контракта или заморозка, ушла комиссия
-            let fee_only = m.peer.is_empty() && coin == Coin::Tron;
-            let peer = if fee_only {
-                tr!("комиссия за операцию").to_string()
-            } else {
-                peer
-            };
-            let side = match (m.peer.is_empty(), came) {
-                (true, _) => "",
-                (false, true) => tr!("от"),
-                (false, false) => tr!("кому"),
-            };
-            h_flex()
-                .id(("move", ix))
-                .h(px(44.))
-                .flex_shrink_0()
-                .gap_3()
-                .px_4()
-                .border_t_1()
-                .border_color(theme.table_row_border)
-                .cursor_pointer()
-                .hover(|d| d.bg(theme.secondary.opacity(0.4)))
-                .child(
-                    div()
-                        .w(px(130.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(date),
-                )
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(side),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_sm()
-                        .when(!fee_only, |d| d.font_family(theme.mono_font_family.clone()))
-                        .text_color(theme.muted_foreground)
-                        .child(peer),
-                )
-                .when(m.failed, |d| {
-                    d.child(
+        panel
+            .children(moves.into_iter().enumerate().map(|(ix, m)| {
+                let copy = m.txid.clone();
+                let came = m.delta >= 0;
+                let amount = if self.config.hide_balances {
+                    format!("•••• {}", m.asset)
+                } else {
+                    crate::activity::amount(m.delta.unsigned_abs(), m.decimals, &m.asset)
+                };
+                let date = chrono::DateTime::from_timestamp(m.time, 0)
+                    .filter(|_| m.time > 0)
+                    .map(|t| {
+                        t.with_timezone(&chrono::Local)
+                            .format("%d.%m.%Y %H:%M")
+                            .to_string()
+                    })
+                    .unwrap_or_default();
+                // свой кошелёк и сохранённый адресат называются по имени
+                let peer = self
+                    .contacts
+                    .iter()
+                    .find(|c| c.net == coin.id() && c.address.eq_ignore_ascii_case(&m.peer))
+                    .map(|c| c.name.clone())
+                    .unwrap_or_else(|| short(&m.peer));
+                // у TRON операция без получателя: вызов контракта или заморозка, ушла комиссия
+                let fee_only = m.peer.is_empty() && coin == Coin::Tron;
+                let peer = if fee_only {
+                    tr!("комиссия за операцию").to_string()
+                } else {
+                    peer
+                };
+                let side = match (m.peer.is_empty(), came) {
+                    (true, _) => "",
+                    (false, true) => tr!("от"),
+                    (false, false) => tr!("кому"),
+                };
+                h_flex()
+                    .id(("move", ix))
+                    .h(px(44.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .cursor_pointer()
+                    .hover(|d| d.bg(theme.secondary.opacity(0.4)))
+                    .child(
                         div()
+                            .w(px(130.))
                             .flex_shrink_0()
                             .text_xs()
-                            .text_color(theme.danger)
-                            .child(tr!("не прошла")),
+                            .text_color(theme.muted_foreground)
+                            .child(date),
                     )
-                })
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_sm()
-                        .font_family(theme.mono_font_family.clone())
-                        .text_color(if came {
-                            theme.success
-                        } else {
-                            theme.foreground
-                        })
-                        .child(format!("{}{amount}", if came { "+" } else { "−" })),
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
-                    this.flash(tr!("Номер перевода скопирован"), cx);
-                }))
-        }))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(side),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .when(!fee_only, |d| d.font_family(theme.mono_font_family.clone()))
+                            .text_color(theme.muted_foreground)
+                            .child(peer),
+                    )
+                    .when(m.failed, |d| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.danger)
+                                .child(tr!("не прошла")),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(if came {
+                                theme.success
+                            } else {
+                                theme.foreground
+                            })
+                            .child(format!("{}{amount}", if came { "+" } else { "−" })),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                        this.flash(tr!("Номер перевода скопирован"), cx);
+                    }))
+            }))
+            .child(self.export_row(n.coin, cx))
+    }
+}
+
+/// Таблица в CSV: поля с запятой, кавычкой или переводом строки берутся в кавычки. Поле,
+/// которое таблицы приняли бы за формулу, получает апостроф впереди: в историю попадают
+/// чужие данные (названия токенов), и формуле в них не место.
+fn csv(head: &[&str], rows: &[Vec<String>]) -> String {
+    let cell = |text: &str| {
+        // минус впереди у числа это сумма расхода, у всего остального возможная формула
+        let formula = text.starts_with(['=', '+', '@'])
+            || text.starts_with('-') && text.parse::<f64>().is_err();
+        let text = if formula {
+            format!("'{text}")
+        } else {
+            text.to_string()
+        };
+        if text.contains([',', '"', '\n', '\r']) {
+            format!("\"{}\"", text.replace('"', "\"\""))
+        } else {
+            text
+        }
+    };
+    let mut out = head.join(",");
+    out.push('\n');
+    for row in rows {
+        let cells: Vec<String> = row.iter().map(|c| cell(c)).collect();
+        out.push_str(&cells.join(","));
+        out.push('\n');
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
+    use super::csv;
+
+    #[test]
+    fn csv_quotes_what_needs_it_and_defuses_formulas() {
+        let rows = vec![vec![
+            "2026-11-30 10:00:00".to_string(),
+            "a,b".to_string(),
+            "=HYPERLINK(\"x\")".to_string(),
+            "-1.5".to_string(),
+        ]];
+        let text = csv(&["date", "tx", "asset", "amount"], &rows);
+        let mut lines = text.lines();
+        assert_eq!(lines.next(), Some("date,tx,asset,amount"));
+        assert_eq!(csv(&["a"], &[vec!["-2+3".to_string()]]), "a\n'-2+3\n");
+        // отрицательная сумма остаётся числом, формула обезврежена
+        assert_eq!(
+            lines.next(),
+            Some("2026-11-30 10:00:00,\"a,b\",\"'=HYPERLINK(\"\"x\"\")\",-1.5")
+        );
     }
 }
