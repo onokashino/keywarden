@@ -291,18 +291,16 @@ impl WalletWindow {
                                 .gap_2()
                                 .border_t_1()
                                 .border_color(theme.border)
-                                .child(div().flex_1().min_w_0().child(Input::new(&pick.input).small()))
+                                .child(div().flex_1().min_w_0().child(Input::new(&pick.input)))
                                 .child(
                                     Button::new("servers-own")
                                         .primary()
-                                        .small()
                                         .label(tr!("Свой сервер"))
                                         .on_click(cx.listener(|this, _, _, cx| this.servers_own(cx))),
                                 )
                                 .child(
                                     Button::new("servers-again")
                                         .ghost()
-                                        .small()
                                         .icon(IconName::RefreshCw)
                                         .label(tr!("Замерить снова"))
                                         .on_click(cx.listener(|this, _, _, cx| this.servers_ping(cx))),

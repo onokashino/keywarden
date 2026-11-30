@@ -197,7 +197,6 @@ impl WalletWindow {
                             d.child(
                                 Button::new(SharedString::from(format!("act-{}", a.id)))
                                     .outline()
-                                    .small()
                                     .label(label)
                                     .on_click(
                                         cx.listener(move |this, _, w, cx| this.act(act, w, cx)),

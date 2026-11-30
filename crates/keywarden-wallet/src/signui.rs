@@ -262,7 +262,6 @@ impl WalletWindow {
                         .child(
                             Button::new("sign-auth")
                                 .primary()
-                                .small()
                                 .label(tr!("Подтвердить"))
                                 .on_click(cx.listener(|this, _, _, cx| this.sign_auth(cx))),
                         ),
@@ -289,7 +288,6 @@ impl WalletWindow {
                                 .child(
                                     Button::new("sign-copy")
                                         .outline()
-                                        .small()
                                         .icon(IconName::Copy)
                                         .label(tr!("Скопировать подпись"))
                                         .on_click(cx.listener(move |this, _, _, cx| {

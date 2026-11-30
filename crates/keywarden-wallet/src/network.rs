@@ -631,7 +631,7 @@ impl WalletWindow {
         let label: AnyElement = match (editing, self.label(coin, &a.address)) {
             (Some((_, input)), _) => h_flex()
                 .gap_1()
-                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
+                .child(div().flex_1().min_w_0().child(Input::new(input)))
                 .child(
                     Button::new(SharedString::from(format!("{row}-ok")))
                         .ghost()
@@ -805,7 +805,6 @@ impl WalletWindow {
                         .child(
                             Button::new("retry")
                                 .outline()
-                                .small()
                                 .icon(IconName::RefreshCw)
                                 .label(tr!("Повторить"))
                                 .on_click(
@@ -845,7 +844,7 @@ impl WalletWindow {
             .px_4()
             .pb_3()
             .when_some(self.addr_query.as_ref(), |d, q| {
-                d.child(div().w(px(240.)).child(Input::new(q).small()))
+                d.child(div().w(px(240.)).child(Input::new(q)))
             })
             .children(filters.into_iter().enumerate().map(|(i, name)| {
                 let on = i == filter;
@@ -1018,7 +1017,6 @@ impl WalletWindow {
                     .child(
                         Button::new("account-less")
                             .outline()
-                            .small()
                             .icon(IconName::Minus)
                             .on_click(cx.listener(|this, _, _, cx| this.set_account(-1, cx))),
                     )
@@ -1033,7 +1031,6 @@ impl WalletWindow {
                     .child(
                         Button::new("account-more")
                             .outline()
-                            .small()
                             .icon(IconName::Plus)
                             .on_click(cx.listener(|this, _, _, cx| this.set_account(1, cx))),
                     ),

@@ -806,7 +806,6 @@ impl WalletWindow {
                         .child(
                             Button::new("send-retry")
                                 .outline()
-                                .small()
                                 .icon(IconName::RefreshCw)
                                 .label(tr!("Повторить"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -998,7 +997,6 @@ impl WalletWindow {
                     .child(
                         Button::new("send-coins")
                             .outline()
-                            .small()
                             .icon(if form.coins_open {
                                 IconName::ChevronDown
                             } else {

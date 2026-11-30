@@ -246,11 +246,10 @@ impl WalletWindow {
                 )
             }
             (Some(name), None, true) => row
-                .child(div().w(px(180.)).child(Input::new(name).small()))
+                .child(div().w(px(180.)).child(Input::new(name)))
                 .child(
                     Button::new("contact-save")
                         .primary()
-                        .small()
                         .label(tr!("Сохранить"))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.save_contact(coin, typed.clone(), cx)

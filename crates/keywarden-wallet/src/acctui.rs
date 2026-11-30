@@ -9,7 +9,7 @@ use crate::tronres::{self, Resources};
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -740,7 +740,6 @@ impl WalletWindow {
                 .child(
                     Button::new("acct-auth")
                         .primary()
-                        .small()
                         .label(tr!("Подтвердить"))
                         .on_click(cx.listener(|this, _, _, cx| this.acct_auth(cx))),
                 ),

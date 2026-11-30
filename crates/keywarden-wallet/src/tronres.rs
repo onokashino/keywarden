@@ -523,7 +523,6 @@ impl WalletWindow {
                         d.child(
                             Button::new("claim-reward")
                                 .outline()
-                                .small()
                                 .label(tr!("Забрать"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| this.vote(None, cx))),
@@ -693,7 +692,6 @@ impl WalletWindow {
         let refresh = |cx: &mut Context<Self>| {
             Button::new("res-refresh")
                 .outline()
-                .small()
                 .icon(IconName::RefreshCw)
                 .label(tr!("Обновить"))
                 .on_click(cx.listener(|this, _, _, cx| this.load_resources(cx)))
@@ -794,7 +792,6 @@ impl WalletWindow {
                         .child(
                             Button::new("res-withdraw")
                                 .primary()
-                                .small()
                                 .label(tr!("Забрать"))
                                 .disabled(busy)
                                 .on_click(cx.listener(|this, _, _, cx| {

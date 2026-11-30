@@ -198,7 +198,6 @@ impl WalletWindow {
                             d.child(
                                 Button::new(("tx-fast", ix))
                                     .outline()
-                                    .small()
                                     .label(tr!("Ускорить"))
                                     .on_click(cx.listener(move |this, _, w, cx| {
                                         cx.stop_propagation();

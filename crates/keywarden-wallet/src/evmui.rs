@@ -682,7 +682,6 @@ impl WalletWindow {
                         .child(
                             Button::new("evm-retry")
                                 .outline()
-                                .small()
                                 .icon(IconName::RefreshCw)
                                 .label(tr!("Повторить"))
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -829,7 +828,6 @@ impl WalletWindow {
                         .child(
                             Button::new("evm-fast")
                                 .outline()
-                                .small()
                                 .label(tr!("Ускорить первый"))
                                 .disabled(busy)
                                 .on_click(

@@ -7,7 +7,7 @@
 //! Живёт только в памяти и пропадает с закрытием кошелька.
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -209,7 +209,6 @@ impl Render for JournalWindow {
                     )
                     .child(
                         Button::new("journal-errors")
-                            .small()
                             .when(self.only_errors, |b| b.primary())
                             .when(!self.only_errors, |b| b.outline())
                             .label(tr!("Только ошибки"))
@@ -220,7 +219,6 @@ impl Render for JournalWindow {
                     )
                     .child(
                         Button::new("journal-copy")
-                            .small()
                             .outline()
                             .icon(IconName::Copy)
                             .label(tr!("Скопировать"))
@@ -234,7 +232,6 @@ impl Render for JournalWindow {
                     )
                     .child(
                         Button::new("journal-clear")
-                            .small()
                             .ghost()
                             .icon(IconName::Trash)
                             .label(tr!("Очистить"))
