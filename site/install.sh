@@ -74,18 +74,16 @@ main() {
     diagnose
     if [ -n "$talk" ]; then menu; fi
   elif [ -n "$talk" ]; then
-    while :; do
-      if [ -n "$fancy" ]; then
-        pick "$(m 'Install Keywarden %s?' "$tag")" i "$(m 'install everything')" \
-          c "$(m 'choose the optional parts')" \
-          l "$other" q "$(m 'cancel')"
-        a=$picked
-      else
+    if [ -n "$fancy" ]; then
+      # one screen: what comes with Keywarden, marked as most people want it
+      choose_parts 'Install Keywarden %s with:' || { said=1; echo; exit 0; }
+    else
+      while :; do
         printf '  %s ' "$(m '%sEnter%s installs everything, %sc%s lets you choose the parts, %sl%s: %s' "$B" "$N" "$B" "$N" "$B" "$N" "$other")"
         read -r a < /dev/tty || a=
-      fi
-      case "$a" in l|L) switch_lang ;; c|C) choose_parts; break ;; q|Q) said=1; exit 0 ;; *) break ;; esac
-    done
+        case "$a" in l|L) switch_lang ;; c|C) choose_parts; break ;; *) break ;; esac
+      done
+    fi
   fi
   export KEYWARDEN_LANG="$lang"
   [ -z "${KEYWARDEN_PARTS+x}" ] || export KEYWARDEN_PARTS
@@ -223,12 +221,10 @@ ru() {
     'update to %s') printf '%s' 'обновить до %s' ;;
     'nothing') printf '%s' 'ничего' ;;
     'choose the optional parts') printf '%s' 'выбрать дополнительные части' ;;
-    'cancel') printf '%s' 'отмена' ;;
-    'Install Keywarden %s?') printf '%s' 'Установить Keywarden %s?' ;;
-    'install everything') printf '%s' 'установить всё' ;;
+    'Install Keywarden %s with:') printf '%s' 'Установить Keywarden %s вместе с:' ;;
     'Optional parts') printf '%s' 'Дополнительные части' ;;
     '%s move, Enter confirm') printf '%s' '%s выбор, Enter подтвердить' ;;
-    '%s move, Space mark, Enter confirm') printf '%s' '%s выбор, пробел отметить, Enter подтвердить' ;;
+    '%s move, Space mark, Enter confirm, Esc back, l: %s') printf '%s' '%s выбор, пробел отметить, Enter подтвердить, Esc назад, l: %s' ;;
     'Browser link: the extension reaches Keywarden') printf '%s' 'Связь с браузером: расширение видит Keywarden' ;;
     'SSH agent for all programs: ssh, git and IDEs see the keys in your vault') printf '%s' 'SSH-агент для всех программ: ssh, git и IDE видят ключи из базы' ;;
     'niri: shortcuts for the launcher, your config is backed up first') printf '%s' 'niri: клавиши для лаунчера, сначала делается копия конфига' ;;
@@ -324,7 +320,7 @@ menu() {
   case "$a" in
     l|L) switch_lang; echo; diagnose; menu; return 0 ;;
     u|U|r|R) return 0 ;;
-    c|C) choose_parts; return 0 ;;
+    c|C) choose_parts 'Optional parts' || { menu; return 0; }; return 0 ;;
     a|A) todo=$problems ;;
     [1-9]) eval "todo=\${opt_$a:-}"; [ -n "$todo" ] || exit 0 ;;
     *) exit 0 ;;
@@ -435,7 +431,8 @@ pick() {
 }
 
 # A list with marks: multi 'Question' key1 'Label 1' 1 key2 'Label 2' 0 ... (1: marked at first).
-# Space marks, Enter confirms. The marked keys go to $picked, separated by spaces.
+# Space marks, Enter confirms; Esc steps back and l asks for the other language: $multi_exit
+# is ok, esc or lang. The marked keys go to $picked, separated by spaces.
 multi() {
   p_q=$1; shift
   p_n=$(($# / 3)); p_at=1
@@ -455,16 +452,24 @@ multi() {
       else printf '%s[2K    %s %s\n' "$E" "$p_m" "$p_l"; fi
       p_i=$((p_i + 1))
     done
-    printf '%s[2K  %s%s%s\n' "$E" "$D" "$(m '%s move, Space mark, Enter confirm' "$KEYS")" "$N"
+    printf '%s[2K  %s%s%s\n' "$E" "$D" "$(m '%s move, Space mark, Enter confirm, Esc back, l: %s' "$KEYS" "$other")" "$N"
     key
     case "$k" in
       up|k) p_at=$((p_at - 1)); [ "$p_at" -ge 1 ] || p_at=$p_n ;;
       down|j) p_at=$((p_at + 1)); [ "$p_at" -le "$p_n" ] || p_at=1 ;;
       space) eval "p_on=\$p_on_$p_at"; eval "p_on_$p_at=$((1 - p_on))" ;;
-      enter|esc) break ;;
+      enter) multi_exit=ok; break ;;
+      esc|q) multi_exit=esc; break ;;
+      l) multi_exit=lang; break ;;
     esac
   done
   raw_off
+  if [ "$multi_exit" != ok ]; then
+    # the list goes away: the caller draws it again in the other language or steps back
+    printf '%s[%sA%s[J' "$E" "$((p_n + 3))" "$E"
+    picked=
+    return 0
+  fi
   picked=; p_names=
   p_i=1
   while [ "$p_i" -le "$p_n" ]; do
@@ -482,17 +487,25 @@ agree() {
   return 1
 }
 
+# With arrow keys: one list with marks under the title (its English key is $1, the release goes
+# into %s); returns 1 when the person backs out.
 choose_parts() {
   if [ -n "$fancy" ]; then
-    set -- browser "$(m 'Browser link: the extension reaches Keywarden')" 1 \
-      ssh "$(m 'SSH agent for all programs: ssh, git and IDEs see the keys in your vault')" 0
-    if [ "$target" = linux-x86_64 ]; then
-      ! command -v niri >/dev/null 2>&1 || set -- "$@" niri "$(m 'niri: shortcuts for the launcher, your config is backed up first')" 1
-      [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/noctalia/config.toml" ] || set -- "$@" noctalia "$(m 'Noctalia: follow the shell colors')" 1
-    fi
-    multi "$(m 'Optional parts')" "$@"
-    KEYWARDEN_PARTS=$picked
-    return 0
+    p_key=$1
+    while :; do
+      set -- "$(m "$p_key" "$tag")" browser "$(m 'Browser link: the extension reaches Keywarden')" 1 \
+        ssh "$(m 'SSH agent for all programs: ssh, git and IDEs see the keys in your vault')" 0
+      if [ "$target" = linux-x86_64 ]; then
+        ! command -v niri >/dev/null 2>&1 || set -- "$@" niri "$(m 'niri: shortcuts for the launcher, your config is backed up first')" 1
+        [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/noctalia/config.toml" ] || set -- "$@" noctalia "$(m 'Noctalia: follow the shell colors')" 1
+      fi
+      multi "$@"
+      case "$multi_exit" in
+        lang) switch_lang ;;
+        esc) return 1 ;;
+        *) KEYWARDEN_PARTS=$picked; return 0 ;;
+      esac
+    done
   fi
   KEYWARDEN_PARTS=
   ! agree "$(m 'Browser link, so the extension can reach Keywarden?')" "Y/n" || KEYWARDEN_PARTS="$KEYWARDEN_PARTS browser"
