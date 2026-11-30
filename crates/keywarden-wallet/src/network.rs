@@ -676,9 +676,8 @@ impl WalletWindow {
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
         let copied = self.copied.as_deref() == Some(a.address.as_str());
-        let badge = if copied {
-            ui::badge(tr!("скопирован"), theme.primary)
-        } else if receive == Some(a.address.as_str()) {
+        // состояние адреса не подменяется отметкой о копировании: она стоит у самого адреса
+        let badge = if receive == Some(a.address.as_str()) {
             ui::badge(tr!("для получения"), theme.primary)
         } else if a.chain == 1 {
             ui::badge(tr!("сдача"), theme.muted_foreground)
@@ -747,14 +746,36 @@ impl WalletWindow {
             )
             .child(div().w(px(190.)).flex_shrink_0().child(label))
             .child(
-                div()
+                h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .font_family(theme.mono_font_family.clone())
-                    .child(short(&a.address)),
+                    .gap_2()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_sm()
+                            .text_color(if copied {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            })
+                            .font_family(theme.mono_font_family.clone())
+                            .child(short(&a.address)),
+                    )
+                    // только что скопирован: галочка рядом с адресом, гаснет вместе с сообщением
+                    .when(copied, |d| {
+                        d.child(
+                            gpui_kit::component::Icon::new(IconName::Check)
+                                .small()
+                                .text_color(theme.primary)
+                                .with_animation(
+                                    row.clone(),
+                                    Animation::new(std::time::Duration::from_millis(160))
+                                        .with_easing(ease_out_quint()),
+                                    |el, t| el.opacity(t),
+                                ),
+                        )
+                    }),
             )
             .child(
                 h_flex()

@@ -1098,6 +1098,8 @@ impl WalletWindow {
             let _ = this.update(cx, |this, cx| {
                 if this.toast.as_ref().is_some_and(|t| t.1 == id) {
                     this.toast = None;
+                    // отметка у скопированного адреса живёт столько же, сколько сообщение
+                    this.copied = None;
                     cx.notify();
                 }
             });
