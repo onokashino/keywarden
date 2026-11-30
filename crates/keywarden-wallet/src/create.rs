@@ -20,6 +20,8 @@ use keywarden_kit::ui;
 pub(crate) enum Mode {
     New,
     Import,
+    /// без сид-фразы: только xpub и адреса, подписать нечем
+    Watch,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -156,6 +158,16 @@ impl WalletWindow {
                     return;
                 }
             }
+            (Mode::Watch, _) => {
+                let text = c.phrase.read(cx).value().to_string();
+                match watch_fields(&text) {
+                    Ok((xpubs, addresses)) => {
+                        self.save_watch(xpubs, addresses, cx);
+                        return;
+                    }
+                    Err(e) => c.error = Some(e),
+                }
+            }
             (Mode::Import, _) => {
                 let text = c.phrase.read(cx).value().trim().to_string();
                 let check = wallet::check_seed(&text);
@@ -173,11 +185,28 @@ impl WalletWindow {
         cx.notify();
     }
 
+    /// Кошелёк для наблюдения: в записи только открытое, сид-фразы нет.
+    fn save_watch(&mut self, xpubs: String, addresses: String, cx: &mut Context<Self>) {
+        let Page::Create(c) = &mut self.page else {
+            return;
+        };
+        let mut set = vec![FieldSet::new(
+            "Title",
+            c.name.read(cx).value().trim().to_string(),
+        )];
+        if !xpubs.is_empty() {
+            set.push(FieldSet::new(wallet::XPUB, xpubs));
+        }
+        if !addresses.is_empty() {
+            set.push(FieldSet::new(wallet::ADDRESSES, addresses));
+        }
+        self.save_entry(set, cx);
+    }
+
     fn save_wallet(&mut self, phrase: String, cx: &mut Context<Self>) {
         let Page::Create(c) = &mut self.page else {
             return;
         };
-        c.busy = true;
         let mut set = vec![
             FieldSet::new("Title", c.name.read(cx).value().trim().to_string()),
             FieldSet::new(wallet::SEED, Secret::new(phrase)),
@@ -186,6 +215,14 @@ impl WalletWindow {
         if !passphrase.is_empty() {
             set.push(FieldSet::new(wallet::PASSPHRASE, Secret::new(passphrase)));
         }
+        self.save_entry(set, cx);
+    }
+
+    fn save_entry(&mut self, set: Vec<FieldSet>, cx: &mut Context<Self>) {
+        let Page::Create(c) = &mut self.page else {
+            return;
+        };
+        c.busy = true;
         let req = Request::Add {
             patch: EntryPatch {
                 kind: Some(EntryKind::CryptoWallet),
@@ -303,6 +340,25 @@ impl WalletWindow {
                         .child(div().flex_1().min_w_0().child(Input::new(input)))
                 })),
             ),
+            (Mode::Watch, _) => (
+                tr!("Кошелёк для наблюдения"),
+                tr!("Только открытое: балансы и история видны, отправить отсюда нельзя. Сид-фраза не нужна и не хранится"),
+                v_flex()
+                    .child(ui::row(tr!("Название"), Input::new(&c.name), &theme))
+                    .child(ui::row(
+                        tr!("Ключи и адреса"),
+                        v_flex()
+                            .gap_2()
+                            .child(Textarea::new(&c.phrase))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr!("По одному в строке. Bitcoin, Litecoin и Dogecoin: открытый ключ счёта (xpub, zpub, Ltub). Остальные сети: адрес. Перед строкой можно назвать сеть: «bnb: 0x…»")),
+                            ),
+                        &theme,
+                    )),
+            ),
             (Mode::Import, _) => {
                 let text = c.phrase.read(cx).value().to_string();
                 let check = wallet::check_seed(&text);
@@ -342,6 +398,7 @@ impl WalletWindow {
             (Mode::New, Step::Write) => tr!("Я записал"),
             (Mode::New, Step::Check) => tr!("Сохранить кошелёк"),
             (Mode::Import, _) => tr!("Импортировать"),
+            (Mode::Watch, _) => tr!("Наблюдать"),
         };
         let panel = ui::panel(&theme)
             .child(ui::section(title, hint, &theme))
@@ -395,12 +452,21 @@ impl WalletWindow {
                                     vec![
                                         (Some(IconName::Plus), tr!("Создать новый").to_string()),
                                         (Some(IconName::Import), tr!("Импортировать").to_string()),
+                                        (Some(IconName::Eye), tr!("Только наблюдать").to_string()),
                                     ],
-                                    usize::from(c.mode == Mode::Import),
+                                    match c.mode {
+                                        Mode::New => 0,
+                                        Mode::Import => 1,
+                                        Mode::Watch => 2,
+                                    },
                                     cx,
                                     |this, ix, _, cx| {
                                         if let Page::Create(c) = &mut this.page {
-                                            c.mode = if ix == 1 { Mode::Import } else { Mode::New };
+                                            c.mode = match ix {
+                                                1 => Mode::Import,
+                                                2 => Mode::Watch,
+                                                _ => Mode::New,
+                                            };
                                             c.error = None;
                                             cx.notify();
                                         }
@@ -411,5 +477,48 @@ impl WalletWindow {
                     ),
             )
             .into_any_element()
+    }
+}
+
+/// Разложить введённое по полям записи: открытые ключи счёта отдельно, адреса отдельно.
+/// Ошибка: пусто или строка, в которой не узнать ни ключ, ни адрес.
+fn watch_fields(text: &str) -> Result<(String, String), String> {
+    let (mut xpubs, mut addresses) = (vec![], vec![]);
+    for line in text.lines().map(str::trim).filter(|l| !l.is_empty()) {
+        let value = line.split_whitespace().last().unwrap_or_default();
+        if keywarden_core::wallet_derive::parse_xpub(value).is_ok() {
+            xpubs.push(line);
+        } else if !wallet::address_networks(value).is_empty() {
+            addresses.push(line);
+        } else {
+            return Err(tr!(
+                "Не похоже ни на ключ счёта, ни на адрес: {line}",
+                line = crate::shell::short(line)
+            ));
+        }
+    }
+    if xpubs.is_empty() && addresses.is_empty() {
+        return Err(tr!("Укажите хотя бы один ключ счёта или адрес").into());
+    }
+    Ok((xpubs.join("\n"), addresses.join("\n")))
+}
+
+#[cfg(test)]
+mod tests {
+    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
+    use super::watch_fields;
+
+    #[test]
+    fn watch_lines_are_sorted_into_keys_and_addresses() {
+        let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let text = format!(
+            "{zpub}\n\n  bnb: 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045\nTNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF"
+        );
+        let (xpubs, addresses) = watch_fields(&text).unwrap();
+        assert_eq!(xpubs, zpub);
+        assert_eq!(addresses.lines().count(), 2);
+        assert!(addresses.starts_with("bnb: 0x"));
+        assert!(watch_fields("").is_err());
+        assert!(watch_fields("legal winner thank year").is_err());
     }
 }

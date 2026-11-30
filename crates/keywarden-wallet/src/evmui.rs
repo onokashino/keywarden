@@ -705,7 +705,13 @@ impl WalletWindow {
         // на кнопках настоящая цена газа сейчас, в gwei
         let gwei = |percent: u128| {
             let price = ready.gas_price * percent / 100;
-            let text = evm::units_text(price / 10_000_000 * 10_000_000, 9);
+            // два знака, а у копеечного газа (тестовые сети, BNB) столько, чтобы не вышел ноль
+            let step = if price >= 1_000_000_000 {
+                10_000_000
+            } else {
+                10_000
+            };
+            let text = evm::units_text(price / step * step, 9);
             format!("{text} gwei")
         };
         let mut speeds: Vec<String> = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")]

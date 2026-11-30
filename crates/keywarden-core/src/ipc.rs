@@ -501,6 +501,14 @@ pub enum Request {
     },
 }
 
+/// Наблюдение за кошельком без сид-фразы.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+pub struct WatchOnly {
+    /// без xpub: все адреса этой сети из записи
+    #[serde(default)]
+    pub addresses: Vec<String>,
+}
+
 fn yes() -> bool {
     true
 }
@@ -1060,6 +1068,10 @@ pub enum Response {
         address: String,
         fingerprint: String,
         path: String,
+        /// в записи нет сид-фразы: за адресами можно только наблюдать, подписать нечем.
+        /// В коробке: ответ не должен расти, он возвращается и как ошибка
+        #[serde(default)]
+        watch: Option<Box<WatchOnly>>,
     },
     /// Подписанная транзакция Ethereum или BNB (hex), готовая к отправке в сеть
     EvmSigned {

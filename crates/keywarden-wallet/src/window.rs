@@ -85,6 +85,10 @@ pub(crate) struct Account {
     pub fingerprint: String,
     pub address: String,
     pub path: String,
+    /// в записи нет сид-фразы: смотреть можно, подписывать нечем
+    pub watch: bool,
+    /// наблюдение без xpub: адреса сети из записи
+    pub addresses: Vec<String>,
 }
 
 pub(crate) enum Balance {
@@ -520,11 +524,17 @@ impl WalletWindow {
                         address,
                         path,
                         fingerprint,
+                        watch,
                     }) => Ok(Account {
                         xpub,
                         fingerprint,
                         address,
                         path,
+                        addresses: watch
+                            .as_ref()
+                            .map(|w| w.addresses.clone())
+                            .unwrap_or_default(),
+                        watch: watch.is_some(),
                     }),
                     Ok(_) => Err(tr!("неожиданный ответ Keywarden").into()),
                     Err(e) => Err(e.message()),
@@ -549,6 +559,10 @@ impl WalletWindow {
         let Some(Ok(account)) = &n.account else {
             return None;
         };
+        // наблюдение за адресами: их список дан записью, выводить его не из чего
+        if account.watch && account.xpub.is_none() {
+            return Some(account.addresses.clone());
+        }
         let id = self.selected.as_deref()?;
         let count = self.config.coin(id, n.coin.id()).addresses.max(1);
         if n.coin == Coin::Sol {
@@ -622,6 +636,9 @@ impl WalletWindow {
                         vec![]
                     } else if coin == Coin::Sol {
                         solana.unwrap_or_default()
+                    } else if account.watch && account.xpub.is_none() {
+                        // наблюдение: адреса даны записью
+                        account.addresses.clone()
                     } else {
                         account
                             .xpub
@@ -851,6 +868,42 @@ impl WalletWindow {
             self.section_stale = true;
         }
         cx.notify();
+    }
+
+    /// Открытая сеть только для наблюдения: в записи кошелька нет сид-фразы.
+    pub(crate) fn watching(&self, coin: Coin) -> bool {
+        matches!(
+            self.network(coin).and_then(|n| n.account.as_ref()),
+            Some(Ok(a)) if a.watch
+        )
+    }
+
+    /// Открыт кошелёк для наблюдения: хоть одна его сеть ответила без сид-фразы.
+    pub(crate) fn watch_wallet(&self) -> bool {
+        self.networks
+            .iter()
+            .any(|n| matches!(&n.account, Some(Ok(a)) if a.watch))
+    }
+
+    /// Карточка вместо формы: подписать нечем.
+    pub(crate) fn watch_panel(&self, title: &'static str, cx: &mut Context<Self>) -> Div {
+        let theme = gpui_kit::component::ActiveTheme::theme(&**cx).clone();
+        keywarden_kit::ui::panel(&theme)
+            .child(keywarden_kit::ui::section(
+                title,
+                tr!("Этот кошелёк только для наблюдения: в записи нет сид-фразы, подписать нечем"),
+                &theme,
+            ))
+            .child(
+                div()
+                    .px_4()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!("Балансы, история и адреса доступны. Чтобы отправлять, импортируйте кошелёк по сид-фразе")),
+            )
     }
 
     /// Сколько вкладок у страницы открытой сети.

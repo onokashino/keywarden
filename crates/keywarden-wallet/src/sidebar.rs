@@ -294,6 +294,12 @@ impl WalletWindow {
         let coin = n.coin;
         let active = self.coin == coin && matches!(self.page, Page::Wallet);
         let (sub, sub_color, amount) = match (&n.account, &n.balance) {
+            // кошелёк для наблюдения: об этой сети в записи ничего нет, это не поломка
+            (Some(Err(_)), _) if self.watch_wallet() => (
+                tr!("нет в записи").to_string(),
+                theme.muted_foreground,
+                None,
+            ),
             (Some(Err(_)), _) | (_, Balance::Failed(_)) => {
                 (tr!("не отвечает").to_string(), theme.danger, None)
             }

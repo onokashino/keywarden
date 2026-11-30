@@ -114,7 +114,8 @@ impl WalletWindow {
             tor_failed: matches!(self.tor_status, crate::tor::Status::Failed(_)),
             testnet: self.config.testnet,
             spend_auth: self.prefs.as_ref().map(|p| p.wallet_spend_auth),
-            wallet: self.selected.as_deref(),
+            // у кошелька для наблюдения сид-фразы нет: сверять нечего
+            wallet: self.selected.as_deref().filter(|_| !self.watch_wallet()),
         };
         advice_for(&facts)
             .into_iter()

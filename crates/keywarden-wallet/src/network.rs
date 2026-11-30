@@ -141,6 +141,11 @@ impl WalletWindow {
         };
         let net = chains::test_network(n.coin).filter(|_| self.config.testnet);
         let sub = match &n.account {
+            Some(Ok(a)) if a.watch => [net, Some(tr!("только наблюдение")), kind]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
             Some(Ok(a)) => [net, Some(&format!("m/{}", a.path)[..]), kind]
                 .into_iter()
                 .flatten()
@@ -1020,6 +1025,13 @@ impl WalletWindow {
                         .when_some(faucet, |d, url| {
                             d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                         }),
+                    2 if self.watching(coin) => {
+                        d.child(self.watch_panel(tr!("Отправить"), cx).flex_shrink_0())
+                    }
+                    s if s == Self::sign_tab(coin) && self.watching(coin) => d.child(
+                        self.watch_panel(tr!("Подпись сообщения"), cx)
+                            .flex_shrink_0(),
+                    ),
                     s if s == Self::sign_tab(coin) => d.child(self.sign_panels(cx).flex_shrink_0()),
                     s if Some(s) == Self::tokens_tab(coin) => {
                         d.child(self.tokens_panel(n, cx).flex_shrink_0())

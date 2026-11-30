@@ -362,6 +362,69 @@ fn invalid(message: impl Into<String>) -> Response {
     Response::error(ErrorCode::Invalid, message)
 }
 
+/// Ответ для наблюдения: что из записанного в полях «xpub» и «Адреса» относится к сети.
+/// Строка может начинаться с названия сети («ltc: Ltub…»); xpub без названия считается
+/// ключом той сети, на которую указывает его вид (у обычного xpub это Bitcoin).
+pub fn watch_reply(
+    xpubs: &str,
+    addresses: &str,
+    coin: Coin,
+    test: bool,
+    script: &str,
+) -> Option<Response> {
+    let script = match script {
+        "nested" => Script::Nested,
+        "legacy" => Script::Legacy,
+        _ => Script::Segwit,
+    };
+    let named = |label: &str| label.eq_ignore_ascii_case(coin.id());
+    for (label, text) in wallet::parse_addresses(xpubs) {
+        let Ok(key) = wallet_derive::parse_xpub(&text) else {
+            continue;
+        };
+        if !(named(&label) || label.is_empty() && key.coin == coin) {
+            continue;
+        }
+        // вид адреса задан видом ключа (zpub, ypub), иначе его выбирает кошелёк
+        let kind = key.script.unwrap_or(script);
+        let Ok(address) = key.address_on(coin, kind, 0, 0, test) else {
+            continue;
+        };
+        return Some(Response::WalletAccount {
+            xpub: Some(text),
+            address,
+            fingerprint: String::new(),
+            path: String::new(),
+            watch: Some(Box::default()),
+        });
+    }
+    let list: Vec<String> = wallet::parse_addresses(addresses)
+        .into_iter()
+        .filter(|(label, a)| {
+            let fits = wallet::address_networks(a);
+            // 0x-адрес годится и Ethereum, и BNB: название сети перед ним выбирает одну
+            if fits.contains(&coin.id()) {
+                !fits.iter().any(|n| label.eq_ignore_ascii_case(n)) || named(label)
+            } else {
+                false
+            }
+        })
+        .map(|(_, a)| a)
+        .collect();
+    let address = list.first()?.clone();
+    // у сетей с обходом адресов без xpub наблюдать не за чем: счёт по адресу не восстановить
+    if matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge) {
+        return None;
+    }
+    Some(Response::WalletAccount {
+        xpub: None,
+        address,
+        fingerprint: String::new(),
+        path: String::new(),
+        watch: Some(Box::new(keywarden_core::ipc::WatchOnly { addresses: list })),
+    })
+}
+
 impl Daemon {
     /// Сид записи-кошелька и её название. Сид живёт один запрос и затирается сам.
     pub(crate) fn wallet_seed(&self, id: &str) -> Reply<(zeroize::Zeroizing<Vec<u8>>, String)> {
@@ -409,14 +472,51 @@ impl Daemon {
             .into_iter()
             .find(|c| c.id() == coin)
             .ok_or_else(|| invalid(tr!("неизвестная сеть «{name}»", name = coin)))?;
-        let (seed, _) = self.wallet_seed(&id)?;
+        let seed = match self.wallet_seed(&id) {
+            Ok((seed, _)) => seed,
+            // фразы нет, но в записи могут быть xpub или адреса: тогда это наблюдение
+            Err(no_seed) => {
+                return match self.watch_account(&id, coin, net != Network::Bitcoin, &script) {
+                    Ok(Some(reply)) => Ok(reply),
+                    _ => Err(no_seed),
+                };
+            }
+        };
         let a = account_key(&seed, coin, net, &script, account).map_err(invalid)?;
         Ok(Response::WalletAccount {
             xpub: a.xpub,
             address: a.address,
             fingerprint: a.fingerprint,
             path: a.path,
+            watch: None,
         })
+    }
+
+    /// Открытое по сети у записи без сид-фразы: xpub (Bitcoin, Litecoin, Dogecoin) или
+    /// адреса из поля «Адреса». `None`: для этой сети в записи ничего нет.
+    fn watch_account(
+        &self,
+        id: &str,
+        coin: Coin,
+        test: bool,
+        script: &str,
+    ) -> Reply<Option<Response>> {
+        let (xpubs, addresses) = self.read(|db| {
+            let entry = db
+                .entry(model::parse_entry_id(id).map_err(model_err)?)
+                .ok_or_else(|| model_err(ModelError::EntryNotFound))?;
+            if model::kind_of(&entry) != EntryKind::CryptoWallet {
+                return Err(invalid(tr!("это не запись кошелька")));
+            }
+            let field = |name| -> Reply<String> {
+                Ok(model::field_value(db, id, name)
+                    .map_err(model_err)?
+                    .map(|v| v.expose().to_string())
+                    .unwrap_or_default())
+            };
+            Ok((field(wallet::XPUB)?, field(wallet::ADDRESSES)?))
+        })?;
+        Ok(watch_reply(&xpubs, &addresses, coin, test, script))
     }
 
     pub(crate) async fn wallet_sign(
@@ -490,6 +590,41 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn watch_only_entry_answers_from_its_public_fields() {
+        use keywarden_core::ipc::Response;
+        // открытый ключ первого счёта BIP-84 фразы «abandon … about»
+        let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let addresses = "bnb: 0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045\n0x9858EfFD232B4033E47d90003D41EC34EcaEda94\nTNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF";
+        let reply = |coin| super::watch_reply(zpub, addresses, coin, false, "legacy");
+        // вид адреса берётся из вида ключа (zpub это SegWit), а не из запроса
+        let Some(Response::WalletAccount {
+            xpub,
+            address,
+            watch,
+            ..
+        }) = reply(Coin::Btc)
+        else {
+            panic!()
+        };
+        assert_eq!(address, "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu");
+        assert!(xpub.is_some() && watch.is_some());
+        // адрес с названием сети достаётся только ей, без названия обеим подходящим
+        let list = |coin| match reply(coin) {
+            Some(Response::WalletAccount { watch: Some(w), .. }) => w.addresses.clone(),
+            _ => vec![],
+        };
+        assert_eq!(list(Coin::Bnb).len(), 2);
+        assert_eq!(
+            list(Coin::Eth),
+            vec!["0x9858EfFD232B4033E47d90003D41EC34EcaEda94"]
+        );
+        assert_eq!(list(Coin::Tron).len(), 1);
+        // для сети в записи ничего нет; ключ Bitcoin не подходит Litecoin
+        assert!(reply(Coin::Sol).is_none());
+        assert!(reply(Coin::Ltc).is_none());
+    }
+
     use super::*;
     use bitcoin::absolute::LockTime;
     use bitcoin::bip32::Fingerprint;

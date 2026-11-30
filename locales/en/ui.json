@@ -850,5 +850,17 @@
   "Сообщение": "Message",
   "Текст в точности как его подписали": "The text exactly as it was signed",
   "Текст, который подтвердит, что адрес ваш": "A text that confirms the address is yours",
-  "Укажите адрес, текст и подпись": "Enter the address, the text and the signature"
+  "Укажите адрес, текст и подпись": "Enter the address, the text and the signature",
+  "Балансы, история и адреса доступны. Чтобы отправлять, импортируйте кошелёк по сид-фразе": "Balances, history and addresses are available. To send, import the wallet by its seed phrase",
+  "Ключи и адреса": "Keys and addresses",
+  "Кошелёк для наблюдения": "Watch-only wallet",
+  "Наблюдать": "Watch",
+  "Не похоже ни на ключ счёта, ни на адрес: {line}": "Neither an account key nor an address: {line}",
+  "По одному в строке. Bitcoin, Litecoin и Dogecoin: открытый ключ счёта (xpub, zpub, Ltub). Остальные сети: адрес. Перед строкой можно назвать сеть: «bnb: 0x…»": "One per line. Bitcoin, Litecoin and Dogecoin: the account public key (xpub, zpub, Ltub). Other networks: an address. A line may start with the network name: “bnb: 0x…”",
+  "Только наблюдать": "Watch only",
+  "Только открытое: балансы и история видны, отправить отсюда нельзя. Сид-фраза не нужна и не хранится": "Public data only: balances and history are visible, nothing can be sent from here. No seed phrase is needed or stored",
+  "Укажите хотя бы один ключ счёта или адрес": "Enter at least one account key or address",
+  "Этот кошелёк только для наблюдения: в записи нет сид-фразы, подписать нечем": "This wallet is watch-only: the entry has no seed phrase, so there is nothing to sign with",
+  "только наблюдение": "watch only",
+  "нет в записи": "not in the entry"
 }
