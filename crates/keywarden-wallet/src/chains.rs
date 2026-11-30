@@ -69,6 +69,83 @@ pub fn default_server(coin: Coin, test: bool) -> &'static str {
     }
 }
 
+/// Открытые серверы сети, которым не нужен ключ: из них человек выбирает в окне «Сервер».
+/// Первым идёт сервер по умолчанию. Все говорят на том же языке, что и он, либо на втором,
+/// который кошелёк понимает у этой сети (Electrum или обозреватель).
+pub fn known_servers(coin: Coin, test: bool) -> Vec<&'static str> {
+    let more: &[&str] = match (coin, test) {
+        (Coin::Btc, false) => &[
+            "https://blockstream.info/api",
+            "https://mempool.space/api",
+            "ssl://electrum.emzy.de:50002",
+        ],
+        (Coin::Btc, true) => &[
+            "https://mempool.space/testnet4/api",
+            "https://blockstream.info/testnet4/api",
+        ],
+        (Coin::Eth, false) => &[
+            "https://eth.drpc.org",
+            "https://1rpc.io/eth",
+        ],
+        (Coin::Eth, true) => &["https://1rpc.io/sepolia"],
+        (Coin::Bnb, false) => &[
+            "https://bsc-dataseed.binance.org",
+            "https://bsc.drpc.org",
+            "https://1rpc.io/bnb",
+        ],
+        (Coin::Bnb, true) => &[
+            "https://data-seed-prebsc-1-s1.binance.org:8545",
+            "https://bsc-testnet.drpc.org",
+        ],
+        (Coin::Sol, false) => &["https://api.mainnet-beta.solana.com"],
+        (Coin::Tron, false) => &["https://api.trongrid.io"],
+        _ => &[],
+    };
+    let mut list = vec![default_server(coin, test)];
+    list.extend(more);
+    list
+}
+
+/// Спросить у сервера самое простое, что он обязан знать (номер последнего блока), и
+/// замерить, сколько это заняло, в миллисекундах. Запрос идёт тем же путём, что и все
+/// остальные, поэтому время честное: вместе с Tor.
+pub fn ping(net: &dyn Net, coin: Coin, server: &str) -> Result<u64, String> {
+    let started = std::time::Instant::now();
+    let base = server.trim_end_matches('/');
+    if crate::electrum::is_electrum(server) {
+        crate::electrum::connect(net, server, 0)?;
+    } else {
+        match coin {
+            Coin::Btc | Coin::Ltc => {
+                let height = get_text(net, server, &format!("{base}/blocks/tip/height"))?;
+                height.trim().parse::<u64>().map_err(|_| unexpected())?;
+            }
+            Coin::Doge => {
+                let info = get_json(net, server, base)?;
+                info["height"].as_u64().ok_or_else(unexpected)?;
+            }
+            Coin::Eth | Coin::Bnb => {
+                rpc(net, server, server, "eth_blockNumber", serde_json::json!([]))?;
+            }
+            Coin::Sol => {
+                rpc(net, server, server, "getSlot", serde_json::json!([]))?;
+            }
+            Coin::Tron => {
+                let block = post_json(
+                    net,
+                    server,
+                    &format!("{base}/wallet/getnowblock"),
+                    serde_json::json!({}),
+                )?;
+                if !block["block_header"].is_object() {
+                    return Err(unexpected());
+                }
+            }
+        }
+    }
+    Ok(started.elapsed().as_millis() as u64)
+}
+
 /// Тестовая сеть монеты: название. У Dogecoin публичного сервера такой сети нет.
 pub fn test_network(coin: Coin) -> Option<&'static str> {
     match coin {
@@ -853,5 +930,51 @@ mod tests {
         );
         assert_eq!(tron(&json!({})), Ok(0));
         assert!(tron(&json!("oops")).is_err());
+    }
+
+    struct Direct;
+    impl Net for Direct {
+        fn agent(&self, _: &str) -> Option<ureq::Agent> {
+            Some(ureq::agent())
+        }
+        fn socks(&self, _: &str) -> Option<crate::tor::Socks> {
+            None
+        }
+    }
+
+    #[test]
+    fn known_servers_start_with_the_default_and_fit_their_network() {
+        for coin in Coin::ALL {
+            for test in [false, true] {
+                let list = known_servers(coin, test);
+                assert_eq!(list[0], default_server(coin, test));
+                for server in &list {
+                    assert!(server_ok(coin, server), "{server}");
+                    assert_eq!(list.iter().filter(|s| s == &server).count(), 1, "{server}");
+                }
+            }
+        }
+    }
+
+    /// Живые сети: `cargo test -p keywarden-wallet every_known -- --ignored --nocapture`.
+    /// Серверы Electrum здесь не проверить: кошелёк ходит к ним только через Tor.
+    #[test]
+    #[ignore]
+    fn every_known_server_answers() {
+        let mut dead = vec![];
+        for coin in Coin::ALL {
+            for test in [false, true] {
+                for server in known_servers(coin, test) {
+                    if crate::electrum::is_electrum(server) {
+                        continue;
+                    }
+                    match ping(&Direct, coin, server) {
+                        Ok(ms) => println!("{server}: {ms} ms"),
+                        Err(e) => dead.push(format!("{server}: {e}")),
+                    }
+                }
+            }
+        }
+        assert!(dead.is_empty(), "{dead:#?}");
     }
 }

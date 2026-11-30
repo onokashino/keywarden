@@ -254,29 +254,6 @@ impl WalletWindow {
             .gap_2()
             .text_xs()
             .text_color(theme.muted_foreground);
-        if let Some((_, input)) = self.server_edit.as_ref().filter(|(c, _)| *c == coin) {
-            return row
-                .child(tr!("Сервер"))
-                .child(div().flex_1().min_w_0().child(Input::new(input).small()))
-                .child(div().child(chains::server_kind(coin)))
-                .child(
-                    Button::new("server-save")
-                        .primary()
-                        .small()
-                        .label(tr!("Сохранить"))
-                        .on_click(cx.listener(move |this, _, _, cx| this.save_server(coin, cx))),
-                )
-                .child(
-                    Button::new("server-cancel")
-                        .ghost()
-                        .small()
-                        .label(tr!("Отмена"))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.server_edit = None;
-                            cx.notify();
-                        })),
-                );
-        }
         let shown = own
             .clone()
             .unwrap_or_else(|| chains::default_server(coin, test).into());
@@ -299,50 +276,8 @@ impl WalletWindow {
                     .small()
                     .icon(IconName::SlidersHorizontal)
                     .label(tr!("Сменить"))
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let input = cx.new(|cx| {
-                            let mut s = InputState::new(w, cx)
-                                .placeholder(chains::default_server(coin, test));
-                            if let Some(own) = &own {
-                                s.set_value(own.clone(), w, cx);
-                            }
-                            s
-                        });
-                        input.update(cx, |i, cx| i.focus(w, cx));
-                        this.input_focused = true;
-                        this.server_edit = Some((coin, input));
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(move |this, _, w, cx| this.open_servers(coin, w, cx))),
             )
-    }
-
-    /// Пустое поле возвращает сервер по умолчанию.
-    fn save_server(&mut self, coin: Coin, cx: &mut Context<Self>) {
-        let Some((_, input)) = &self.server_edit else {
-            return;
-        };
-        let url = input.read(cx).value().trim().to_string();
-        let key = chains::server_key(coin, self.config.testnet);
-        if url.is_empty() {
-            self.config.servers.remove(&key);
-        } else if chains::server_ok(coin, &url) {
-            self.config.servers.insert(key, url);
-        } else {
-            return self.flash(
-                tr!(
-                    "{network}: адрес сервера начинается с https:// или http://, у Electrum с ssl:// или tcp://",
-                    network = coin.label()
-                ),
-                cx,
-            );
-        }
-        self.config.save();
-        self.server_edit = None;
-        self.send = None;
-        self.evm = None;
-        self.acct = None;
-        self.fetch(coin, true, cx);
-        cx.notify();
     }
 
     fn receive_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {

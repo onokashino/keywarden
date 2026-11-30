@@ -201,7 +201,8 @@ pub struct WalletWindow {
     pub(crate) contacts: Vec<crate::contacts::Contact>,
     pub(crate) contact_name: Option<Entity<gpui_kit::component::input::InputState>>,
     /// правка сервера прямо на странице сети: сеть и поле с адресом
-    pub(crate) server_edit: Option<(Coin, Entity<gpui_kit::component::input::InputState>)>,
+    /// открытое окно выбора сервера сети
+    pub(crate) server_pick: Option<crate::serverui::ServerPick>,
     /// запрос платежа: сеть и поле с суммой, которая попадёт в QR вместе с адресом
     pub(crate) ask: Option<(Coin, Entity<gpui_kit::component::input::InputState>)>,
     pub(crate) copied: Option<String>,
@@ -291,7 +292,7 @@ impl WalletWindow {
             addr_query: None,
             contacts: vec![],
             contact_name: None,
-            server_edit: None,
+            server_pick: None,
             ask: None,
             copied: None,
             toast: None,
@@ -1139,8 +1140,8 @@ impl WalletWindow {
     }
 
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
-        // Esc сначала закрывает поиск
-        if self.search.take().is_some() {
+        // Esc сначала закрывает поиск и окно выбора сервера
+        if self.search.take().is_some() || self.server_pick.take().is_some() {
             return cx.notify();
         }
         self.page = Page::Wallet;

@@ -26,6 +26,7 @@ mod rates;
 mod seed;
 mod send;
 mod sendui;
+mod serverui;
 mod settings;
 mod shell;
 mod sidebar;

@@ -959,5 +959,11 @@
   "В другую сеть": "To another network",
   "Ничего не нашлось": "Nothing found",
   "выше": "up",
-  "ниже": "down"
+  "ниже": "down",
+  "{n} мс": "{n} ms",
+  "Замерить снова": "Measure again",
+  "Открытые серверы без ключа и учётной записи. Время ответа замерено тем же путём, каким ходит кошелёк": "Public servers that need no key or account. Response time is measured over the same route the wallet uses",
+  "Свой сервер": "Own server",
+  "Сервер сети {network}": "{network} server",
+  "быстрее всех": "fastest"
 }

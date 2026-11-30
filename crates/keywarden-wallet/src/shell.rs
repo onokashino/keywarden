@@ -211,9 +211,10 @@ impl Render for WalletWindow {
         }
         // фокус в поле ввода не трогаем; иначе он у окна, чтобы работали клавиши.
         // Стрелки и Ctrl+C принадлежат списку сетей только на странице кошелька.
-        // поле поиска убрано вместе с фокусом на нём: без этого клавиши ушли бы в никуда
-        let search_closed =
-            std::mem::replace(&mut self.had_search, self.search.is_some()) && self.search.is_none();
+        // окно поиска или выбора сервера убрано вместе с фокусом на его поле: без этого
+        // клавиши ушли бы в никуда
+        let open = self.search.is_some() || self.server_pick.is_some();
+        let search_closed = std::mem::replace(&mut self.had_search, open) && !open;
         if search_closed
             || (!std::mem::take(&mut self.input_focused)
                 && !self.focus.contains_focused(window, cx))
@@ -332,6 +333,11 @@ impl Render for WalletWindow {
             .children(
                 matches!(self.state, State::Ready)
                     .then(|| self.search_overlay(cx))
+                    .flatten(),
+            )
+            .children(
+                matches!(self.state, State::Ready)
+                    .then(|| self.servers_overlay(cx))
                     .flatten(),
             )
             .when_some(self.toast.clone(), |d, (text, id)| {
