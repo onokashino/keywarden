@@ -26,6 +26,16 @@ impl Default for CoinPrefs {
     }
 }
 
+/// Запрос на оплату: на какой адрес и сколько ждём.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct PayRequest {
+    pub address: String,
+    /// в минимальных единицах сети
+    pub units: u64,
+    /// когда создан, секунды Unix
+    pub created: i64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Config {
@@ -66,6 +76,8 @@ pub struct Config {
     pub history_servers: BTreeMap<String, String>,
     /// показывать в списке и сети без монет
     pub show_empty: bool,
+    /// сохранённые запросы на оплату: «кошелёк:сеть» -> список
+    pub requests: BTreeMap<String, Vec<PayRequest>>,
     /// в каких деньгах показывать стоимость монет (usd, eur, rub); пусто: не показывать
     /// и курсы не спрашивать
     pub fiat: String,
@@ -93,6 +105,7 @@ impl Default for Config {
             indexers: true,
             history_servers: BTreeMap::new(),
             show_empty: false,
+            requests: BTreeMap::new(),
             fiat: "usd".into(),
         }
     }

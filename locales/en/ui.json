@@ -880,5 +880,15 @@
   "Что кошелёк узнал, пока вы их открывали. Точка: сеть ещё не спрашивалась. Нажатие открывает кошелёк": "What the wallet learned while you had them open. A dot: the network has not been asked yet. Click opens the wallet",
   "адресат": "recipient",
   "кошелёк": "wallet",
-  "↑↓ выбор · Enter открыть · Esc закрыть": "↑↓ move · Enter open · Esc close"
+  "↑↓ выбор · Enter открыть · Esc закрыть": "↑↓ move · Enter open · Esc close",
+  "Сохранить запрос": "Save request",
+  "Сумма не распознана": "The amount is not recognised",
+  "Запрос сохранён, адрес получения сменён": "Request saved, the receiving address has changed",
+  "оплачен": "paid",
+  "пришло меньше": "underpaid",
+  "были поступления": "had incoming",
+  "ждёт": "waiting",
+  "неизвестно": "unknown",
+  "Запросы на оплату": "Payment requests",
+  "У каждого запроса свой адрес. Статус считается по тому, что лежит на адресе сейчас": "Each request has its own address. The status is counted from what is on the address now"
 }

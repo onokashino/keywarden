@@ -382,6 +382,7 @@ impl WalletWindow {
         };
         let copied = self.copied.as_deref() == Some(address.as_str());
         let copy = address.clone();
+        let request_address = address.clone();
         // запрос платежа: с суммой в QR попадает ссылка, а не голый адрес
         let ask = self.ask.as_ref().filter(|(coin, _)| *coin == n.coin);
         let link = ask
@@ -484,6 +485,20 @@ impl WalletWindow {
                                         h_flex()
                                             .gap_2()
                                             .child(div().w(px(160.)).child(Input::new(input)))
+                                            .when(link.is_some() && many, |d| {
+                                                let keep = request_address.clone();
+                                                d.child(
+                                                    Button::new("keep-request")
+                                                        .outline()
+                                                        .icon(IconName::Save)
+                                                        .label(tr!("Сохранить запрос"))
+                                                        .on_click(cx.listener(
+                                                            move |this, _, _, cx| {
+                                                                this.keep_request(keep.clone(), cx)
+                                                            },
+                                                        )),
+                                                )
+                                            })
                                             .when_some(link.clone(), |d, link| {
                                                 d.child(
                                                     Button::new("copy-link")
@@ -519,6 +534,135 @@ impl WalletWindow {
                             }),
                     ),
             )
+    }
+
+    fn requests_key(&self, coin: Coin) -> String {
+        format!(
+            "{}:{}",
+            self.selected.as_deref().unwrap_or_default(),
+            chains::server_key(coin, self.config.testnet)
+        )
+    }
+
+    /// Сохранить запрос на оплату с суммой из поля и перейти к следующему свободному адресу:
+    /// у каждого запроса свой адрес, иначе не понять, какой из них оплатили.
+    fn keep_request(&mut self, address: String, cx: &mut Context<Self>) {
+        let coin = self.coin;
+        let Some((_, input)) = self.ask.as_ref().filter(|(c, _)| *c == coin) else {
+            return;
+        };
+        let Ok(units) = crate::send::parse_amount(input.read(cx).value().trim()) else {
+            return self.flash(tr!("Сумма не распознана"), cx);
+        };
+        let key = self.requests_key(coin);
+        let list = self.config.requests.entry(key).or_default();
+        if !list.iter().any(|r| r.address == address) {
+            list.insert(
+                0,
+                crate::config::PayRequest {
+                    address,
+                    units,
+                    created: chrono::Utc::now().timestamp(),
+                },
+            );
+        }
+        self.config.save();
+        self.ask = None;
+        self.next_address(cx);
+        self.flash(tr!("Запрос сохранён, адрес получения сменён"), cx);
+    }
+
+    /// Сохранённые запросы на оплату и что по ним пришло.
+    fn requests_panel(&self, n: &Network, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = cx.theme().clone();
+        let coin = n.coin;
+        let key = self.requests_key(coin);
+        let list = self.config.requests.get(&key).filter(|l| !l.is_empty())?;
+        let known = match &n.balance {
+            Balance::Ready(f) => Some(f),
+            _ => None,
+        };
+        let rows = list.iter().enumerate().map(|(ix, r)| {
+            // сколько сейчас лежит на адресе запроса; ушедшее дальше уже не видно
+            let got = known.and_then(|f| f.addresses.iter().find(|a| a.address == r.address));
+            let (status, color) = match got {
+                Some(a) if a.units >= u128::from(r.units) => (tr!("оплачен"), theme.success),
+                Some(a) if a.units > 0 => (tr!("пришло меньше"), theme.warning),
+                Some(a) if a.used => (tr!("были поступления"), theme.muted_foreground),
+                Some(_) => (tr!("ждёт"), theme.muted_foreground),
+                None => (tr!("неизвестно"), theme.muted_foreground),
+            };
+            let date = chrono::DateTime::from_timestamp(r.created, 0)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%d.%m.%Y %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            let (copy, drop) = (r.address.clone(), r.address.clone());
+            let key = key.clone();
+            h_flex()
+                .id(("request", ix))
+                .h(px(44.))
+                .flex_shrink_0()
+                .gap_3()
+                .px_4()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .child(
+                    div()
+                        .w(px(130.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(date),
+                )
+                .child(
+                    div()
+                        .id(("request-address", ix))
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .cursor_pointer()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(crate::shell::short(&r.address))
+                        .on_click(cx.listener(move |this, _, _, cx| this.copy(copy.clone(), cx))),
+                )
+                .child(ui::badge(status, color))
+                .child(
+                    div()
+                        .w(px(150.))
+                        .flex_shrink_0()
+                        .text_right()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(self.money(u128::from(r.units), coin)),
+                )
+                .child(
+                    Button::new(("request-drop", ix))
+                        .ghost()
+                        .small()
+                        .icon(IconName::Close)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if let Some(list) = this.config.requests.get_mut(&key) {
+                                list.retain(|r| r.address != drop);
+                            }
+                            this.config.save();
+                            cx.notify();
+                        })),
+                )
+        });
+        Some(
+            ui::panel(&theme)
+                .child(ui::section(
+                    tr!("Запросы на оплату"),
+                    tr!("У каждого запроса свой адрес. Статус считается по тому, что лежит на адресе сейчас"),
+                    &theme,
+                ))
+                .children(rows),
+        )
     }
 
     /// Строка таблицы адресов: метка, адрес, состояние, баланс; действия под курсором.
@@ -1031,6 +1175,7 @@ impl WalletWindow {
                 .map(|d| match section {
                     0 => d
                         .child(self.receive_panel(n, cx).flex_shrink_0())
+                        .children(self.requests_panel(n, cx).map(|p| p.flex_shrink_0()))
                         .when_some(faucet, |d, url| {
                             d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                         }),
