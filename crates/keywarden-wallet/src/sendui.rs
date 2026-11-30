@@ -36,6 +36,10 @@ pub(crate) struct SendForm {
     /// 0 за сутки, 1 за час, 2 в следующий блок, 3 своя ставка из поля `rate`
     speed: usize,
     rate: Entity<InputState>,
+    /// монеты, выбранные вручную; пусто: кошелёк выбирает сам
+    picked: std::collections::BTreeSet<String>,
+    /// список монет раскрыт
+    coins_open: bool,
     /// когда комиссии спрашивались последний раз, «14:03»
     rates_at: Option<String>,
     /// отправить всё, что есть
@@ -73,6 +77,156 @@ impl WalletWindow {
             .unwrap_or_else(|| chains::default_server(coin, test).into())
     }
 
+    fn frozen_key(&self) -> String {
+        format!(
+            "{}:{}",
+            self.selected.as_deref().unwrap_or_default(),
+            chains::server_key(self.coin, self.config.testnet)
+        )
+    }
+
+    /// Замороженные монеты открытой сети этого кошелька.
+    fn frozen_coins(&self) -> Vec<String> {
+        self.config
+            .frozen
+            .get(&self.frozen_key())
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn toggle_frozen(&mut self, id: String, cx: &mut Context<Self>) {
+        let key = self.frozen_key();
+        let list = self.config.frozen.entry(key.clone()).or_default();
+        match list.iter().position(|c| *c == id) {
+            Some(at) => {
+                list.remove(at);
+            }
+            None => list.push(id.clone()),
+        }
+        if list.is_empty() {
+            self.config.frozen.remove(&key);
+        }
+        self.config.save();
+        // замороженная монета в ручном выборе остаться не может
+        if let Some(form) = &mut self.send {
+            form.picked.remove(&id);
+        }
+        cx.notify();
+    }
+
+    /// Строки выбора монет: с какого адреса монета, сколько в ней, взять и заморозить.
+    fn coins_rows(
+        &self,
+        n: &Network,
+        form: &SendForm,
+        prepared: &Prepared,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let theme = cx.theme().clone();
+        let coin = n.coin;
+        let frozen = self.frozen_coins();
+        let mut coins = prepared.utxos.clone();
+        coins.sort_by_key(|c| std::cmp::Reverse(c.value));
+        coins
+            .into_iter()
+            .enumerate()
+            .map(|(ix, u)| {
+                let id = send::coin_id(&u);
+                let (is_frozen, is_picked) = (frozen.contains(&id), form.picked.contains(&id));
+                let address = match &n.balance {
+                    Balance::Ready(f) => f
+                        .addresses
+                        .iter()
+                        .find(|a| a.chain == u.chain && a.index == u.index)
+                        .map(|a| a.address.clone()),
+                    _ => None,
+                }
+                .unwrap_or_default();
+                let name = self
+                    .label(coin, &address)
+                    .map(str::to_string)
+                    .unwrap_or_else(|| crate::shell::short(&address));
+                let (pick_id, freeze_id) = (id.clone(), id);
+                h_flex()
+                    .id(("coin", ix))
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .when(is_frozen, |d| d.opacity(0.55))
+                    .child(
+                        div()
+                            .w(px(64.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(if u.chain == 1 {
+                                tr!("сдача")
+                            } else {
+                                tr!("приём")
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(self.money(u128::from(u.value), coin)),
+                    )
+                    .child(
+                        Button::new(("coin-pick", ix))
+                            .small()
+                            .when(is_picked, |b| b.primary().icon(IconName::Check))
+                            .when(!is_picked, |b| b.outline())
+                            .label(if is_picked {
+                                tr!("Взята")
+                            } else {
+                                tr!("Взять")
+                            })
+                            .disabled(is_frozen)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = &mut this.send
+                                    && !form.picked.remove(&pick_id)
+                                {
+                                    form.picked.insert(pick_id.clone());
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new(("coin-freeze", ix))
+                            .small()
+                            .ghost()
+                            .icon(if is_frozen {
+                                IconName::Lock
+                            } else {
+                                IconName::LockOpen
+                            })
+                            .label(if is_frozen {
+                                tr!("Разморозить")
+                            } else {
+                                tr!("Заморозить")
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.toggle_frozen(freeze_id.clone(), cx)
+                            })),
+                    )
+            })
+            .collect()
+    }
+
     pub(crate) fn open_send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.send.is_some() {
             return;
@@ -105,6 +259,8 @@ impl WalletWindow {
             auth,
             speed: 1,
             rate,
+            picked: Default::default(),
+            coins_open: false,
             rates_at: None,
             all: false,
             prepared: None,
@@ -207,7 +363,7 @@ impl WalletWindow {
                 None => send::own_rate(form.rate.read(cx).value().as_ref(), prepared.rates[2])?,
             };
             let plan = send::plan(
-                &prepared.utxos,
+                &send::spendable(&prepared.utxos, &self.frozen_coins(), &form.picked),
                 keys.kind,
                 &to,
                 &change,
@@ -500,6 +656,24 @@ impl WalletWindow {
             )),
             _ => None,
         };
+        let frozen = self.frozen_coins().len();
+        let coins_label = match (form.picked.len(), frozen) {
+            (0, 0) => tr!("Выбирает кошелёк · всего {n}", n = prepared.utxos.len()),
+            (0, f) => tr!(
+                "Выбирает кошелёк · всего {n}, заморожено {f}",
+                n = prepared.utxos.len(),
+                f = f
+            ),
+            (p, _) => tr!("Выбрано вручную: {n}", n = p),
+        };
+        // трата с нескольких адресов связывает их в блокчейне навсегда
+        let link_note = match &planned {
+            Some(Ok((plan, _))) if send::linked(&plan.inputs) > 1 => Some(tr!(
+                "перевод свяжет адресов: {n}",
+                n = send::linked(&plan.inputs)
+            )),
+            _ => None,
+        };
         let trouble = form.error.clone().or(match &planned {
             Some(Err(e)) => Some(e.clone()),
             _ => None,
@@ -555,6 +729,49 @@ impl WalletWindow {
                     )),
                 &theme,
             ))
+            .child(ui::row(
+                tr!("Монеты"),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        Button::new("send-coins")
+                            .outline()
+                            .small()
+                            .icon(if form.coins_open {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label(coins_label)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(form) = &mut this.send {
+                                    form.coins_open = !form.coins_open;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .when(!form.picked.is_empty(), |d| {
+                        d.child(
+                            Button::new("send-coins-auto")
+                                .ghost()
+                                .small()
+                                .label(tr!("Вернуть выбор кошельку"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    if let Some(form) = &mut this.send {
+                                        form.picked.clear();
+                                    }
+                                    cx.notify();
+                                })),
+                        )
+                    })
+                    .when_some(link_note, |d, text| {
+                        d.child(div().text_xs().text_color(theme.warning).child(text))
+                    }),
+                &theme,
+            ))
+            .when(form.coins_open, |p| {
+                p.children(self.coins_rows(n, form, prepared, cx))
+            })
             .when_some(summary, |p, text| {
                 p.child(ui::row(
                     tr!("Итого"),

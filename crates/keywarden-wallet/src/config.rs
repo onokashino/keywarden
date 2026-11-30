@@ -50,6 +50,8 @@ pub struct Config {
     pub wallets: BTreeMap<String, BTreeMap<String, CoinPrefs>>,
     /// сеть (как у серверов) -> токены, добавленные человеком
     pub tokens: BTreeMap<String, Vec<crate::tokens::Saved>>,
+    /// «кошелёк:сеть» -> замороженные монеты («транзакция:выход»): в переводы не берутся
+    pub frozen: BTreeMap<String, Vec<String>>,
 }
 
 impl Default for Config {
@@ -66,6 +68,7 @@ impl Default for Config {
             seed_seconds: 30,
             wallets: BTreeMap::new(),
             tokens: BTreeMap::new(),
+            frozen: BTreeMap::new(),
         }
     }
 }

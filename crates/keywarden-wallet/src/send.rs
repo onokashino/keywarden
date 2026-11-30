@@ -344,6 +344,38 @@ pub fn finalize(mut psbt: Psbt, kind: Script) -> Result<Transaction, String> {
     Ok(psbt.unsigned_tx)
 }
 
+/// Имя монеты в настройках и в выборе: транзакция и номер выхода.
+pub fn coin_id(u: &Utxo) -> String {
+    format!("{}:{}", u.txid, u.vout)
+}
+
+/// Из каких монет собирать перевод. Замороженные не тратятся никогда; если человек выбрал
+/// монеты сам, берутся только они.
+pub fn spendable(
+    utxos: &[Utxo],
+    frozen: &[String],
+    picked: &std::collections::BTreeSet<String>,
+) -> Vec<Utxo> {
+    utxos
+        .iter()
+        .filter(|u| {
+            let id = coin_id(u);
+            !frozen.contains(&id) && (picked.is_empty() || picked.contains(&id))
+        })
+        .cloned()
+        .collect()
+}
+
+/// Сколько разных адресов тратит перевод: больше одного значит, что блокчейн свяжет их
+/// между собой навсегда.
+pub fn linked(inputs: &[Utxo]) -> usize {
+    inputs
+        .iter()
+        .map(|u| (u.chain, u.index))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+}
+
 /// Своя цена байта из поля. Ниже 1 сеть перевод не разнесёт; выше обычной в 50 раз это
 /// почти наверняка опечатка, и она стоила бы денег.
 pub fn own_rate(text: &str, next_block: f64) -> Result<f64, String> {
@@ -613,6 +645,28 @@ mod tests {
             ..p
         };
         assert!(build(&p, &k, to(), 0, &HashMap::from([(wrong.txid, foreign)])).is_err());
+    }
+
+    #[test]
+    fn frozen_coins_are_never_spent_and_picked_ones_limit_the_choice() {
+        use super::{Utxo, coin_id, linked, spendable};
+        use bitcoin::hashes::Hash;
+        let coin = |n: u8, index| Utxo {
+            txid: bitcoin::Txid::from_byte_array([n; 32]),
+            vout: 0,
+            value: 1000 * u64::from(n),
+            chain: 0,
+            index,
+        };
+        let all = [coin(1, 0), coin(2, 0), coin(3, 5)];
+        let none = std::collections::BTreeSet::new();
+        let frozen = vec![coin_id(&all[2])];
+        assert_eq!(spendable(&all, &frozen, &none).len(), 2);
+        // выбранная вручную монета не размораживается
+        let picked = [coin_id(&all[0]), coin_id(&all[2])].into_iter().collect();
+        assert_eq!(spendable(&all, &frozen, &picked), vec![all[0].clone()]);
+        assert_eq!(linked(&all), 2);
+        assert_eq!(linked(&all[..2]), 1);
     }
 
     #[test]

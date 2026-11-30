@@ -781,5 +781,14 @@
   "Своя": "Custom",
   "укажите свою цену байта числом": "enter your rate per byte as a number",
   "цена байта не меньше 1": "the rate per byte is at least 1",
-  "цена байта в 50 раз выше обычной: проверьте число": "the rate per byte is 50 times the usual: check the number"
+  "цена байта в 50 раз выше обычной: проверьте число": "the rate per byte is 50 times the usual: check the number",
+  "Вернуть выбор кошельку": "Let the wallet choose",
+  "Взята": "Taken",
+  "Взять": "Take",
+  "Выбирает кошелёк · всего {n}": "Chosen by the wallet · {n} in total",
+  "Выбирает кошелёк · всего {n}, заморожено {f}": "Chosen by the wallet · {n} in total, {f} frozen",
+  "Выбрано вручную: {n}": "Picked by hand: {n}",
+  "Монеты": "Coins",
+  "перевод свяжет адресов: {n}": "this transfer will link {n} addresses",
+  "приём": "receive"
 }
