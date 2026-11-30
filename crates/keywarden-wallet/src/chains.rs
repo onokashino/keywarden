@@ -83,10 +83,7 @@ pub fn known_servers(coin: Coin, test: bool) -> Vec<&'static str> {
             "https://mempool.space/testnet4/api",
             "https://blockstream.info/testnet4/api",
         ],
-        (Coin::Eth, false) => &[
-            "https://eth.drpc.org",
-            "https://1rpc.io/eth",
-        ],
+        (Coin::Eth, false) => &["https://eth.drpc.org", "https://1rpc.io/eth"],
         (Coin::Eth, true) => &["https://1rpc.io/sepolia"],
         (Coin::Bnb, false) => &[
             "https://bsc-dataseed.binance.org",
@@ -125,7 +122,13 @@ pub fn ping(net: &dyn Net, coin: Coin, server: &str) -> Result<u64, String> {
                 info["height"].as_u64().ok_or_else(unexpected)?;
             }
             Coin::Eth | Coin::Bnb => {
-                rpc(net, server, server, "eth_blockNumber", serde_json::json!([]))?;
+                rpc(
+                    net,
+                    server,
+                    server,
+                    "eth_blockNumber",
+                    serde_json::json!([]),
+                )?;
             }
             Coin::Sol => {
                 rpc(net, server, server, "getSlot", serde_json::json!([]))?;

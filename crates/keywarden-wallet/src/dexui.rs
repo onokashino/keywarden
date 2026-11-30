@@ -46,7 +46,10 @@ impl WalletWindow {
 
     /// Название и число знаков: 0 это монета сети.
     fn dex_asset(&self, at: usize) -> (String, u32, Option<[u8; 20]>) {
-        match at.checked_sub(1).and_then(|i| self.dex_tokens().get(i).copied()) {
+        match at
+            .checked_sub(1)
+            .and_then(|i| self.dex_tokens().get(i).copied())
+        {
             Some(t) => (
                 t.symbol.to_string(),
                 t.decimals,
@@ -99,8 +102,7 @@ impl WalletWindow {
 
     fn dex_quote(&mut self, cx: &mut Context<Self>) {
         let coin = self.coin;
-        let (Some(form), Some(r), Some(evm_form)) =
-            (&self.dex, Self::dex_router(coin), &self.evm)
+        let (Some(form), Some(r), Some(evm_form)) = (&self.dex, Self::dex_router(coin), &self.evm)
         else {
             return;
         };
@@ -126,18 +128,12 @@ impl WalletWindow {
         self.tasks.push(cx.spawn(async move |this, cx| {
             let quote = cx
                 .background_spawn(async move {
-                    dex::quote(
-                        &*tor,
-                        &server,
-                        &r,
-                        &from,
-                        (give_token, get_token),
-                        amount,
-                    )
+                    dex::quote(&*tor, &server, &r, &from, (give_token, get_token), amount)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
-                if let (true, Some(form)) = (this.epoch == epoch && this.coin == coin, &mut this.dex)
+                if let (true, Some(form)) =
+                    (this.epoch == epoch && this.coin == coin, &mut this.dex)
                 {
                     form.busy = false;
                     form.quote = Some(quote.map(|q| (give, get, q)));
@@ -325,7 +321,9 @@ impl WalletWindow {
                         .min_w_0()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(tr!("Курс даёт сам контракт обмена. Начните с небольшой суммы")),
+                        .child(tr!(
+                            "Курс даёт сам контракт обмена. Начните с небольшой суммы"
+                        )),
                 )
                 .child(
                     Button::new("dex-quote")

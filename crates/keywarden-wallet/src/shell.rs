@@ -255,21 +255,26 @@ impl Render for WalletWindow {
                     .child(self.sidebar(cx))
                     // содержимое по центру и не шире удобного: на большом экране не растягивается
                     .child(
-                        h_flex().flex_1().min_w_0().h_full().justify_center().child(
-                            div()
-                                .w_full()
-                                // странице сети нужна вся ширина: таблица адресов и граф
-                                .when(!wide, |d| d.max_w(px(960.)))
-                                .h_full()
-                                .child(page),
-                        )
-                        // страница проявляется при смене: кошелёк, настройки, журнал, сводка
-                        .with_animation(
-                            ("page", page_id),
-                            Animation::new(std::time::Duration::from_millis(180))
-                                .with_easing(ease_out_quint()),
-                            |el, t| el.opacity(0.4 + 0.6 * t),
-                        ),
+                        h_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .w_full()
+                                    // странице сети нужна вся ширина: таблица адресов и граф
+                                    .when(!wide, |d| d.max_w(px(960.)))
+                                    .h_full()
+                                    .child(page),
+                            )
+                            // страница проявляется при смене: кошелёк, настройки, журнал, сводка
+                            .with_animation(
+                                ("page", page_id),
+                                Animation::new(std::time::Duration::from_millis(180))
+                                    .with_easing(ease_out_quint()),
+                                |el, t| el.opacity(0.4 + 0.6 * t),
+                            ),
                     )
                     .into_any_element()
             }

@@ -250,9 +250,10 @@ impl WalletWindow {
             return;
         };
         let planned = (|| {
-            let number = staking
-                .free
-                .ok_or_else(|| tr!("Свободных счетов стейка не осталось: выведите один из остановленных").to_string())?;
+            let number = staking.free.ok_or_else(|| {
+                tr!("Свободных счетов стейка не осталось: выведите один из остановленных")
+                    .to_string()
+            })?;
             let vote = sol::parse_address(form.stake_to.read(cx).value().trim())
                 .map_err(|_| tr!("Укажите адрес валидатора или выберите из списка").to_string())?;
             let text = form.stake_amount.read(cx).value().trim().replace(',', ".");
@@ -335,10 +336,7 @@ impl WalletWindow {
         };
         let panel = panel
             .when(staking.accounts.is_empty(), |p| {
-                p.child(note(
-                    tr!("Стейков пока нет").into(),
-                    theme.muted_foreground,
-                ))
+                p.child(note(tr!("Стейков пока нет").into(), theme.muted_foreground))
             })
             .children(staking.accounts.iter().enumerate().map(|(ix, a)| {
                 let (label, color) = match a.state {
@@ -350,10 +348,9 @@ impl WalletWindow {
                 let stake = sol::parse_address(&a.address).unwrap_or_default();
                 let lamports = a.lamports;
                 let action = match a.state {
-                    State::Activating | State::Active => Some((
-                        tr!("Остановить"),
-                        StakeOp::Deactivate { stake },
-                    )),
+                    State::Activating | State::Active => {
+                        Some((tr!("Остановить"), StakeOp::Deactivate { stake }))
+                    }
                     // выводится всё: тогда сеть закрывает счёт и возвращает залог
                     State::Free => Some((tr!("Вывести"), StakeOp::Withdraw { stake, lamports })),
                     State::Deactivating => None,
@@ -395,7 +392,12 @@ impl WalletWindow {
                 tr!("Сумма"),
                 h_flex()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(Input::new(&form.stake_amount)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(Input::new(&form.stake_amount)),
+                    )
                     .child(
                         div()
                             .text_sm()
@@ -541,7 +543,10 @@ mod tests {
             .collect();
         let found = validators_from(&json!({"current": list}));
         let names: Vec<&str> = found.iter().map(|v| v.vote.as_str()).collect();
-        assert_eq!(names, ["v25", "v27", "v28", "v29", "v30", "v31", "v32", "v33"]);
+        assert_eq!(
+            names,
+            ["v25", "v27", "v28", "v29", "v30", "v31", "v32", "v33"]
+        );
         // в маленькой сети показываются и крупнейшие
         let few = validators_from(&json!({"current": list[..30]}));
         assert_eq!(few[0].vote, "v0");
@@ -583,7 +588,10 @@ mod tests {
         // чужой адрес: подпись при такой проверке сеть не сверяет
         let from = "F1guLKi5uwqD2iaTupsoHnwBmSVbLhovmdSvER6XrMVB";
         let staking = super::load(&Direct, server, from).unwrap();
-        println!("{:?} free={:?} min={}", staking.accounts, staking.free, staking.min);
+        println!(
+            "{:?} free={:?} min={}",
+            staking.accounts, staking.free, staking.min
+        );
         assert_eq!(staking.validators.len(), 8);
         assert_eq!(staking.min, 1_000_000_000);
         let vote = sol::parse_address(&staking.validators[0].vote).unwrap();
@@ -622,7 +630,10 @@ mod tests {
                         vote,
                     };
                     let v = simulate(server, staker, op, level);
-                    println!("delegate level={level}: {} units={}", v["err"], v["unitsConsumed"]);
+                    println!(
+                        "delegate level={level}: {} units={}",
+                        v["err"], v["unitsConsumed"]
+                    );
                     assert!(v["err"].is_null(), "{v}");
                 }
                 delegated = true;
@@ -644,8 +655,14 @@ mod tests {
                 break;
             }
         }
-        assert!(stopped, "не нашлось работающего стейка для проверки остановки");
-        assert!(delegated, "не нашлось адреса с монетами для проверки нового стейка");
+        assert!(
+            stopped,
+            "не нашлось работающего стейка для проверки остановки"
+        );
+        assert!(
+            delegated,
+            "не нашлось адреса с монетами для проверки нового стейка"
+        );
         println!("withdraw checked: {withdrawn}");
     }
 }

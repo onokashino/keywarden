@@ -91,8 +91,12 @@ pub fn quote(
         chains::rpc(net, from, server, "eth_call", params).and_then(|v| evmui::hex_u128(&v))
     };
     // ответ это массив сумм по шагам пути: нужная стоит последней
-    let out = call(&r.address, amounts_call(amount_in, &path))
-        .map_err(|e| tr!("Курс не получен, возможно такой пары нет: {reason}", reason = e))?;
+    let out = call(&r.address, amounts_call(amount_in, &path)).map_err(|e| {
+        tr!(
+            "Курс не получен, возможно такой пары нет: {reason}",
+            reason = e
+        )
+    })?;
     if out == 0 {
         return Err(tr!("Сумма слишком мала: по курсу выходит ноль").into());
     }
@@ -301,8 +305,20 @@ mod tests {
             assert!(reply.as_str().unwrap().ends_with(&wrapped), "{}", r.name);
             let token = evm::tokens(r.chain)[0];
             let usdt = evm::parse_address(token.contract).unwrap();
-            let q = quote(&Direct, server, r, &from, (None, Some(usdt)), 10u128.pow(18)).unwrap();
-            println!("{}: 1 = {} USDT", r.name, evm::units_text(q.out, token.decimals));
+            let q = quote(
+                &Direct,
+                server,
+                r,
+                &from,
+                (None, Some(usdt)),
+                10u128.pow(18),
+            )
+            .unwrap();
+            println!(
+                "{}: 1 = {} USDT",
+                r.name,
+                evm::units_text(q.out, token.decimals)
+            );
             // монета сети стоит больше ста долларов и меньше ста тысяч
             let dollar = 10u128.pow(token.decimals);
             assert!(q.out > 100 * dollar && q.out < 100_000 * dollar);

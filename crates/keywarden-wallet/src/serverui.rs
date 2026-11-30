@@ -37,7 +37,11 @@ fn rank(reply: &Option<Result<u64, String>>) -> (u8, u64) {
 impl WalletWindow {
     pub(crate) fn open_servers(&mut self, coin: Coin, window: &mut Window, cx: &mut Context<Self>) {
         let test = self.config.testnet;
-        let own = self.config.servers.get(&chains::server_key(coin, test)).cloned();
+        let own = self
+            .config
+            .servers
+            .get(&chains::server_key(coin, test))
+            .cloned();
         let mut servers: Vec<String> = chains::known_servers(coin, test)
             .into_iter()
             .map(String::from)
@@ -196,18 +200,9 @@ impl WalletWindow {
                 .cursor_pointer()
                 .when(chosen, |d| d.bg(theme.primary.opacity(0.16)))
                 .when(!chosen, |d| d.hover(|d| d.bg(theme.secondary)))
-                .child(
-                    div()
-                        .w(px(16.))
-                        .flex_shrink_0()
-                        .when(chosen, |d| {
-                            d.child(
-                                Icon::new(IconName::Check)
-                                    .small()
-                                    .text_color(theme.primary),
-                            )
-                        }),
-                )
+                .child(div().w(px(16.)).flex_shrink_0().when(chosen, |d| {
+                    d.child(Icon::new(IconName::Check).small().text_color(theme.primary))
+                }))
                 .child(
                     div()
                         .flex_1()
@@ -223,8 +218,16 @@ impl WalletWindow {
                 .when(Some(ix) == fastest, |d| {
                     d.child(ui::badge(tr!("быстрее всех"), theme.success))
                 })
-                .child(h_flex().w(px(96.)).flex_shrink_0().justify_end().child(time))
-                .on_click(cx.listener(move |this, _, _, cx| this.servers_choose(choose.clone(), cx)))
+                .child(
+                    h_flex()
+                        .w(px(96.))
+                        .flex_shrink_0()
+                        .justify_end()
+                        .child(time),
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.servers_choose(choose.clone(), cx)),
+                )
         });
         Some(
             div()
@@ -323,11 +326,21 @@ mod tests {
 
     #[test]
     fn fast_servers_come_first_and_dead_ones_last() {
-        let mut replies = [Some(Err("x".to_string())), None, Some(Ok(900)), Some(Ok(120))];
+        let mut replies = [
+            Some(Err("x".to_string())),
+            None,
+            Some(Ok(900)),
+            Some(Ok(120)),
+        ];
         replies.sort_by_key(rank);
         assert_eq!(
             replies,
-            [Some(Ok(120)), Some(Ok(900)), None, Some(Err("x".to_string()))]
+            [
+                Some(Ok(120)),
+                Some(Ok(900)),
+                None,
+                Some(Err("x".to_string()))
+            ]
         );
     }
 }

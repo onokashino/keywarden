@@ -345,8 +345,18 @@ mod tests {
             ),
         ];
         for (r, (address, wrapped)) in ROUTERS.iter().zip(written) {
-            assert_eq!(crate::evm::parse_address(address), Ok(r.address), "{}", r.name);
-            assert_eq!(crate::evm::parse_address(wrapped), Ok(r.wrapped), "{}", r.name);
+            assert_eq!(
+                crate::evm::parse_address(address),
+                Ok(r.address),
+                "{}",
+                r.name
+            );
+            assert_eq!(
+                crate::evm::parse_address(wrapped),
+                Ok(r.wrapped),
+                "{}",
+                r.name
+            );
         }
     }
 

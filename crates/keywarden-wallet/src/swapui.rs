@@ -215,9 +215,7 @@ impl WalletWindow {
         self.evm_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let built = cx
-                .background_spawn(
-                    async move { crate::dex::finish(&*tor, &server, &from, tx) },
-                )
+                .background_spawn(async move { crate::dex::finish(&*tor, &server, &from, tx) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if this.epoch != epoch || this.coin != coin {

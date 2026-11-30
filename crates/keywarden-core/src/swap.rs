@@ -107,7 +107,8 @@ fn word(v: u128) -> [u8; 32] {
 impl Deposit {
     fn selector() -> [u8; 4] {
         use sha3::Digest as _;
-        let hash = sha3::Keccak256::digest("depositWithExpiry(address,address,uint256,string,uint256)");
+        let hash =
+            sha3::Keccak256::digest("depositWithExpiry(address,address,uint256,string,uint256)");
         [hash[0], hash[1], hash[2], hash[3]]
     }
 
@@ -148,7 +149,9 @@ impl Deposit {
             Some(u128::from_be_bytes(w[16..].try_into().ok()?))
         };
         let vault = args.get(..32)?;
-        let len = usize::try_from(number(5)?).ok().filter(|l| *l <= MAX_MEMO)?;
+        let len = usize::try_from(number(5)?)
+            .ok()
+            .filter(|l| *l <= MAX_MEMO)?;
         let text = std::str::from_utf8(args.get(6 * 32..6 * 32 + len)?).ok()?;
         let deposit = Self {
             vault: vault[12..].try_into().ok()?,
@@ -217,7 +220,10 @@ mod tests {
             Ok(Some(deposit.clone()))
         );
         // не к роутеру: это не обмен, решает остальной разбор
-        assert_eq!(review(&tx([9; 20], deposit.amount, data.clone()), NOW), Ok(None));
+        assert_eq!(
+            review(&tx([9; 20], deposit.amount, data.clone()), NOW),
+            Ok(None)
+        );
         // сумма транзакции не та, что в вызове; срок вышел или слишком далёк
         assert!(review(&tx(router, deposit.amount + 1, data.clone()), NOW).is_err());
         assert!(review(&tx(router, deposit.amount, data.clone()), NOW + 900).is_err());
