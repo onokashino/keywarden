@@ -236,5 +236,11 @@
   "подпись не разобрана": "the signature cannot be parsed",
   "сообщение длиннее {n} знаков": "the message is longer than {n} characters",
   "сообщение пустое": "the message is empty",
-  "пометка обмена не разобрана": "the swap memo cannot be parsed"
+  "пометка обмена не разобрана": "the swap memo cannot be parsed",
+  "вызов контракта обмена не разобран: такие транзакции не подписываются": "the call to the swap contract cannot be parsed: such transactions are not signed",
+  "обмен без нижней границы не подписывается": "a swap without a minimum is not signed",
+  "разрешение на ноль токенов": "an approval for zero tokens",
+  "разрешение тратить токен просит неизвестный контракт": "an unknown contract asks for approval to spend the token",
+  "результат обмена уходит на чужой адрес": "the result of the swap goes to an address that is not yours",
+  "срок обмена вышел или слишком далёк": "the swap deadline has passed or is too far away"
 }

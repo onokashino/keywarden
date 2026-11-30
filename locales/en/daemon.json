@@ -266,5 +266,12 @@
   "Отдаёте {amount}": "You give {amount}",
   "Получите не меньше {amount} на {to}": "You get at least {amount} to {to}",
   "в транзакции есть данные, которые Keywarden не может показать": "the transaction carries data Keywarden cannot show",
-  "обмен должен быть одним переводом на адрес хранилища": "a swap must be one transfer to the vault address"
+  "обмен должен быть одним переводом на адрес хранилища": "a swap must be one transfer to the vault address",
+  "{amount} минимальных единиц токена {contract}": "{amount} smallest units of token {contract}",
+  "Если курс окажется хуже, контракт отменит обмен: уйдёт только комиссия сети": "If the rate turns out worse, the contract cancels the swap: only the network fee is spent",
+  "Контракт обмена {contract}": "Swap contract {contract}",
+  "Обмен через {name}": "Swap through {name}",
+  "Получите не меньше {amount} на свой адрес {to}": "You get at least {amount} to your own address {to}",
+  "Разрешение нужно для обмена и ограничено этой суммой": "The approval is needed for the swap and is limited to this amount",
+  "Разрешить {name} потратить не больше {amount}": "Allow {name} to spend at most {amount}"
 }

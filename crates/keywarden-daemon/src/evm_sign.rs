@@ -33,6 +33,14 @@ pub fn describe(tx: &Tx, bnb: bool, test: bool, from: &[u8; 20]) -> Result<Strin
     let fee = tx
         .max_fee()
         .ok_or(tr!("комиссия в транзакции больше, чем бывает"))?;
+    // обмен на известном роутере и разрешение для него: вызовы контракта, которые
+    // Keywarden умеет прочитать целиком. Остальные вызовы ниже отклоняются
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    if let Some(call) = keywarden_core::dex::review(tx, from, now)? {
+        return describe_call(tx, &call, &unit, fee, from);
+    }
     let mut lines = vec![];
     let mut spend = tx.value.checked_add(fee);
     match tx.token_transfer() {
@@ -85,6 +93,85 @@ pub fn describe(tx: &Tx, bnb: bool, test: bool, from: &[u8; 20]) -> Result<Strin
         ));
     }
     Ok(lines.join("\n"))
+}
+
+/// Количество токена словами: известный токен по имени, остальные адресом контракта и
+/// сырым числом (число знаков чужого токена Keywarden не знает и не выдумывает).
+fn token_text(
+    chain: u64,
+    contract: &[u8; 20],
+    amount: u128,
+    wrapped: &[u8; 20],
+    unit: &str,
+) -> String {
+    if contract == wrapped {
+        return format!("{} {unit}", evm::units_text(amount, 18));
+    }
+    match evm::token_by_contract(chain, contract) {
+        Some(token) => format!(
+            "{} {}",
+            evm::units_text(amount, token.decimals),
+            token.symbol
+        ),
+        None => tr!(
+            "{amount} минимальных единиц токена {contract}",
+            amount = amount,
+            contract = evm::address_text(contract)
+        ),
+    }
+}
+
+/// Текст для обмена на DEX и для разрешения тратить токен.
+fn describe_call(
+    tx: &Tx,
+    call: &keywarden_core::dex::Call,
+    unit: &str,
+    fee: u128,
+    from: &[u8; 20],
+) -> Result<String, String> {
+    use keywarden_core::dex::Call;
+    let fee_line = tr!(
+        "Комиссия сети до {fee}",
+        fee = format!("{} {unit}", evm::units_text(fee, 18))
+    );
+    Ok(match call {
+        Call::Swap(r, s) => {
+            let text =
+                |token: &[u8; 20], amount| token_text(tx.chain_id, token, amount, &r.wrapped, unit);
+            [
+                tr!("Обмен через {name}", name = r.name),
+                tr!("Отдаёте {amount}", amount = text(&s.path[0], s.amount_in)),
+                tr!(
+                    "Получите не меньше {amount} на свой адрес {to}",
+                    amount = text(&s.path[s.path.len() - 1], s.min_out),
+                    to = evm::address_text(from)
+                ),
+                tr!("Если курс окажется хуже, контракт отменит обмен: уйдёт только комиссия сети")
+                    .to_string(),
+                tr!(
+                    "Контракт обмена {contract}",
+                    contract = evm::address_text(&r.address)
+                ),
+                fee_line,
+            ]
+            .join("\n")
+        }
+        Call::Approve(r, a) => [
+            tr!(
+                "Разрешить {name} потратить не больше {amount}",
+                name = r.name,
+                amount = token_text(tx.chain_id, &tx.to, a.amount, &r.wrapped, unit)
+            ),
+            tr!("Разрешение нужно для обмена и ограничено этой суммой").to_string(),
+            tr!(
+                "Контракт обмена {contract}",
+                contract = evm::address_text(&r.address)
+            ),
+            tr!("С адреса {from}", from = evm::address_text(from)),
+            fee_line,
+        ]
+        .join("\n"),
+    })
 }
 
 impl Daemon {
@@ -153,6 +240,60 @@ impl Daemon {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn dex_swap_and_approval_are_described_and_strangers_refused() {
+        use keywarden_core::dex::{Approval, Kind, ROUTERS, Swap};
+        let r = ROUTERS[0];
+        let me = [0x11; 20];
+        let usdt = evm::parse_address("0xdac17f958d2ee523a2206206994597c13d831ec7").unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let swap = Swap {
+            kind: Kind::CoinForTokens,
+            amount_in: 10u128.pow(18),
+            min_out: 1_600_000_000,
+            path: vec![r.wrapped, usdt],
+            to: me,
+            deadline: now + 1200,
+        };
+        let mut tx = transfer();
+        tx.to = r.address;
+        tx.value = swap.amount_in;
+        tx.data = swap.data();
+        let text = describe(&tx, false, false, &me).unwrap();
+        assert!(
+            text.contains("Uniswap V2") && text.contains("1 ETH"),
+            "{text}"
+        );
+        assert!(text.contains("1600 USDT"), "{text}");
+        // результат на чужой адрес не подписывается
+        tx.data = Swap {
+            to: [0x22; 20],
+            ..swap.clone()
+        }
+        .data();
+        assert!(describe(&tx, false, false, &me).is_err());
+        // разрешение: только известному роутеру и на точную сумму
+        let mut ok = transfer();
+        ok.to = usdt;
+        ok.value = 0;
+        ok.data = Approval {
+            spender: r.address,
+            amount: 5_000_000,
+        }
+        .data();
+        let text = describe(&ok, false, false, &me).unwrap();
+        assert!(text.contains("не больше 5 USDT"), "{text}");
+        ok.data = Approval {
+            spender: [0x33; 20],
+            amount: 5_000_000,
+        }
+        .data();
+        assert!(describe(&ok, false, false, &me).is_err());
+    }
+
     use super::*;
 
     fn transfer() -> Tx {
