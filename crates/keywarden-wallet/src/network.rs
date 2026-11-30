@@ -1003,47 +1003,62 @@ impl WalletWindow {
             cx,
             |this, ix, w, cx| this.set_section(ix, w, cx),
         )))
-        .map(|d| match section {
-            0 => d
-                .child(self.receive_panel(n, cx).flex_shrink_0())
-                .when_some(faucet, |d, url| {
-                    d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
-                }),
-            3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
-            3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
-            4 => d
-                .children(self.graph_panel(n, cx).map(|p| p.flex_shrink_0()))
-                .child(self.links_panel(n, cx).flex_shrink_0()),
-            2 if matches!(coin, Coin::Eth | Coin::Bnb) => {
-                d.child(self.evm_panel(n, cx).flex_shrink_0())
-            }
-            2 if matches!(coin, Coin::Sol | Coin::Tron) => {
-                d.child(self.acct_panel(n, cx).flex_shrink_0())
-            }
-            2 => d.child(self.send_panel(n, cx).flex_shrink_0()),
-            // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
-            // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
-            _ => d
-                .child(self.addresses_panel(n, cx).flex_shrink_0())
-                .when(coin != Coin::Sol && !self.advanced, |d| {
-                    d.child(
-                        h_flex().flex_shrink_0().child(
-                            Button::new("advanced")
-                                .ghost()
-                                .small()
-                                .icon(IconName::SlidersHorizontal)
-                                .label(tr!("Кошелёк из другой программы: вид адреса и счёт"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.advanced = true;
-                                    cx.notify();
-                                })),
-                        ),
-                    )
+        // проявляется только содержимое вкладки: шапка и сами вкладки стоят на месте, иначе
+        // при каждом переключении мигала бы вся страница
+        .child(
+            v_flex()
+                .flex_shrink_0()
+                .gap_5()
+                .map(|d| match section {
+                    0 => d
+                        .child(self.receive_panel(n, cx).flex_shrink_0())
+                        .when_some(faucet, |d, url| {
+                            d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
+                        }),
+                    3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
+                    3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
+                    4 => d
+                        .children(self.graph_panel(n, cx).map(|p| p.flex_shrink_0()))
+                        .child(self.links_panel(n, cx).flex_shrink_0()),
+                    2 if matches!(coin, Coin::Eth | Coin::Bnb) => {
+                        d.child(self.evm_panel(n, cx).flex_shrink_0())
+                    }
+                    2 if matches!(coin, Coin::Sol | Coin::Tron) => {
+                        d.child(self.acct_panel(n, cx).flex_shrink_0())
+                    }
+                    2 => d.child(self.send_panel(n, cx).flex_shrink_0()),
+                    // вид адреса и счёт нужны редко: они под списком адресов и раскрываются по нажатию.
+                    // У Solana счёт и есть адрес: номера перебираются кнопкой «Ещё адрес»
+                    _ => d
+                        .child(self.addresses_panel(n, cx).flex_shrink_0())
+                        .when(coin != Coin::Sol && !self.advanced, |d| {
+                            d.child(
+                                h_flex().flex_shrink_0().child(
+                                    Button::new("advanced")
+                                        .ghost()
+                                        .small()
+                                        .icon(IconName::SlidersHorizontal)
+                                        .label(tr!(
+                                            "Кошелёк из другой программы: вид адреса и счёт"
+                                        ))
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.advanced = true;
+                                            cx.notify();
+                                        })),
+                                ),
+                            )
+                        })
+                        .when(coin != Coin::Sol && self.advanced, |d| {
+                            d.child(self.params_panel(n, cx).flex_shrink_0())
+                        }),
                 })
-                .when(coin != Coin::Sol && self.advanced, |d| {
-                    d.child(self.params_panel(n, cx).flex_shrink_0())
-                }),
-        })
+                .with_animation(
+                    ("tab", coin as usize * 8 + section),
+                    Animation::new(std::time::Duration::from_millis(140))
+                        .with_easing(ease_out_quint()),
+                    |el, t| el.opacity(0.6 + 0.4 * t),
+                ),
+        )
         .children(self.advice_panel(cx).map(|p| p.flex_shrink_0()))
         .child(div().flex_shrink_0().h(px(8.)))
     }
