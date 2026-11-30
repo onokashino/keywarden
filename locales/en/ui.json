@@ -790,5 +790,7 @@
   "Выбрано вручную: {n}": "Picked by hand: {n}",
   "Монеты": "Coins",
   "перевод свяжет адресов: {n}": "this transfer will link {n} addresses",
-  "приём": "receive"
+  "приём": "receive",
+  "получатель {n}": "recipient {n}",
+  "Ещё получатель этим же переводом": "Another recipient in the same transfer"
 }

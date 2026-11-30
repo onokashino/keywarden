@@ -32,6 +32,8 @@ pub struct Utxo {
 pub struct Plan {
     pub inputs: Vec<Utxo>,
     pub amount: u64,
+    /// остальные получатели, если их несколько: скрипт и сумма
+    pub extra: Vec<(ScriptBuf, u64)>,
     pub fee: u64,
     /// 0: сдачи нет (её остаток меньше «пыли» и ушёл в комиссию, или отправляется всё)
     pub change: u64,
@@ -98,6 +100,7 @@ fn fee_for(inputs: usize, kind: Script, outputs: &[&bitcoin::Script], rate: f64)
 
 /// Выбрать монеты. `amount`: сколько получателю; `None`: отправить всё. `rate`: сат за
 /// виртуальный байт. Монеты берутся от крупных к мелким: так их меньше и комиссия ниже.
+#[cfg(test)]
 pub fn plan(
     utxos: &[Utxo],
     kind: Script,
@@ -107,47 +110,80 @@ pub fn plan(
     rate: f64,
     dust: u64,
 ) -> Result<Plan, String> {
+    plan_many(utxos, kind, to, &[], change, amount, rate, dust)
+}
+
+/// То же с несколькими получателями: `extra` это остальные, их суммы заданы точно.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_many(
+    utxos: &[Utxo],
+    kind: Script,
+    to: &bitcoin::Script,
+    extra: &[(ScriptBuf, u64)],
+    change: &bitcoin::Script,
+    amount: Option<u64>,
+    rate: f64,
+    dust: u64,
+) -> Result<Plan, String> {
     let short = || tr!("не хватает средств вместе с комиссией").to_string();
+    let small = || tr!("сумма слишком мала: сеть не передаст такой перевод").to_string();
+    if extra.iter().any(|(_, value)| *value < dust) {
+        return Err(small());
+    }
+    let others: u64 = extra.iter().map(|(_, value)| value).sum();
+    let outputs = |with_change: bool| {
+        let mut list: Vec<&bitcoin::Script> = vec![to];
+        list.extend(extra.iter().map(|(script, _)| script.as_script()));
+        if with_change {
+            list.push(change);
+        }
+        list
+    };
     let mut coins: Vec<Utxo> = utxos.to_vec();
     coins.sort_by_key(|c| std::cmp::Reverse(c.value));
     let Some(amount) = amount else {
         let total: u64 = coins.iter().map(|u| u.value).sum();
-        let fee = fee_for(coins.len(), kind, &[to], rate);
+        let fee = fee_for(coins.len(), kind, &outputs(false), rate);
         let amount = total
             .checked_sub(fee)
+            .and_then(|rest| rest.checked_sub(others))
             .filter(|a| *a >= dust)
             .ok_or_else(short)?;
         return Ok(Plan {
             inputs: coins,
             amount,
+            extra: extra.to_vec(),
             fee,
             change: 0,
         });
     };
     if amount < dust {
-        return Err(tr!("сумма слишком мала: сеть не передаст такой перевод").into());
+        return Err(small());
     }
+    let need = amount.checked_add(others).ok_or_else(short)?;
     let mut inputs = vec![];
     let mut total = 0u64;
     for coin in coins {
         total += coin.value;
         inputs.push(coin);
-        let with_change = fee_for(inputs.len(), kind, &[to, change], rate);
-        let alone = fee_for(inputs.len(), kind, &[to], rate);
-        if total >= amount + with_change + dust {
+        let with_change = fee_for(inputs.len(), kind, &outputs(true), rate);
+        let alone = fee_for(inputs.len(), kind, &outputs(false), rate);
+        if total >= need + with_change + dust {
             return Ok(Plan {
-                change: total - amount - with_change,
+                change: total - need - with_change,
                 inputs,
                 amount,
+                extra: extra.to_vec(),
                 fee: with_change,
             });
         }
         // сдача вышла бы «пылью»: её остаток уходит в комиссию
-        if total >= amount + alone {
+        if total >= need + alone {
             return Ok(Plan {
-                fee: total - amount,
+                fee: total - need,
                 inputs,
                 amount,
+                extra: extra.to_vec(),
                 change: 0,
             });
         }
@@ -249,6 +285,10 @@ pub fn build(
         value: Amount::from_sat(plan.amount),
         script_pubkey: to,
     }];
+    output.extend(plan.extra.iter().map(|(script, value)| TxOut {
+        value: Amount::from_sat(*value),
+        script_pubkey: script.clone(),
+    }));
     if plan.change > 0 {
         output.push(TxOut {
             value: Amount::from_sat(plan.change),
@@ -597,6 +637,7 @@ mod tests {
         let p = Plan {
             inputs: vec![utxo.clone()],
             amount: 100_000,
+            extra: vec![],
             fee: 300,
             change: 399_700,
         };
@@ -628,6 +669,7 @@ mod tests {
         let p = Plan {
             inputs: vec![utxo.clone()],
             amount: 100_000,
+            extra: vec![],
             fee: 300,
             change: 399_700,
         };
@@ -645,6 +687,56 @@ mod tests {
             ..p
         };
         assert!(build(&p, &k, to(), 0, &HashMap::from([(wrong.txid, foreign)])).is_err());
+    }
+
+    #[test]
+    fn several_recipients_share_one_transaction() {
+        use super::plan_many;
+        let change = keys().script(1, 0).unwrap();
+        let other = keys().script(0, 9).unwrap();
+        let coins = [coin(1, 100_000), coin(2, 60_000)];
+        let extra = vec![(other.clone(), 30_000)];
+        let p = plan_many(
+            &coins,
+            Script::Segwit,
+            &to(),
+            &extra,
+            &change,
+            Some(50_000),
+            1.0,
+            546,
+        )
+        .unwrap();
+        assert_eq!(p.inputs.len(), 1);
+        assert_eq!(p.amount + 30_000 + p.fee + p.change, 100_000);
+        // отправить всё: первому получателю остаток после остальных и комиссии
+        let all = plan_many(
+            &coins,
+            Script::Segwit,
+            &to(),
+            &extra,
+            &change,
+            None,
+            1.0,
+            546,
+        )
+        .unwrap();
+        assert_eq!(all.amount + 30_000 + all.fee, 160_000);
+        // получатель с «пылью» не проходит
+        let dusty = vec![(other, 100)];
+        assert!(
+            plan_many(
+                &coins,
+                Script::Segwit,
+                &to(),
+                &dusty,
+                &change,
+                Some(50_000),
+                1.0,
+                546
+            )
+            .is_err()
+        );
     }
 
     #[test]

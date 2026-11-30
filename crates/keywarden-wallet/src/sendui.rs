@@ -36,6 +36,8 @@ pub(crate) struct SendForm {
     /// 0 за сутки, 1 за час, 2 в следующий блок, 3 своя ставка из поля `rate`
     speed: usize,
     rate: Entity<InputState>,
+    /// остальные получатели того же перевода: адрес как введён, сумма и скрипт
+    more: Vec<(String, u64, bitcoin::ScriptBuf)>,
     /// монеты, выбранные вручную; пусто: кошелёк выбирает сам
     picked: std::collections::BTreeSet<String>,
     /// список монет раскрыт
@@ -75,6 +77,33 @@ impl WalletWindow {
             .get(&chains::server_key(coin, test))
             .cloned()
             .unwrap_or_else(|| chains::default_server(coin, test).into())
+    }
+
+    /// Перенести введённого получателя в список и освободить поля для следующего.
+    fn send_add_recipient(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(form) = &self.send else { return };
+        let to = form.to.read(cx).value().trim().to_string();
+        let amount = form.amount.read(cx).value().trim().to_string();
+        let parsed = send::recipient(&to, self.coin, self.config.testnet).and_then(|script| {
+            let value = send::parse_amount(&amount)?;
+            if value < send::dust(self.coin) {
+                return Err(tr!("сумма слишком мала: сеть не передаст такой перевод").into());
+            }
+            Ok((value, script))
+        });
+        let Some(form) = &mut self.send else { return };
+        match parsed {
+            Ok((value, script)) => {
+                form.more.push((to, value, script));
+                form.all = false;
+                form.error = None;
+                let (to, amount) = (form.to.clone(), form.amount.clone());
+                to.update(cx, |i, cx| i.set_value("", window, cx));
+                amount.update(cx, |i, cx| i.set_value("", window, cx));
+            }
+            Err(e) => form.error = Some(e),
+        }
+        cx.notify();
     }
 
     fn frozen_key(&self) -> String {
@@ -259,6 +288,7 @@ impl WalletWindow {
             auth,
             speed: 1,
             rate,
+            more: vec![],
             picked: Default::default(),
             coins_open: false,
             rates_at: None,
@@ -346,26 +376,45 @@ impl WalletWindow {
         };
         let to = form.to.read(cx).value().trim().to_string();
         let amount = form.amount.read(cx).value().trim().to_string();
-        if to.is_empty() || (amount.is_empty() && !form.all) {
+        // поля пусты, а получатели уже добавлены: перевод только им
+        let listed_only = to.is_empty() && amount.is_empty() && !form.all && !form.more.is_empty();
+        if !listed_only && (to.is_empty() || (amount.is_empty() && !form.all)) {
             return None;
         }
         Some((|| {
             let keys = self.send_keys()?;
-            let to = send::recipient(&to, self.coin, self.config.testnet)?;
-            let amount = if form.all {
-                None
-            } else {
-                Some(send::parse_amount(&amount)?)
+            let mut extra: Vec<(bitcoin::ScriptBuf, u64)> = form
+                .more
+                .iter()
+                .map(|(_, value, script)| (script.clone(), *value))
+                .collect();
+            let (to, amount) = match extra.pop().filter(|_| listed_only) {
+                Some((script, value)) => (script, Some(value)),
+                None => {
+                    extra = form
+                        .more
+                        .iter()
+                        .map(|(_, value, script)| (script.clone(), *value))
+                        .collect();
+                    let to = send::recipient(&to, self.coin, self.config.testnet)?;
+                    let amount = if form.all {
+                        None
+                    } else {
+                        Some(send::parse_amount(&amount)?)
+                    };
+                    (to, amount)
+                }
             };
             let change = keys.script(1, prepared.change_index)?;
             let rate = match prepared.rates.get(form.speed) {
                 Some(rate) => *rate,
                 None => send::own_rate(form.rate.read(cx).value().as_ref(), prepared.rates[2])?,
             };
-            let plan = send::plan(
+            let plan = send::plan_many(
                 &send::spendable(&prepared.utxos, &self.frozen_coins(), &form.picked),
                 keys.kind,
                 &to,
+                &extra,
                 &change,
                 amount,
                 rate,
@@ -638,12 +687,13 @@ impl WalletWindow {
             .map(|(name, rate)| (None, format!("{name} · {rate:.1}")))
             .collect();
         speed_items.push((None, tr!("Своя").to_string()));
+        let others = |plan: &Plan| plan.extra.iter().map(|(_, value)| value).sum::<u64>();
         let summary = match &planned {
             Some(Ok((plan, _))) => Some(format!(
                 "{} · {} · {}",
                 tr!(
                     "получателю {amount}",
-                    amount = chains::amount(u128::from(plan.amount), n.coin, test)
+                    amount = chains::amount(u128::from(plan.amount + others(plan)), n.coin, test)
                 ),
                 tr!(
                     "комиссия {fee}",
@@ -651,7 +701,11 @@ impl WalletWindow {
                 ),
                 tr!(
                     "всего {total}",
-                    total = chains::amount(u128::from(plan.amount + plan.fee), n.coin, test)
+                    total = chains::amount(
+                        u128::from(plan.amount + others(plan) + plan.fee),
+                        n.coin,
+                        test
+                    )
                 ),
             )),
             _ => None,
@@ -700,6 +754,70 @@ impl WalletWindow {
                     ),
                 &theme,
             ))
+            .children(form.more.iter().enumerate().map(|(ix, (to, value, _))| {
+                h_flex()
+                    .id(("send-more", ix))
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .child(
+                        div()
+                            .w(px(180.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr!("получатель {n}", n = ix + 1)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(crate::shell::short(to)),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(chains::amount(u128::from(*value), n.coin, test)),
+                    )
+                    .child(
+                        Button::new(("send-more-drop", ix))
+                            .ghost()
+                            .small()
+                            .icon(IconName::Close)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = &mut this.send
+                                    && ix < form.more.len()
+                                {
+                                    form.more.remove(ix);
+                                }
+                                cx.notify();
+                            })),
+                    )
+            }))
+            .child(
+                h_flex()
+                    .px_4()
+                    .py_2()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .child(
+                        Button::new("send-more-add")
+                            .ghost()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr!("Ещё получатель этим же переводом"))
+                            .disabled(busy)
+                            .on_click(cx.listener(|this, _, w, cx| this.send_add_recipient(w, cx))),
+                    ),
+            )
             .child(ui::row(
                 tr!("Скорость"),
                 h_flex()
