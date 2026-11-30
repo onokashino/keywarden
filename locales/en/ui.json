@@ -864,5 +864,8 @@
   "Фраза или ключ": "Phrase or key",
   "Фраза или приватный ключ одного адреса из другой программы. Сохранится в Keywarden": "A phrase or the private key of one address from another program. It will be stored in Keywarden",
   "отдельный ключ": "single key",
-  "приватный ключ: {format}": "private key: {format}"
+  "приватный ключ: {format}": "private key: {format}",
+  "Стоимость": "Value",
+  "Сколько стоят монеты в обычных деньгах. Курсы спрашиваются одним запросом на все сети, через Tor: по нему не видно, что у вас есть": "What the coins are worth in ordinary money. Rates come in one request for all networks, over Tor: it does not reveal what you hold",
+  "Показывать в": "Show in"
 }

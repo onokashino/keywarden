@@ -66,6 +66,9 @@ pub struct Config {
     pub history_servers: BTreeMap<String, String>,
     /// показывать в списке и сети без монет
     pub show_empty: bool,
+    /// в каких деньгах показывать стоимость монет (usd, eur, rub); пусто: не показывать
+    /// и курсы не спрашивать
+    pub fiat: String,
 }
 
 impl Default for Config {
@@ -90,6 +93,7 @@ impl Default for Config {
             indexers: true,
             history_servers: BTreeMap::new(),
             show_empty: false,
+            fiat: "usd".into(),
         }
     }
 }

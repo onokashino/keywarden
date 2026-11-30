@@ -562,6 +562,37 @@ impl WalletWindow {
                 )),
                 &theme,
             ));
+        let fiat_codes: Vec<&'static str> = crate::rates::FIATS.iter().map(|(c, _)| *c).collect();
+        let mut fiat_names = vec![(None, tr!("Выкл").to_string())];
+        fiat_names.extend(fiat_codes.iter().map(|c| (None, c.to_uppercase())));
+        let fiat_now = fiat_codes
+            .iter()
+            .position(|c| *c == self.config.fiat)
+            .map_or(0, |i| i + 1);
+        let money = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Стоимость"),
+                tr!("Сколько стоят монеты в обычных деньгах. Курсы спрашиваются одним запросом на все сети, через Tor: по нему не видно, что у вас есть"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Показывать в"),
+                hug(ui::segmented(
+                    "fiat",
+                    fiat_names,
+                    fiat_now,
+                    cx,
+                    move |this, ix, _, cx| {
+                        this.config.fiat = ix
+                            .checked_sub(1)
+                            .map(|i| fiat_codes[i].to_string())
+                            .unwrap_or_default();
+                        this.config.save();
+                        cx.notify();
+                    },
+                )),
+                &theme,
+            ));
         let rotation = ui::panel(&theme)
             .child(ui::section(
                 tr!("Обновление и ротация"),
@@ -821,7 +852,7 @@ impl WalletWindow {
                     }))
             }));
         let body = v_flex().p_6().gap_6().map(|d| match tab {
-            0 => d.child(language).child(rotation),
+            0 => d.child(language).child(money).child(rotation),
             1 => d.children(wallet).child(self.storage_panel(cx)),
             2 => d.child(test_panel).child(networks),
             3 => d.child(transfers),

@@ -401,12 +401,25 @@ impl WalletWindow {
                         .pb_2p5()
                         .child(wallet_tile(&look, 34., false))
                         .child(
-                            div()
+                            v_flex()
                                 .flex_1()
                                 .min_w_0()
-                                .truncate()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(self.wallet_title()),
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(self.wallet_title()),
+                                )
+                                // сколько стоят монеты кошелька по всем сетям
+                                .when_some(self.fiat_total(), |d, total| {
+                                    d.child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(theme.muted_foreground)
+                                            .child(total),
+                                    )
+                                }),
                         )
                         .child(
                             Button::new("seed")

@@ -18,6 +18,7 @@ mod guide;
 mod history;
 mod histui;
 mod network;
+mod rates;
 mod seed;
 mod send;
 mod sendui;

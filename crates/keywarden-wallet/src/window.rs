@@ -198,6 +198,9 @@ pub struct WalletWindow {
     pub(crate) tor_status: Status,
     /// когда последний раз менялась личность Tor и обновлялись балансы (для расписания)
     pub(crate) rotated: std::time::Instant,
+    /// курсы монет: в каких деньгах, сами цены и когда спрашивали
+    pub(crate) rates: Option<(String, crate::rates::Rates, std::time::Instant)>,
+    pub(crate) rates_loading: bool,
     pub(crate) refreshed: std::time::Instant,
     /// время последнего ответа сети, «14:03»
     pub(crate) updated: Option<String>,
@@ -266,6 +269,8 @@ impl WalletWindow {
             tor: Tor::start(),
             tor_status: Status::Starting,
             rotated: std::time::Instant::now(),
+            rates: None,
+            rates_loading: false,
             refreshed: std::time::Instant::now(),
             updated: None,
             focus: cx.focus_handle(),
@@ -335,6 +340,89 @@ impl WalletWindow {
         if due(self.refreshed, self.config.refresh_minutes) {
             self.fetch_all(true, cx);
         }
+        self.load_rates(cx);
+    }
+
+    /// Спросить курсы, если их показ включён, а те, что есть, не в тех деньгах или старше
+    /// десяти минут. В тестовых сетях монеты ничего не стоят: там курсы не нужны.
+    fn load_rates(&mut self, cx: &mut Context<Self>) {
+        let fiat = self.config.fiat.clone();
+        if fiat.is_empty() || self.config.testnet || self.rates_loading {
+            return;
+        }
+        let fresh = matches!(&self.rates, Some((f, _, at))
+            if *f == fiat && at.elapsed() < Duration::from_secs(600));
+        if fresh {
+            return;
+        }
+        self.rates_loading = true;
+        let tor = self.tor.clone();
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let asked = fiat.clone();
+            let rates = cx
+                .background_spawn(async move { crate::rates::load(&*tor, &asked) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.rates_loading = false;
+                match rates {
+                    Ok(r) => this.rates = Some((fiat, r, std::time::Instant::now())),
+                    // не вышло: прежние курсы остаются, следующая попытка через минуту
+                    Err(e) => {
+                        tracing::debug!("курсы: {e}");
+                        let now = std::time::Instant::now();
+                        let stale = now.checked_sub(Duration::from_secs(540)).unwrap_or(now);
+                        this.rates = Some(match this.rates.take() {
+                            Some((f, r, _)) if f == fiat => (f, r, stale),
+                            _ => (fiat, Default::default(), stale),
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    /// Стоимость суммы в обычных деньгах. `None`: показ выключен, тестовая сеть, балансы
+    /// скрыты или курса ещё нет.
+    pub(crate) fn fiat(&self, units: u128, coin: Coin) -> Option<String> {
+        if self.config.testnet || self.config.hide_balances || self.config.fiat.is_empty() {
+            return None;
+        }
+        let (fiat, rates, _) = self.rates.as_ref()?;
+        if *fiat != self.config.fiat {
+            return None;
+        }
+        let price = rates.get(&coin)?;
+        Some(crate::rates::text(
+            units,
+            chains::decimals(coin),
+            *price,
+            fiat,
+        ))
+    }
+
+    /// Сколько стоят монеты всех сетей открытого кошелька (без токенов).
+    pub(crate) fn fiat_total(&self) -> Option<String> {
+        if self.config.testnet || self.config.hide_balances || self.config.fiat.is_empty() {
+            return None;
+        }
+        let (fiat, rates, _) = self.rates.as_ref()?;
+        if *fiat != self.config.fiat || rates.is_empty() {
+            return None;
+        }
+        let mut total = 0.0;
+        for n in &self.networks {
+            if let (Balance::Ready(f), Some(price)) = (&n.balance, rates.get(&n.coin)) {
+                total += f.units as f64 / 10f64.powi(chains::decimals(n.coin) as i32) * price;
+            }
+        }
+        // та же запись суммы, что и у одной сети: считаем в сотых долях
+        Some(crate::rates::text(
+            (total * 100.0).round() as u128,
+            2,
+            1.0,
+            fiat,
+        ))
     }
 
     pub(crate) fn load(&mut self, cx: &mut Context<Self>) {

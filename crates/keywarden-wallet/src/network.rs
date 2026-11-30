@@ -160,7 +160,11 @@ impl WalletWindow {
             None => String::new(),
         };
         let (amount, note): (String, Option<(Hsla, String)>) = match &n.balance {
-            Balance::Ready(f) => (self.money(f.units, n.coin), None),
+            Balance::Ready(f) => (
+                self.money(f.units, n.coin),
+                self.fiat(f.units, n.coin)
+                    .map(|text| (theme.muted_foreground, text)),
+            ),
             Balance::Loading => (
                 // сумма по уже проверенным адресам растёт по ходу обхода
                 match n.progress.partial() {

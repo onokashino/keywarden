@@ -18,7 +18,7 @@ pub fn symbol(coin: Coin) -> &'static str {
     }
 }
 
-fn decimals(coin: Coin) -> u32 {
+pub fn decimals(coin: Coin) -> u32 {
     match coin {
         Coin::Btc | Coin::Ltc | Coin::Doge => 8,
         Coin::Eth | Coin::Bnb => 18,
