@@ -20,9 +20,6 @@ pub struct Prepared {
     pub change_index: u32,
 }
 
-/// Блоков до подтверждения для трёх скоростей: около суток, часа и двадцати минут.
-const TARGETS: [usize; 3] = [144, 6, 2];
-
 /// Блокчейн Dogecoin отдаёт BlockCypher: у него свой вид запросов и ответов.
 fn is_blockcypher(server: &str) -> bool {
     server.contains("blockcypher.com")
@@ -47,21 +44,67 @@ fn tidy(mut rates: [f64; 3]) -> [f64; 3] {
     rates
 }
 
-/// Комиссии у обозревателя. Esplora и mempool отдают их по разным адресам; если не ответил
-/// ни один, берётся минимальная: перевод всё равно пройдёт, просто не быстро.
-fn esplora_rates(net: &dyn Net, server: &str) -> [f64; 3] {
-    if let Ok(fees) = chains::get_json(net, "fees", &format!("{server}/fee-estimates")) {
-        return TARGETS.map(|n| fees[n.to_string()].as_f64().unwrap_or(0.0));
+/// Средняя (медианная) цена байта в следующем блоке по очереди сети. `histogram`: пары
+/// «цена, сколько байт ждёт по этой цене». В блок входит около миллиона байт самых дорогих
+/// транзакций; если очередь меньше блока, считается по всей очереди.
+fn next_block(histogram: &[(f64, u64)]) -> Option<f64> {
+    const BLOCK: u64 = 1_000_000;
+    let mut by_price = histogram.to_vec();
+    by_price.sort_by(|a, b| b.0.total_cmp(&a.0));
+    let total: u64 = by_price.iter().map(|h| h.1).sum();
+    let half = total.min(BLOCK) / 2;
+    let mut seen = 0;
+    by_price.into_iter().find_map(|(price, size)| {
+        seen += size;
+        (seen >= half && size > 0).then_some(price)
+    })
+}
+
+/// Комиссии сейчас, сат за байт: чтобы попасть в блок за сутки, за час и в следующий блок.
+/// Последнее считается по настоящей очереди сети, а не по оценке сервера. Если сервер не
+/// ответил, берётся минимальная: перевод всё равно пройдёт, просто не быстро.
+pub fn rates(net: &dyn Net, server: &str) -> [f64; 3] {
+    if is_blockcypher(server) {
+        return DOGE_RATES;
     }
-    match chains::get_json(net, "fees", &format!("{server}/v1/fees/recommended")) {
-        Ok(fees) => {
-            ["economyFee", "halfHourFee", "fastestFee"].map(|k| fees[k].as_f64().unwrap_or(0.0))
+    let found = if electrum::is_electrum(server) {
+        electrum::connect(net, server, 0).ok().map(|client| {
+            // Electrum отвечает в BTC за килобайт
+            let rate = |n| {
+                client
+                    .estimate_fee(n, None)
+                    .map_or(0.0, |btc| btc * 100_000.0)
+            };
+            let histogram: Vec<(f64, u64)> = client
+                .raw_call("mempool.get_fee_histogram", [])
+                .ok()
+                .and_then(|v| serde_json::from_value(v).ok())
+                .unwrap_or_default();
+            [
+                rate(144),
+                rate(6),
+                next_block(&histogram).unwrap_or_else(|| rate(2)),
+            ]
+        })
+    } else {
+        let server = server.trim_end_matches('/');
+        let get = |path: &str| chains::get_json(net, "fees", &format!("{server}{path}")).ok();
+        // у серверов вида mempool очередь разложена по будущим блокам; у Esplora только оценки
+        let next = get("/v1/fees/mempool-blocks").and_then(|v| v[0]["medianFee"].as_f64());
+        match (get("/v1/fees/recommended"), get("/fee-estimates")) {
+            (Some(f), _) if f["economyFee"].is_number() => Some([
+                f["economyFee"].as_f64().unwrap_or(0.0),
+                f["hourFee"].as_f64().unwrap_or(0.0),
+                next.or(f["fastestFee"].as_f64()).unwrap_or(0.0),
+            ]),
+            (_, Some(f)) => Some(["144", "6", "1"].map(|n| f[n].as_f64().unwrap_or(0.0))),
+            _ => None,
         }
-        Err(e) => {
-            tracing::debug!("комиссии неизвестны: {e}");
-            [0.0; 3]
-        }
+    };
+    if found.is_none() {
+        tracing::debug!("комиссии неизвестны");
     }
+    tidy(found.unwrap_or([0.0; 3]))
 }
 
 pub fn prepare(
@@ -76,7 +119,7 @@ pub fn prepare(
         .iter()
         .find(|a| a.chain == 1 && !a.used)
         .map_or(0, |a| a.index);
-    let (utxos, rates) = if electrum::is_electrum(server) {
+    let utxos: Vec<Utxo> = if electrum::is_electrum(server) {
         let client = electrum::connect(net, server, 0)?;
         let scripts = funded
             .iter()
@@ -85,7 +128,7 @@ pub fn prepare(
         let lists = client
             .batch_script_list_unspent(scripts.iter().map(|s| s.as_script()))
             .map_err(failed)?;
-        let utxos = funded
+        funded
             .iter()
             .zip(lists)
             .flat_map(|(a, list)| {
@@ -97,14 +140,7 @@ pub fn prepare(
                     index: a.index,
                 })
             })
-            .collect();
-        // Electrum отвечает в BTC за килобайт
-        let rate = |n| {
-            client
-                .estimate_fee(n, None)
-                .map_or(0.0, |btc| btc * 100_000.0)
-        };
-        (utxos, TARGETS.map(rate))
+            .collect()
     } else if is_blockcypher(server) {
         let server = server.trim_end_matches('/');
         let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
@@ -134,7 +170,7 @@ pub fn prepare(
                 });
             }
         }
-        (utxos, DOGE_RATES)
+        utxos
     } else {
         let server = server.trim_end_matches('/');
         let mut utxos = vec![];
@@ -158,11 +194,11 @@ pub fn prepare(
                 });
             }
         }
-        (utxos, esplora_rates(net, server))
+        utxos
     };
     Ok(Prepared {
         utxos,
-        rates: tidy(rates),
+        rates: rates(net, server),
         change_index,
     })
 }
@@ -232,7 +268,22 @@ pub fn broadcast(net: &dyn Net, server: &str, tx: &Transaction) -> Result<Txid, 
 
 #[cfg(test)]
 mod tests {
-    use super::tidy;
+    use super::{next_block, tidy};
+
+    #[test]
+    fn next_block_price_is_the_median_of_the_dearest_megabyte() {
+        // очередь на три блока: в следующий войдут 600 000 байт по 50 и 400 000 по 20
+        let queue = [(5.0, 2_000_000), (50.0, 600_000), (20.0, 400_000)];
+        assert_eq!(next_block(&queue), Some(50.0));
+        // дорогих мало: середина блока приходится на транзакции по 20
+        assert_eq!(
+            next_block(&[(50.0, 100_000), (20.0, 900_000), (5.0, 9_000_000)]),
+            Some(20.0)
+        );
+        // очередь меньше блока: войдут все, считается по всей очереди
+        assert_eq!(next_block(&[(3.0, 10_000), (1.0, 50_000)]), Some(1.0));
+        assert_eq!(next_block(&[]), None);
+    }
 
     #[test]
     fn rates_are_sane_whatever_the_server_says() {

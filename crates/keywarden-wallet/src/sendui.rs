@@ -33,8 +33,10 @@ pub(crate) struct SendForm {
     to: Entity<InputState>,
     amount: Entity<InputState>,
     auth: Entity<InputState>,
-    /// 0 не спеша, 1 обычно, 2 быстро
+    /// 0 за сутки, 1 за час, 2 в следующий блок
     speed: usize,
+    /// когда комиссии спрашивались последний раз, «14:03»
+    rates_at: Option<String>,
     /// отправить всё, что есть
     all: bool,
     prepared: Option<Result<Prepared, String>>,
@@ -99,6 +101,7 @@ impl WalletWindow {
             amount,
             auth,
             speed: 1,
+            rates_at: None,
             all: false,
             prepared: None,
             stage: Stage::Edit,
@@ -106,6 +109,40 @@ impl WalletWindow {
             _subs: subs,
         });
         self.send_prepare(cx);
+        self.send_watch_rates(cx);
+    }
+
+    /// Пока форма открыта, комиссии спрашиваются заново раз в полминуты: очередь сети
+    /// меняется, и вчерашняя цена байта сегодня может не пройти.
+    fn send_watch_rates(&mut self, cx: &mut Context<Self>) {
+        let (coin, epoch, tor) = (self.coin, self.epoch, self.tor.clone());
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(30))
+                    .await;
+                let Ok(Some(server)) = this.update(cx, |this, _| {
+                    (this.epoch == epoch && this.coin == coin && this.send.is_some())
+                        .then(|| this.server(coin))
+                }) else {
+                    return;
+                };
+                let tor = tor.clone();
+                let rates = cx
+                    .background_spawn(async move { btc::rates(&*tor, &server) })
+                    .await;
+                let _ = this.update(cx, |this, cx| {
+                    if let (true, Some(form)) =
+                        (this.epoch == epoch && this.coin == coin, &mut this.send)
+                        && let Some(Ok(p)) = &mut form.prepared
+                    {
+                        p.rates = rates;
+                        form.rates_at = Some(chrono::Local::now().format("%H:%M").to_string());
+                        cx.notify();
+                    }
+                });
+            }
+        }));
     }
 
     /// Спросить у сети монеты кошелька и комиссии.
@@ -131,6 +168,7 @@ impl WalletWindow {
             let _ = this.update(cx, |this, cx| {
                 if let (true, Some(form)) = (this.epoch == epoch, &mut this.send) {
                     form.prepared = Some(prepared);
+                    form.rates_at = Some(chrono::Local::now().format("%H:%M").to_string());
                     cx.notify();
                 }
             });
@@ -428,7 +466,13 @@ impl WalletWindow {
         };
         let planned = self.send_plan(form, cx);
         let busy = matches!(form.stage, Stage::Busy(_) | Stage::NeedAuth(_));
-        let speeds = [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")];
+        // на кнопках настоящая цена байта сейчас: она обновляется, пока форма открыта
+        let speeds = [tr!("За сутки"), tr!("За час"), tr!("Следующий блок")];
+        let speed_items = speeds
+            .iter()
+            .zip(prepared.rates)
+            .map(|(name, rate)| (None, format!("{name} · {rate:.1}")))
+            .collect();
         let summary = match &planned {
             Some(Ok((plan, _))) => Some(format!(
                 "{} · {} · {}",
@@ -479,7 +523,7 @@ impl WalletWindow {
                     .gap_3()
                     .child(hug(ui::segmented(
                         "send-speed",
-                        speeds.iter().map(|s| (None, s.to_string())).collect(),
+                        speed_items,
                         form.speed,
                         cx,
                         |this, ix, _, cx| {
@@ -489,15 +533,14 @@ impl WalletWindow {
                             cx.notify();
                         },
                     )))
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr!(
-                                "{rate} сат за байт",
-                                rate = format!("{:.1}", prepared.rates[form.speed])
-                            )),
-                    ),
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        match &form.rates_at {
+                            Some(at) => {
+                                tr!("сат за байт, обновлено в {time}", time = at)
+                            }
+                            None => tr!("сат за байт").to_string(),
+                        },
+                    )),
                 &theme,
             ))
             .when_some(summary, |p, text| {

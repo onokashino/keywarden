@@ -572,7 +572,6 @@
   "Keywarden вернул транзакцию без подписи": "Keywarden returned the transaction unsigned",
   "Keywarden просит подтвердить, что это вы": "Keywarden asks you to confirm it is you",
   "PIN или мастер-пароль": "PIN or master password",
-  "{rate} сат за байт": "{rate} sat per byte",
   "Адрес получателя": "Recipient address",
   "Быстро": "Fast",
   "Всё": "All",
@@ -727,5 +726,10 @@
   "Свободные": "Unused",
   "Сдача": "Change",
   "без метки": "no label",
-  "сдача": "change"
+  "сдача": "change",
+  "За сутки": "Within a day",
+  "За час": "Within an hour",
+  "Следующий блок": "Next block",
+  "сат за байт": "sat per byte",
+  "сат за байт, обновлено в {time}": "sat per byte, updated at {time}"
 }
