@@ -12,6 +12,7 @@ pub mod i18n;
 pub mod ipc;
 pub mod keeagent;
 pub mod merge;
+pub mod message;
 pub mod model;
 pub mod passkey;
 pub mod platform;

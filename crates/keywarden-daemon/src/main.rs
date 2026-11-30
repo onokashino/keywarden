@@ -17,6 +17,7 @@ mod health;
 mod lan;
 mod local;
 mod maintenance;
+mod message_sign;
 mod otp;
 mod prefs;
 #[cfg(target_os = "linux")]

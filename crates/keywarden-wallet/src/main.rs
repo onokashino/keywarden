@@ -24,6 +24,7 @@ mod sendui;
 mod settings;
 mod shell;
 mod sidebar;
+mod signui;
 mod storage;
 mod tokens;
 mod tokui;

@@ -162,6 +162,8 @@ pub struct WalletWindow {
     pub(crate) labels: std::collections::HashMap<(String, String), String>,
     /// сеть сменили при открытой вкладке: при следующем кадре вкладка открывается заново
     pub(crate) section_stale: bool,
+    /// вкладка «Подпись»
+    pub(crate) sign: Option<crate::signui::SignForm>,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) token_busy: bool,
     pub(crate) token_error: Option<String>,
@@ -237,6 +239,7 @@ impl WalletWindow {
             elsewhere_for: None,
             labels: Default::default(),
             section_stale: false,
+            sign: None,
             token_input: None,
             token_busy: false,
             token_error: None,
@@ -804,7 +807,9 @@ impl WalletWindow {
         if section == 1 && self.has_history(self.coin) {
             self.open_history(cx);
         }
-        if Some(section) == Self::activity_tab(self.coin) {
+        if section == Self::sign_tab(self.coin) {
+            self.open_sign(window, cx);
+        } else if Some(section) == Self::activity_tab(self.coin) {
             self.open_activity(cx);
         } else if Some(section) == Self::tokens_tab(self.coin) {
             self.token_error = None;
@@ -841,6 +846,7 @@ impl WalletWindow {
             self.receive_at = None;
             self.copied = None;
             self.tab = 0;
+            self.sign = None;
             // вкладка осталась открытой, а сеть другая: её содержимое надо запросить заново
             self.section_stale = true;
         }
@@ -849,10 +855,7 @@ impl WalletWindow {
 
     /// Сколько вкладок у страницы открытой сети.
     pub(crate) fn sections(&self) -> usize {
-        match Self::tokens_tab(self.coin) {
-            Some(last) => last + 1,
-            None => 5,
-        }
+        Self::sign_tab(self.coin) + 1
     }
 
     pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {

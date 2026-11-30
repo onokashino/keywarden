@@ -248,5 +248,10 @@
   "Адрес {from}": "Address {from}",
   "Монеты остаются вашими и на этом же адресе": "The coins stay yours and on this same address",
   "Если у получателя ещё нет счёта этого токена, сеть спишет с вас ещё {rent} за его создание": "If the recipient has no account for this token yet, the network will charge you another {rent} to create it",
-  "Токен {mint}: {amount} на {to}": "Token {mint}: {amount} to {to}"
+  "Токен {mint}: {amount} на {to}": "Token {mint}: {amount} to {to}",
+  "Адрес {address}": "Address {address}",
+  "Подпись докажет, что этот адрес ваш. Денег она не переводит": "The signature will prove this address is yours. It moves no money",
+  "Подпись отклонена": "Signing declined",
+  "Подпись сообщения кошельком «{title}»": "Message signature by wallet “{title}”",
+  "неизвестная сеть": "unknown network"
 }

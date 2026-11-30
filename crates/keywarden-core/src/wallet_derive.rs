@@ -337,7 +337,7 @@ fn pubkey_address(coin: Coin, script: Script, pk: &k256::PublicKey) -> Result<St
 
 /// `test`: вид адреса тестовой сети. Он свой только у Bitcoin, Litecoin и Dogecoin;
 /// у остальных сетей адреса в тестовой и настоящей сети одинаковые.
-fn pubkey_address_on(
+pub(crate) fn pubkey_address_on(
     coin: Coin,
     script: Script,
     pk: &k256::PublicKey,

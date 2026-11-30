@@ -594,6 +594,18 @@ impl Daemon {
                 account,
                 message,
             } => return self.sol_sign(id, test, account, message).await,
+            Request::MessageSign {
+                id,
+                coin,
+                test,
+                script,
+                path,
+                message,
+            } => {
+                return self
+                    .message_sign(id, coin, test, script, path, message)
+                    .await;
+            }
             Request::EvmSign {
                 id,
                 coin,

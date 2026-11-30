@@ -485,6 +485,20 @@ pub enum Request {
         index: u32,
         raw: String,
     },
+    /// Подписать текст ключом адреса записи-кошелька: так владелец доказывает, что адрес
+    /// его. `path`: путь адреса («m/84'/0'/0'/0/3»), `script` нужен только Bitcoin и Litecoin.
+    /// Демон показывает адрес и текст целиком и подписывает после согласия. Подписывается
+    /// текст с приставкой сети, подписью транзакции он стать не может.
+    MessageSign {
+        id: String,
+        coin: String,
+        #[serde(default)]
+        test: bool,
+        #[serde(default = "default_script")]
+        script: String,
+        path: String,
+        message: String,
+    },
 }
 
 fn yes() -> bool {
@@ -872,6 +886,7 @@ impl Request {
             Self::EvmSign { .. } => "evm_sign",
             Self::SolSign { .. } => "sol_sign",
             Self::TronSign { .. } => "tron_sign",
+            Self::MessageSign { .. } => "message_sign",
         }
     }
 }
@@ -1057,6 +1072,11 @@ pub enum Response {
     /// Подписанная транзакция TRON (hex), готовая к отправке в сеть
     TronSigned {
         raw: String,
+    },
+    /// Подпись сообщения и адрес, ключом которого она сделана
+    MessageSigned {
+        address: String,
+        signature: String,
     },
     /// Подписанный PSBT (base64), ещё не финализированный
     WalletSigned {
