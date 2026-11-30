@@ -160,6 +160,8 @@ pub struct WalletWindow {
     pub(crate) elsewhere_for: Option<(Coin, bool, u64)>,
     /// метки своих адресов: (сеть, адрес) -> метка; поле правки метки и поиск по адресам
     pub(crate) labels: std::collections::HashMap<(String, String), String>,
+    /// сеть сменили при открытой вкладке: при следующем кадре вкладка открывается заново
+    pub(crate) section_stale: bool,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) token_busy: bool,
     pub(crate) token_error: Option<String>,
@@ -234,6 +236,7 @@ impl WalletWindow {
             elsewhere: Default::default(),
             elsewhere_for: None,
             labels: Default::default(),
+            section_stale: false,
             token_input: None,
             token_busy: false,
             token_error: None,
@@ -786,10 +789,7 @@ impl WalletWindow {
         if !matches!(self.page, Page::Wallet) {
             return;
         }
-        let count = match Self::tokens_tab(self.coin) {
-            Some(last) => last + 1,
-            None => 5,
-        };
+        let count = self.sections();
         self.set_section((self.section + 1) % count, window, cx);
     }
 
@@ -841,8 +841,18 @@ impl WalletWindow {
             self.receive_at = None;
             self.copied = None;
             self.tab = 0;
+            // вкладка осталась открытой, а сеть другая: её содержимое надо запросить заново
+            self.section_stale = true;
         }
         cx.notify();
+    }
+
+    /// Сколько вкладок у страницы открытой сети.
+    pub(crate) fn sections(&self) -> usize {
+        match Self::tokens_tab(self.coin) {
+            Some(last) => last + 1,
+            None => 5,
+        }
     }
 
     pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {

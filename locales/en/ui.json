@@ -625,7 +625,7 @@
   "Спрашиваю сеть о транзакциях": "Asking the network about transactions",
   "Что видно со стороны": "What an outsider can see",
   "Что приходило на адреса кошелька и что с них уходило. Нажатие копирует номер транзакции": "What came to the wallet's addresses and what left them. Click to copy a transaction ID",
-  "адресов: {n}": "{n} addresses",
+  "адресов: {n}": "addresses: {n}",
   "блок {n}": "block {n}",
   "групп нет": "no groups",
   "групп: {groups}, в самой большой адресов: {n}": "{groups} groups, {n} addresses in the largest",

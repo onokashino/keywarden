@@ -76,7 +76,7 @@
 
   <section id="tour">
     <h2 class="reveal">Что внутри</h2>
-    <p class="sub reveal" style="--d:1">Выберите раздел или нажмите цифру от 1 до 6.</p>
+    <p class="sub reveal" style="--d:1">Выберите раздел или нажмите цифру от 1 до 7.</p>
     <div class="tour-keys reveal" style="--d:2" role="tablist" aria-label="Возможности" data-tabs="tour">
       <button class="key" role="tab" aria-controls="t-browser"><span>1<small>браузер</small></span></button>
       <button class="key" role="tab" aria-controls="t-otp"><span>2<small>коды 2FA</small></span></button>
@@ -84,6 +84,7 @@
       <button class="key" role="tab" aria-controls="t-sync"><span>4<small>синхронизация</small></span></button>
       <button class="key" role="tab" aria-controls="t-health"><span>5<small>проверка</small></span></button>
       <button class="key" role="tab" aria-controls="t-launcher"><span>6<small>лаунчер</small></span></button>
+      <button class="key" role="tab" aria-controls="t-wallet"><span>7<small>кошелёк</small></span></button>
     </div>
     <div class="tour-panel" id="t-browser" role="tabpanel">
       <div class="text">
@@ -138,6 +139,15 @@
         <a class="more" href="docs/#launcher">Подробнее о лаунчере</a>
       </div>
       <img src="../assets/shots/ru/launcher.webp" width="1280" height="800" loading="lazy" alt="Лаунчер Keywarden поверх рабочего стола: поиск и список записей с кодами 2FA">
+    </div>
+    <div class="tour-panel" id="t-wallet" role="tabpanel">
+      <div class="text">
+        <h3>Кошелёк, ключи которого не покидают базу <small>предварительная версия</small></h3>
+        <p>Отдельное приложение для Bitcoin, Litecoin, Dogecoin, Ethereum, BNB, Solana и TRON. Оно готовит перевод, а Keywarden сам его разбирает, показывает в своём окне и подписывает. Всё идёт через встроенный Tor.</p>
+        <ul class="facts"><li>Приложение кошелька не видит сид-фразу</li><li>Граф адресов, которые уже связаны между собой</li><li>Только открытые серверы, без ключей и учётных записей</li></ul>
+        <a class="more" href="docs/#wallet">Подробнее о кошельке</a>
+      </div>
+      <img src="../assets/shots/ru/wallet-links.webp" width="1280" height="800" loading="lazy" alt="Keywarden Wallet: граф связей кошелька Bitcoin, адреса соединены тратами, которые их связали">
     </div>
   </section>
 

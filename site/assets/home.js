@@ -157,7 +157,7 @@
   addEventListener('keydown', e => {
     if (!tabsets.tour || e.ctrlKey || e.altKey || e.metaKey) return;
     if (e.target.closest('input, textarea, select, [contenteditable]')) return;
-    if (/^[1-6]$/.test(e.key)) {
+    if (/^[1-7]$/.test(e.key)) {
       const tour = $('#tour').getBoundingClientRect();
       // цифры работают, когда раздел на экране
       if (tour.top < innerHeight * 0.8 && tour.bottom > innerHeight * 0.2) tabsets.tour.select(+e.key - 1);

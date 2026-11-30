@@ -402,3 +402,4 @@ h2 + .plats, .sub + .plats { margin-top: 24px; }
   *, *::before, *::after { animation: none !important; transition: none !important; }
   .pre .reveal { opacity: 1; transform: none; }
 }
+.tour-panel h3 small { display: inline-block; margin-left: 8px; padding: 2px 7px; border: 1px solid var(--line-2); border-radius: 6px; font: 500 11.5px var(--mono); color: var(--muted); vertical-align: middle; white-space: nowrap; }

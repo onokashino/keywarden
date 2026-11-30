@@ -76,7 +76,7 @@
 
   <section id="tour">
     <h2 class="reveal">What is inside</h2>
-    <p class="sub reveal" style="--d:1">Pick a section or press a number from 1 to 6.</p>
+    <p class="sub reveal" style="--d:1">Pick a section or press a number from 1 to 7.</p>
     <div class="tour-keys reveal" style="--d:2" role="tablist" aria-label="Features" data-tabs="tour">
       <button class="key" role="tab" aria-controls="t-browser"><span>1<small>browser</small></span></button>
       <button class="key" role="tab" aria-controls="t-otp"><span>2<small>2FA codes</small></span></button>
@@ -84,6 +84,7 @@
       <button class="key" role="tab" aria-controls="t-sync"><span>4<small>sync</small></span></button>
       <button class="key" role="tab" aria-controls="t-health"><span>5<small>health</small></span></button>
       <button class="key" role="tab" aria-controls="t-launcher"><span>6<small>launcher</small></span></button>
+      <button class="key" role="tab" aria-controls="t-wallet"><span>7<small>wallet</small></span></button>
     </div>
     <div class="tour-panel" id="t-browser" role="tabpanel">
       <div class="text">
@@ -138,6 +139,15 @@
         <a class="more" href="docs/#launcher">More about the launcher</a>
       </div>
       <img src="assets/shots/launcher.webp" width="1280" height="800" loading="lazy" alt="The Keywarden launcher over the desktop: search and entries with 2FA codes">
+    </div>
+    <div class="tour-panel" id="t-wallet" role="tabpanel">
+      <div class="text">
+        <h3>A wallet whose keys never leave the vault <small>preview</small></h3>
+        <p>A separate app for Bitcoin, Litecoin, Dogecoin, Ethereum, BNB, Solana and TRON. It prepares a transfer; Keywarden parses it, shows it in its own window and signs. Everything goes through a built-in Tor.</p>
+        <ul class="facts"><li>The wallet app never sees the seed phrase</li><li>A graph of which of your addresses are already linked</li><li>Only open servers, no keys or accounts</li></ul>
+        <a class="more" href="docs/#wallet">More about the wallet</a>
+      </div>
+      <img src="assets/shots/wallet-links.webp" width="1280" height="800" loading="lazy" alt="Keywarden Wallet: the link graph of a Bitcoin wallet, addresses joined by the spends that linked them">
     </div>
   </section>
 

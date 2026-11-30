@@ -192,6 +192,15 @@ impl Render for WalletWindow {
             .detach();
             self.addr_query = Some(input);
         }
+        if std::mem::take(&mut self.section_stale) && on_wallet {
+            // форма перевода у каждой сети своя и забирает клавиши себе: с неё уходим на первую
+            // вкладку, иначе стрелки перестали бы листать сети
+            let section = match self.section.min(self.sections() - 1) {
+                2 => 0,
+                other => other,
+            };
+            self.set_section(section, window, cx);
+        }
         // поле контракта очищается здесь: в обработчике ответа сети окна под рукой нет
         if std::mem::take(&mut self.token_clear)
             && let Some(input) = &self.token_input

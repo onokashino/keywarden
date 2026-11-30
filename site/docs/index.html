@@ -359,11 +359,56 @@ kw ssh-env | Invoke-Expression</code></pre>
 <p>ed25519, ECDSA and RSA keys are supported; entries keep KeeAgent settings, so KeePassXC sees the same keys.</p>
 
 <h2 id="wallet">Wallet (preview)</h2>
-<p>Keywarden Wallet is a separate app, <code>keywarden-wallet</code>, installed together with Keywarden. It works with Bitcoin, Litecoin, Dogecoin, Ethereum, BNB, Solana and TRON, including USDT and USDC. It is a preview: try it on test networks first (Ctrl+T) and start with small amounts.</p>
-<p><b>Keys stay in the vault.</b> A wallet is an entry of the type Crypto wallet with a seed phrase. The wallet app never sees the phrase or the keys: it prepares a transfer, and Keywarden itself parses it, shows the recipient, the amount and the fee in its own window, asks for your PIN or master password and signs. A transfer that Keywarden cannot fully parse is refused.</p>
-<p><b>Tor is built in.</b> Balances, history and transfers go only through Tor, there is no direct connection to fall back to. Each address is asked over its own circuit, so a server cannot tie your addresses together. You can set your own server for every network in the settings.</p>
-<p><b>What else is there.</b> Receiving with a QR code and an optional amount, a new address after each payment in Bitcoin, Litecoin and Dogecoin, saved recipients, history, a map of which of your addresses an outside observer can already link, TRON resources (bandwidth, energy, freezing TRX), test networks with links to faucets.</p>
-<p><b>Without the main vault.</b> In the settings the wallet can keep its entries in its own vault file with its own password, and copy wallets between the two.</p>
+<figure><div class="shot"><img src="../assets/shots/wallet-receive.webp" alt="Keywarden Wallet: networks on the left, a Bitcoin address with a QR code on the right" loading="lazy" width="1280" height="800" style="aspect-ratio:1280/800"></div><figcaption>The pictures show Testnet: its coins are not real.</figcaption></figure>
+<p>Keywarden Wallet is a separate app, <code>keywarden-wallet</code>, installed together with Keywarden. It works with Bitcoin, Litecoin, Dogecoin, Ethereum, BNB Chain, Solana and TRON and their tokens.</p>
+<p><b>This is a preview.</b> Building and signing every kind of transfer is covered by tests, and Solana transfers were also checked by the network's own simulation, but not every path has been run with real coins yet. Start in Testnet (the switch at the bottom of the list, or <kbd>Ctrl+T</kbd>) and with small amounts.</p>
+<h3>Keys stay in the vault</h3>
+<p>A wallet is an entry of the type Crypto wallet with a seed phrase. The wallet app never sees the phrase or the keys: it prepares a transfer, and Keywarden itself parses it, shows the recipient, the amount and the fee in its own window, asks for your PIN or master password and signs. A transfer that Keywarden cannot fully parse is refused. For a token it does not know, it shows the contract address instead of a name the wallet could have made up.</p>
+<h3>Tor and servers</h3>
+<p>Balances, history and transfers go only through the built-in Tor, there is no direct connection to fall back to. Each address is asked over its own circuit, so a server cannot tie your addresses together by your IP. The servers still see the addresses you ask about, so here is who they are by default:</p>
+<div class="table-wrap"><table>
+  <thead><tr><th>Network</th><th>Node</th><th>History and tokens</th></tr></thead>
+  <tbody>
+    <tr><td>Bitcoin</td><td>Electrum, <code>electrum.blockstream.info</code></td><td>the same server</td></tr>
+    <tr><td>Litecoin</td><td><code>litecoinspace.org</code></td><td>the same server</td></tr>
+    <tr><td>Dogecoin</td><td>BlockCypher</td><td>the same server</td></tr>
+    <tr><td>Ethereum</td><td><code>ethereum-rpc.publicnode.com</code></td><td>Blockscout</td></tr>
+    <tr><td>BNB Chain</td><td><code>bsc-rpc.publicnode.com</code></td><td>3xpl (the coin only, not tokens)</td></tr>
+    <tr><td>Solana</td><td><code>solana-rpc.publicnode.com</code></td><td><code>api.mainnet-beta.solana.com</code></td></tr>
+    <tr><td>TRON</td><td><code>tron-rpc.publicnode.com</code></td><td>TronGrid</td></tr>
+  </tbody>
+</table></div>
+<p>None of them needs a key or an account. Every server can be replaced with your own in Settings, Networks. Explorer servers (the right column) are needed only for history and for finding tokens: Settings, Privacy turns them off, and the wallet then talks to network nodes only.</p>
+<h3>What each network can do</h3>
+<div class="table-wrap"><table>
+  <thead><tr><th></th><th>BTC, LTC</th><th>DOGE</th><th>ETH, BNB</th><th>SOL</th><th>TRON</th></tr></thead>
+  <tbody>
+    <tr><td>History</td><td>yes</td><td>yes</td><td>yes (BNB: the coin only)</td><td>yes</td><td>yes</td></tr>
+    <tr><td>Tokens</td><td></td><td></td><td>built in, by contract, found on the address (Ethereum)</td><td>everything on the address</td><td>built in, by contract, found on the address</td></tr>
+    <tr><td>Your own fee</td><td>rate per byte</td><td>rate per byte</td><td>gas price</td><td>priority, three levels</td><td>counted from resources</td></tr>
+    <tr><td>Speed up, cancel</td><td>yes</td><td></td><td>the first queued transfer</td><td></td><td></td></tr>
+    <tr><td>Pick and freeze coins</td><td>yes</td><td>yes</td><td></td><td></td><td></td></tr>
+    <tr><td>Several recipients</td><td>yes</td><td>yes</td><td></td><td></td><td></td></tr>
+    <tr><td>Link graph</td><td>yes</td><td>yes</td><td></td><td></td><td></td></tr>
+    <tr><td>Resources and freezing TRX</td><td></td><td></td><td></td><td></td><td>yes</td></tr>
+  </tbody>
+</table></div>
+<h3>Receiving</h3>
+<p>A QR code with the network mark in the middle, an optional amount inside the code, and a new address after each payment in Bitcoin, Litecoin and Dogecoin. Addresses can carry labels: they are stored in the vault and sync with it.</p>
+<h3>Sending</h3>
+<p>The fee buttons show the live price: the median of the real queue for the next block in Bitcoin, the gas price in gwei in Ethereum and BNB. A fourth button takes your own number, and a number 50 times above the usual is refused as a typo.</p>
+<p>In Bitcoin, Litecoin and Dogecoin you can pick the coins by hand, freeze coins so they are never spent, and pay several recipients in one transfer. When a transfer takes coins from several addresses, the form says how many addresses it will link.</p>
+<p>A Bitcoin or Litecoin transfer that is not in a block yet can be sped up or cancelled from its history row: the raise is taken from the change, and a cancellation returns the coins to the address they came from. In Ethereum and BNB the form shows transfers still waiting in the network queue and can speed up or cancel the first of them.</p>
+<h3>Tokens</h3>
+<p>The Tokens tab lists what the address holds. A token is offered in transfers when it is built in or when you added it, by its contract address or from the list found on the address. Tokens found on the address are not offered by themselves: junk tokens are sent to strangers on purpose and copy real names, so check the contract first. In Solana, a token is sent together with creating the recipient's token account when they do not have one; the network charges about 0.002 SOL for it, and both the form and the confirmation window say so.</p>
+<h3>History and the link graph</h3>
+<figure><div class="shot"><img src="../assets/shots/wallet-history.webp" alt="The History tab of TRON: dates, recipients and amounts of coin and token transfers" loading="lazy" width="1280" height="800" style="aspect-ratio:1280/800"></div></figure>
+<p>History shows what came in and went out, with whom, and which operations failed. A saved recipient is shown by name.</p>
+<figure><div class="shot"><img src="../assets/shots/wallet-links.webp" alt="The link graph: addresses on the left, spends in the middle, recipients and change on the right" loading="lazy" width="1280" height="800" style="aspect-ratio:1280/800"></div><figcaption>A yellow spend took coins from several addresses at once and linked them.</figcaption></figure>
+<p>The blockchain is public. The Links tab shows your wallet the way an outside observer sees it: which addresses were spent together and are therefore known to belong to one person, where the change went, which addresses received more than once.</p>
+<h3>Settings</h3>
+<p>Six sections: language and refresh, this wallet (name, colour, icon, where the keys are stored), networks and servers, default transfer speeds, privacy (Tor identity, explorer servers, hiding balances) and security (PIN before a transfer, lock when idle).</p>
+<p><b>Without the main vault.</b> The wallet can keep its entries in its own vault file with its own password, and copy wallets between the two.</p>
 
 <h2 id="sync">Sync</h2>
 <figure><div class="shot"><img src="../assets/shots/sync.webp" alt="Sync settings" loading="lazy" width="1276" height="771"></div></figure>

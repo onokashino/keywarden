@@ -24,8 +24,10 @@ keeps your devices in step.
 - **SSH agent** with per-use confirmation, `kw ssh`, a terminal server picker by vault folder, and `kw ssh add` to add a server step by step; **autotype**, **password health** (weak, reused,
   Have I Been Pwned with k-anonymity), Secret Service replacement on Linux.
 - **Wallet** (preview, a separate app `keywarden-wallet`): Bitcoin, Litecoin, Dogecoin, Ethereum,
-  BNB, Solana and TRON over a built-in Tor. Seed phrases and keys stay in the vault: every
-  transfer is parsed, shown and signed by Keywarden itself after your PIN or master password.
+  BNB, Solana and TRON with their tokens, over a built-in Tor and open servers that need no key.
+  Seed phrases and keys stay in the vault: every transfer is parsed, shown and signed by Keywarden
+  itself after your PIN or master password. History in every network, coin control, fee bumping,
+  a graph of which of your addresses are already linked.
 - **Hardened by default**: secrets are zeroized, the process refuses core dumps and debuggers,
   local sockets accept only your own user.
 
