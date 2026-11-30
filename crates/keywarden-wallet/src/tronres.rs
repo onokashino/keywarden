@@ -227,6 +227,157 @@ pub fn is_new(net: &dyn Net, server: &str, from: &str, to: &str) -> Result<bool,
     Ok(reply.get("address").is_none())
 }
 
+/// Представитель сети, за которого можно голосовать.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Witness {
+    pub address: String,
+    /// сколько голосов у него сейчас
+    pub votes: u64,
+    /// сайт, который он сам о себе указал: единственное, что о нём сообщает сеть
+    pub site: String,
+}
+
+/// Голоса адреса и награда за них.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Voting {
+    /// сколько голосов даёт замороженный TRX и сколько из них уже отдано
+    pub power: u64,
+    pub used: u64,
+    /// за кого отданы: адрес и число голосов
+    pub votes: Vec<(String, u64)>,
+    /// награда, которую можно забрать, sun
+    pub reward: u64,
+    /// первые по числу голосов представители
+    pub witnesses: Vec<Witness>,
+}
+
+/// Сколько представителей показывать: первые 27 по голосам производят блоки и платят награду.
+const WITNESSES: usize = 27;
+
+fn voting_from(resource: &Value, account: &Value, reward: &Value, list: &Value) -> Voting {
+    let num = |v: &Value| v.as_u64().unwrap_or(0);
+    let mut witnesses: Vec<Witness> = list["witnesses"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|w| {
+            let hex = w["address"].as_str()?;
+            let bytes = data_encoding::HEXLOWER_PERMISSIVE
+                .decode(hex.as_bytes())
+                .ok()?;
+            // сайт пишет сам представитель: только печатные знаки и не длиннее строки
+            let site: String = w["url"]
+                .as_str()
+                .unwrap_or_default()
+                .trim_start_matches("https://")
+                .trim_start_matches("http://")
+                .trim_end_matches('/')
+                .chars()
+                .filter(|c| c.is_ascii_graphic())
+                .take(40)
+                .collect();
+            Some(Witness {
+                address: tron::address_text(&<[u8; 21]>::try_from(bytes).ok()?),
+                votes: num(&w["voteCount"]),
+                site,
+            })
+        })
+        .collect();
+    witnesses.sort_by_key(|w| std::cmp::Reverse(w.votes));
+    witnesses.truncate(WITNESSES);
+    Voting {
+        power: num(&resource["tronPowerLimit"]),
+        used: num(&resource["tronPowerUsed"]),
+        votes: account["votes"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|v| {
+                Some((
+                    v["vote_address"].as_str()?.to_string(),
+                    num(&v["vote_count"]),
+                ))
+            })
+            .collect(),
+        reward: num(&reward["reward"]),
+        witnesses,
+    }
+}
+
+/// Голоса адреса, награда и список представителей.
+pub fn voting(net: &dyn Net, server: &str, address: &str) -> Result<Voting, String> {
+    let base = server.trim_end_matches('/');
+    let ask = |path: &str| {
+        chains::post_json(
+            net,
+            address,
+            &format!("{base}/wallet/{path}"),
+            json!({"address": address, "visible": true}),
+        )
+    };
+    Ok(voting_from(
+        &ask("getaccountresource")?,
+        &ask("getaccount")?,
+        &ask("getReward")?,
+        // список общий для всех, адрес в запросе ни к чему
+        &chains::post_json(
+            net,
+            "witnesses",
+            &format!("{base}/wallet/listwitnesses"),
+            json!({}),
+        )?,
+    ))
+}
+
+/// Голосование (`votes`: адрес и число голосов) или, если голосов нет, сбор награды: данные
+/// для подписи (hex). Их собирает узел, ответ разбирается и сверяется с тем, что просили.
+pub fn vote_raw(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    votes: &[(String, u64)],
+) -> Result<String, String> {
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let (path, body) = if votes.is_empty() {
+        (
+            "withdrawbalance",
+            json!({"owner_address": from, "visible": true}),
+        )
+    } else {
+        let list: Vec<Value> = votes
+            .iter()
+            .map(|(to, count)| json!({"vote_address": to, "vote_count": count}))
+            .collect();
+        (
+            "votewitnessaccount",
+            json!({"owner_address": from, "votes": list, "visible": true}),
+        )
+    };
+    let reply = chains::post_json(
+        net,
+        from,
+        &format!("{}/wallet/{path}", server.trim_end_matches('/')),
+        body,
+    )?;
+    if let Some(error) = reply["Error"].as_str() {
+        tracing::debug!("TRON: {error}");
+        return Err(tr!("сеть отклонила запрос: {reason}", reason = error));
+    }
+    let hex = reply["raw_data_hex"].as_str().ok_or_else(bad)?;
+    let raw = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(hex.as_bytes())
+        .map_err(|_| bad())?;
+    let t = tron::Vote::parse(&raw)?;
+    let mut wanted = vec![];
+    for (to, count) in votes {
+        wanted.push((tron::parse_address(to)?, *count));
+    }
+    if t.from != tron::parse_address(from)? || t.votes != wanted {
+        return Err(tr!("сервер собрал не ту операцию: отправка остановлена").into());
+    }
+    Ok(hex.to_lowercase())
+}
+
 impl WalletWindow {
     pub(crate) fn load_resources(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.acct else { return };
@@ -247,6 +398,197 @@ impl WalletWindow {
                 }
             });
         }));
+        self.load_voting(cx);
+    }
+
+    /// Голоса, награда и представители: отдельным запросом, ресурсы его не ждут.
+    fn load_voting(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &self.acct else { return };
+        let (server, tor, from, epoch) = (
+            self.acct_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.epoch,
+        );
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(async move { voting(&*tor, &server, &from) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if let (true, Some(form)) = (this.epoch == epoch, &mut this.acct) {
+                    form.voting = Some(found);
+                    cx.notify();
+                }
+            });
+        }));
+    }
+
+    /// Отдать все голоса одному представителю (`to`) или, без него, забрать награду.
+    fn vote(&mut self, to: Option<String>, cx: &mut Context<Self>) {
+        let Some(form) = &self.acct else { return };
+        let (Stage::Edit, Some(Ok(v))) = (&form.stage, &form.voting) else {
+            return;
+        };
+        let votes = match to {
+            Some(to) if v.power > 0 => vec![(to, v.power)],
+            Some(_) => {
+                return self.acct_fail(
+                    tr!("Голосов нет: их даёт замороженный TRX, один голос за один TRX").into(),
+                    cx,
+                );
+            }
+            None => vec![],
+        };
+        let (server, tor, from, epoch) = (
+            self.acct_server(),
+            self.tor.clone(),
+            form.from.clone(),
+            self.epoch,
+        );
+        if let Some(form) = &mut self.acct {
+            form.staking = true;
+        }
+        self.acct_stage(Stage::Busy(tr!("Собираю операцию").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let raw = cx
+                .background_spawn(async move { vote_raw(&*tor, &server, &from, &votes) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match raw {
+                    Ok(raw) => this.acct_sign(raw, cx),
+                    Err(e) => this.acct_fail(e, cx),
+                }
+            });
+        }));
+    }
+
+    /// Карточка «Голоса и награда»: что даёт замороженный TRX сверх ресурсов.
+    pub(crate) fn voting_panel(&self, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let test = self.config.testnet;
+        let panel = ui::panel(&theme).child(ui::section(
+            tr!("Голоса и награда"),
+            tr!("Замороженный TRX даёт голоса: один за один TRX. За голоса представители сети платят награду, её можно забирать раз в сутки"),
+            &theme,
+        ));
+        let note = |text: String, color: Hsla| {
+            div()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .text_sm()
+                .text_color(color)
+                .child(text)
+        };
+        let Some(form) = &self.acct else {
+            return panel;
+        };
+        let v = match &form.voting {
+            None => {
+                return panel.child(note(
+                    tr!("Спрашиваю сеть о голосах").into(),
+                    theme.muted_foreground,
+                ));
+            }
+            Some(Err(e)) => return panel.child(note(e.clone(), theme.danger)),
+            Some(Ok(v)) => v,
+        };
+        let busy = !matches!(form.stage, Stage::Edit) || self.watching(Coin::Tron);
+        let mine = |address: &str| v.votes.iter().find(|(a, _)| a == address).map(|(_, n)| *n);
+        panel
+            .child(ui::row(
+                tr!("Голоса"),
+                div()
+                    .text_sm()
+                    .font_family(theme.mono_font_family.clone())
+                    .child(tr!(
+                        "отдано {used} из {power}",
+                        used = v.used,
+                        power = v.power
+                    )),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Награда"),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_family(theme.mono_font_family.clone())
+                            .child(self.money(u128::from(v.reward), Coin::Tron)),
+                    )
+                    .when(v.reward > 0, |d| {
+                        d.child(
+                            Button::new("claim-reward")
+                                .outline()
+                                .small()
+                                .label(tr!("Забрать"))
+                                .disabled(busy)
+                                .on_click(cx.listener(|this, _, _, cx| this.vote(None, cx))),
+                        )
+                    }),
+                &theme,
+            ))
+            .children(v.witnesses.iter().enumerate().map(|(ix, w)| {
+                let to = w.address.clone();
+                h_flex()
+                    .id(("witness", ix))
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .gap_3()
+                    .px_4()
+                    .border_t_1()
+                    .border_color(theme.table_row_border)
+                    .child(
+                        div()
+                            .w(px(28.))
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child((ix + 1).to_string()),
+                    )
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(
+                        if w.site.is_empty() {
+                            crate::shell::short(&w.address)
+                        } else {
+                            w.site.clone()
+                        },
+                    ))
+                    .when_some(mine(&w.address), |d, n| {
+                        d.child(ui::badge(tr!("ваших голосов: {n}", n = n), theme.primary))
+                    })
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .flex_shrink_0()
+                            .text_right()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(tr!("голосов: {n}", n = w.votes)),
+                    )
+                    .child(
+                        Button::new(("vote", ix))
+                            .ghost()
+                            .small()
+                            .label(tr!("Отдать все голоса"))
+                            .disabled(busy || v.power == 0)
+                            .on_click(
+                                cx.listener(move |this, _, _, cx| this.vote(Some(to.clone()), cx)),
+                            ),
+                    )
+            }))
+            .when(test, |p| {
+                p.child(note(
+                    tr!("В Testnet награда не настоящая, как и монеты").into(),
+                    theme.muted_foreground,
+                ))
+            })
     }
 
     /// Операция попадает в блок через несколько секунд: тогда и ресурсы станут другими.
@@ -595,5 +937,81 @@ mod tests {
         };
         assert_eq!(empty.burn_for_transfer(), 280_000);
         assert_eq!(empty.burn_for_token(131_000), 360_000 + 13_100_000);
+    }
+}
+
+#[cfg(test)]
+mod voting_tests {
+    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
+    use super::voting_from;
+    use serde_json::json;
+
+    #[test]
+    fn voting_state_is_read_and_witness_names_are_cleaned() {
+        let list = json!({"witnesses": [
+            {"address": "4162398d516b555ac64af24416e05c199c01823048", "voteCount": 5, "url": "https://a.example/"},
+            {"address": "41c189fa6fc9ed7a3580c3fe291915d5c6a6259be7", "voteCount": 9,
+             "url": "http://evil\u{202e}.example/\npath"},
+            {"address": "zz", "voteCount": 100},
+        ]});
+        let v = voting_from(
+            &json!({"tronPowerLimit": 20000, "tronPowerUsed": 150}),
+            &json!({"votes": [{"vote_address": "TTcYhypP8m4phDhN6oRexz2174zAerjEWP", "vote_count": 150}]}),
+            &json!({"reward": 7}),
+            &list,
+        );
+        assert_eq!((v.power, v.used, v.reward), (20000, 150, 7));
+        assert_eq!(
+            v.votes,
+            vec![("TTcYhypP8m4phDhN6oRexz2174zAerjEWP".to_string(), 150)]
+        );
+        // по убыванию голосов; запись с негодным адресом отброшена
+        assert_eq!(v.witnesses.len(), 2);
+        assert_eq!(v.witnesses[0].address, "TTcYhypP8m4phDhN6oRexz2174zAerjEWP");
+        assert_eq!(v.witnesses[0].site, "evil.example/path");
+        assert_eq!(v.witnesses[1].site, "a.example");
+    }
+}
+
+#[cfg(test)]
+mod live {
+    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
+    use super::{vote_raw, voting};
+    use crate::chains::Net;
+
+    struct Direct;
+    impl Net for Direct {
+        fn agent(&self, _: &str) -> Option<ureq::Agent> {
+            Some(ureq::agent())
+        }
+        fn socks(&self, _: &str) -> Option<crate::tor::Socks> {
+            None
+        }
+    }
+
+    /// Настоящая нода строит голосование, а разбор принимает его байт в байт:
+    /// `cargo test -p keywarden-wallet tronres::live -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn node_built_vote_is_parsed_and_matches() {
+        let server = "https://api.trongrid.io";
+        // чужой адрес со свободными голосами: подписи здесь нет, только сборка
+        let from = "TTcYhypP8m4phDhN6oRexz2174zAerjEWP";
+        let v = voting(&Direct, server, from).unwrap();
+        println!(
+            "power {} used {} reward {} witnesses {}",
+            v.power,
+            v.used,
+            v.reward,
+            v.witnesses.len()
+        );
+        assert!(v.power > 0 && v.witnesses.len() > 20);
+        let to = v.witnesses[0].address.clone();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        let raw = vote_raw(&Direct, server, from, &[(to, 3)]).unwrap();
+        assert!(!raw.is_empty());
+        // сбор награды: у этого адреса она есть, поэтому нода операцию строит
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(!vote_raw(&Direct, server, from, &[]).unwrap().is_empty());
     }
 }

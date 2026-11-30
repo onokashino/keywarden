@@ -254,5 +254,10 @@
   "Подпись отклонена": "Signing declined",
   "Подпись сообщения кошельком «{title}»": "Message signature by wallet “{title}”",
   "неизвестная сеть": "unknown network",
-  "приватный ключ этой записи не от этой сети": "the private key of this entry is not for this network"
+  "приватный ключ этой записи не от этой сети": "the private key of this entry is not for this network",
+  "Забрать награду за голосование": "Claim the voting reward",
+  "Награда придёт на этот же адрес": "The reward comes to this same address",
+  "{count} голосов за {to}": "{count} votes for {to}",
+  "Голосование за представителей сети": "Voting for network representatives",
+  "Новое голосование заменяет прежнее": "A new vote replaces the previous one"
 }

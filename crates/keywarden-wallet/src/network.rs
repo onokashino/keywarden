@@ -1193,7 +1193,9 @@ impl WalletWindow {
                     s if Some(s) == Self::activity_tab(coin) => {
                         d.child(self.activity_panel(n, cx).flex_shrink_0())
                     }
-                    3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
+                    3 if coin == Coin::Tron => d
+                        .child(self.resources_panel(cx).flex_shrink_0())
+                        .child(self.voting_panel(cx).flex_shrink_0()),
                     3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
                     4 => d
                         .children(self.graph_panel(n, cx).map(|p| p.flex_shrink_0()))

@@ -416,12 +416,132 @@ impl Stake {
     }
 }
 
-/// Что просят подписать: перевод монеты сети, перевод токена или операцию с заморозкой.
+/// Голосование за представителей сети или сбор награды за него. Голоса даёт замороженный
+/// TRX (один голос за один TRX); новое голосование заменяет прежнее целиком.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Vote {
+    pub from: [u8; 21],
+    /// за кого и сколько голосов; пусто: это сбор награды, а не голосование
+    pub votes: Vec<([u8; 21], u64)>,
+    pub ref_block_bytes: [u8; 2],
+    pub ref_block_hash: [u8; 8],
+    pub expiration: u64,
+    pub timestamp: u64,
+}
+
+impl Vote {
+    /// Сбор награды: отдельный вид операции без голосов.
+    pub fn is_claim(&self) -> bool {
+        self.votes.is_empty()
+    }
+
+    pub fn raw(&self) -> Vec<u8> {
+        let (number, name) = if self.is_claim() {
+            (13, "WithdrawBalanceContract")
+        } else {
+            (4, "VoteWitnessContract")
+        };
+        let mut body = vec![];
+        bytes_field(1, &self.from, &mut body);
+        for (to, count) in &self.votes {
+            let mut vote = vec![];
+            bytes_field(1, to, &mut vote);
+            int_field(2, *count, &mut vote);
+            bytes_field(2, &vote, &mut body);
+        }
+        let mut any = vec![];
+        bytes_field(
+            1,
+            format!("type.googleapis.com/protocol.{name}").as_bytes(),
+            &mut any,
+        );
+        bytes_field(2, &body, &mut any);
+        let mut contract = vec![];
+        int_field(1, number, &mut contract);
+        bytes_field(2, &any, &mut contract);
+        let mut raw = vec![];
+        bytes_field(1, &self.ref_block_bytes, &mut raw);
+        bytes_field(4, &self.ref_block_hash, &mut raw);
+        int_field(8, self.expiration, &mut raw);
+        bytes_field(11, &contract, &mut raw);
+        int_field(14, self.timestamp, &mut raw);
+        raw
+    }
+
+    /// Разобрать данные, присланные кошельком. Принимается только то, что собрал бы `raw`.
+    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+        let bad = || crate::tr!("транзакция не разобрана").to_string();
+        let mut t = Self {
+            from: [0; 21],
+            votes: vec![],
+            ref_block_bytes: [0; 2],
+            ref_block_hash: [0; 8],
+            expiration: 0,
+            timestamp: 0,
+        };
+        let mut kind = 0;
+        let mut data = raw;
+        while !data.is_empty() {
+            let (n, v, body) = field(&mut data).ok_or_else(bad)?;
+            match n {
+                1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
+                4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
+                8 => t.expiration = v,
+                14 => t.timestamp = v,
+                11 => {
+                    let mut contract = body;
+                    while !contract.is_empty() {
+                        let (n, v, _) = field(&mut contract).ok_or_else(bad)?;
+                        if n == 1 {
+                            kind = v;
+                        }
+                    }
+                    let mut fields = inner(body).and_then(inner).ok_or_else(bad)?;
+                    while !fields.is_empty() {
+                        let (n, _, body) = field(&mut fields).ok_or_else(bad)?;
+                        match n {
+                            1 => t.from = body.try_into().map_err(|_| bad())?,
+                            2 => {
+                                let (mut to, mut count) = ([0u8; 21], 0);
+                                let mut vote = body;
+                                while !vote.is_empty() {
+                                    let (n, v, body) = field(&mut vote).ok_or_else(bad)?;
+                                    match n {
+                                        1 => to = body.try_into().map_err(|_| bad())?,
+                                        2 => count = v,
+                                        _ => return Err(bad()),
+                                    }
+                                }
+                                t.votes.push((to, count));
+                            }
+                            _ => return Err(bad()),
+                        }
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        // вид операции должен совпасть с тем, что в ней лежит: голоса или их отсутствие
+        let fits = match kind {
+            4 => !t.votes.is_empty() && t.votes.iter().all(|(_, count)| *count > 0),
+            13 => t.votes.is_empty(),
+            _ => false,
+        };
+        if !fits || t.raw() != raw {
+            return Err(bad());
+        }
+        Ok(t)
+    }
+}
+
+/// Что просят подписать: перевод монеты сети, перевод токена, операцию с заморозкой,
+/// голосование или сбор награды.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Trx(Transfer),
     Token(TokenTransfer),
     Stake(Stake),
+    Vote(Vote),
 }
 
 impl Action {
@@ -432,6 +552,9 @@ impl Action {
         if let Ok(t) = Stake::parse(raw) {
             return Ok(Self::Stake(t));
         }
+        if let Ok(t) = Vote::parse(raw) {
+            return Ok(Self::Vote(t));
+        }
         TokenTransfer::parse(raw).map(Self::Token)
     }
 
@@ -440,6 +563,7 @@ impl Action {
             Self::Trx(t) => &t.from,
             Self::Token(t) => &t.from,
             Self::Stake(t) => &t.from,
+            Self::Vote(t) => &t.from,
         }
     }
 
@@ -448,6 +572,7 @@ impl Action {
             Self::Trx(t) => t.sign(secret),
             Self::Token(t) => t.sign(secret),
             Self::Stake(t) => sign_raw(&t.raw(), &t.from, secret),
+            Self::Vote(t) => sign_raw(&t.raw(), &t.from, secret),
         }
     }
 }
@@ -511,6 +636,35 @@ pub fn parse_address(text: &str) -> Result<[u8; 21], String> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn votes_and_reward_claims_roundtrip_and_do_not_mix() {
+        let vote = Vote {
+            from: [0x41; 21],
+            votes: vec![([0x42; 21], 150), ([0x43; 21], 7)],
+            ref_block_bytes: [1, 2],
+            ref_block_hash: [3; 8],
+            expiration: 1_700_000_060_000,
+            timestamp: 1_700_000_000_000,
+        };
+        let raw = vote.raw();
+        assert_eq!(Action::parse(&raw).unwrap(), Action::Vote(vote.clone()));
+        let claim = Vote {
+            votes: vec![],
+            ..vote.clone()
+        };
+        assert!(claim.is_claim());
+        assert_eq!(Action::parse(&claim.raw()).unwrap(), Action::Vote(claim));
+        // голос с нулём голосов и лишние байты не проходят
+        let zero = Vote {
+            votes: vec![([0x42; 21], 0)],
+            ..vote.clone()
+        };
+        assert!(Vote::parse(&zero.raw()).is_err());
+        assert!(Vote::parse(&[raw.as_slice(), &[0]].concat()).is_err());
+        // это не перевод и не заморозка: другие разборы его не принимают
+        assert!(Transfer::parse(&raw).is_err() && Stake::parse(&raw).is_err());
+    }
+
     use super::*;
 
     fn transfer() -> Transfer {

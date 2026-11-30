@@ -37,6 +37,8 @@ pub(crate) struct AcctForm {
     pub(crate) balance: Option<Result<u128, String>>,
     /// ресурсы адреса TRON: от них зависит, сколько TRX сгорит на переводе
     pub(crate) resources: Option<Result<Resources, String>>,
+    /// голоса адреса TRON, награда и представители сети
+    pub(crate) voting: Option<Result<crate::tronres::Voting, String>>,
     /// вкладка «Ресурсы»: сколько TRX заморозить или разморозить и ради какого ресурса
     pub(crate) stake_amount: Entity<InputState>,
     pub(crate) stake_energy: bool,
@@ -373,6 +375,7 @@ impl WalletWindow {
             index,
             balance,
             resources: None,
+            voting: None,
             stake_amount,
             stake_energy: true,
             staking: false,

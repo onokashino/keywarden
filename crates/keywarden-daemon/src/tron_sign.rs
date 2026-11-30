@@ -48,6 +48,34 @@ pub fn describe(action: &Action, test: bool) -> String {
             ]
             .join("\n");
         }
+        Action::Vote(t) => {
+            let from = tr!("Адрес {from}", from = tron::address_text(&t.from));
+            if t.is_claim() {
+                return [
+                    tr!("Забрать награду за голосование").to_string(),
+                    from,
+                    tr!("Награда придёт на этот же адрес").to_string(),
+                ]
+                .join("\n");
+            }
+            let mut lines: Vec<String> = t
+                .votes
+                .iter()
+                .map(|(to, count)| {
+                    tr!(
+                        "{count} голосов за {to}",
+                        count = count,
+                        to = tron::address_text(to)
+                    )
+                })
+                .collect();
+            lines.insert(0, tr!("Голосование за представителей сети").to_string());
+            lines.push(from);
+            // голос не передаёт монеты: замороженное остаётся на адресе
+            lines.push(tr!("Монеты остаются вашими и на этом же адресе").to_string());
+            lines.push(tr!("Новое голосование заменяет прежнее").to_string());
+            return lines.join("\n");
+        }
         Action::Token(t) => {
             let what = match tron::token_by_contract(test, &t.contract) {
                 Some(token) => tr!(

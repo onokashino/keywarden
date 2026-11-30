@@ -655,7 +655,7 @@
   "Размораживается": "Unfreezing",
   "{amount}, можно забрать {day}": "{amount}, available on {day}",
   "Можно забрать": "Ready to withdraw",
-  "Забрать": "Withdraw",
+  "Забрать": "Claim",
   "Ресурс": "Resource",
   "Сколько TRX": "TRX amount",
   "Заморозить": "Freeze",
@@ -890,5 +890,16 @@
   "ждёт": "waiting",
   "неизвестно": "unknown",
   "Запросы на оплату": "Payment requests",
-  "У каждого запроса свой адрес. Статус считается по тому, что лежит на адресе сейчас": "Each request has its own address. The status is counted from what is on the address now"
+  "У каждого запроса свой адрес. Статус считается по тому, что лежит на адресе сейчас": "Each request has its own address. The status is counted from what is on the address now",
+  "Голосов нет: их даёт замороженный TRX, один голос за один TRX": "No votes: frozen TRX gives them, one vote per TRX",
+  "Голоса и награда": "Votes and reward",
+  "Замороженный TRX даёт голоса: один за один TRX. За голоса представители сети платят награду, её можно забирать раз в сутки": "Frozen TRX gives votes: one per TRX. Network representatives pay a reward for votes, it can be claimed once a day",
+  "Спрашиваю сеть о голосах": "Asking the network about votes",
+  "Голоса": "Votes",
+  "отдано {used} из {power}": "{used} of {power} cast",
+  "Награда": "Reward",
+  "ваших голосов: {n}": "your votes: {n}",
+  "голосов: {n}": "votes: {n}",
+  "Отдать все голоса": "Give all votes",
+  "В Testnet награда не настоящая, как и монеты": "On Testnet the reward is not real, like the coins"
 }
