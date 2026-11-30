@@ -177,6 +177,8 @@ impl Render for WalletWindow {
         #[cfg(debug_assertions)]
         let started = std::time::Instant::now();
         let on_wallet = matches!(self.page, Page::Wallet);
+        // сводке, как и странице сети, нужна вся ширина
+        let wide = on_wallet || matches!(self.page, Page::Overview);
         if matches!(self.state, State::Locked) {
             self.ensure_unlock(window, cx);
         }
@@ -223,6 +225,7 @@ impl Render for WalletWindow {
                     Page::Create(form) => self.create_page(form, cx),
                     Page::Seed(view) => self.seed_page(view, cx),
                     Page::Guide => self.guide_page(cx),
+                    Page::Overview => self.overview_page(cx),
                     Page::Transfer(form) => self.transfer_page(form, cx),
                 };
                 h_flex()
@@ -235,7 +238,7 @@ impl Render for WalletWindow {
                             div()
                                 .w_full()
                                 // странице сети нужна вся ширина: таблица адресов и граф
-                                .when(!on_wallet, |d| d.max_w(px(960.)))
+                                .when(!wide, |d| d.max_w(px(960.)))
                                 .h_full()
                                 .child(page),
                         ),
@@ -270,6 +273,8 @@ impl Render for WalletWindow {
             }))
             .on_action(cx.listener(|this, _: &NextSection, w, cx| this.step_section(w, cx)))
             .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))
+            .on_action(cx.listener(|this, _: &Search, w, cx| this.toggle_search(w, cx)))
+            .on_action(cx.listener(|this, _: &Overview, _, cx| this.open_overview(cx)))
             .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {
                 this.set_testnet(!this.config.testnet, cx)
             }))
@@ -295,6 +300,11 @@ impl Render for WalletWindow {
                             .bg(theme.warning),
                     )
                 },
+            )
+            .children(
+                matches!(self.state, State::Ready)
+                    .then(|| self.search_overlay(cx))
+                    .flatten(),
             )
             .when_some(self.toast.clone(), |d, (text, id)| {
                 d.child(

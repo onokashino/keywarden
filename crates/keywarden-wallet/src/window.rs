@@ -31,6 +31,8 @@ actions!(
         Refresh,
         CopyAddress,
         OpenSettings,
+        Search,
+        Overview,
         NewWallet,
         ToggleBalances,
         ShowSeed,
@@ -60,6 +62,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-r", Refresh, Some(CONTEXT)),
         KeyBinding::new("ctrl-c", CopyAddress, Some(CONTEXT)),
         KeyBinding::new("ctrl-,", OpenSettings, Some(CONTEXT)),
+        KeyBinding::new("ctrl-k", Search, Some(CONTEXT)),
+        KeyBinding::new("ctrl-k", Search, Some("WalletForm")),
+        KeyBinding::new("ctrl-shift-a", Overview, Some(CONTEXT)),
+        KeyBinding::new("up", PrevNetwork, Some("WalletForm")),
+        KeyBinding::new("down", NextNetwork, Some("WalletForm")),
         KeyBinding::new("ctrl-n", NewWallet, Some(CONTEXT)),
         KeyBinding::new("ctrl-h", ToggleBalances, Some(CONTEXT)),
         KeyBinding::new("ctrl-shift-r", ShowSeed, Some(CONTEXT)),
@@ -125,6 +132,8 @@ pub(crate) enum Page {
     Create(Create),
     Seed(SeedView),
     Guide,
+    /// сводка по всем кошелькам
+    Overview,
     Transfer(TransferForm),
 }
 
@@ -201,6 +210,13 @@ pub struct WalletWindow {
     /// курсы монет: в каких деньгах, сами цены и когда спрашивали
     pub(crate) rates: Option<(String, crate::rates::Rates, std::time::Instant)>,
     pub(crate) rates_loading: bool,
+    /// балансы кошельков, которые уже открывали (кошелёк и режим сети -> сеть -> сумма):
+    /// для сводки, только в памяти
+    pub(crate) seen:
+        std::collections::HashMap<(String, bool), std::collections::HashMap<Coin, u128>>,
+    /// поиск по всему кошельку: поле ввода и выбранная строка
+    pub(crate) search: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(crate) search_at: usize,
     pub(crate) refreshed: std::time::Instant,
     /// время последнего ответа сети, «14:03»
     pub(crate) updated: Option<String>,
@@ -271,6 +287,9 @@ impl WalletWindow {
             rotated: std::time::Instant::now(),
             rates: None,
             rates_loading: false,
+            seen: Default::default(),
+            search: None,
+            search_at: 0,
             refreshed: std::time::Instant::now(),
             updated: None,
             focus: cx.focus_handle(),
@@ -766,6 +785,9 @@ impl WalletWindow {
                     n.activity = None;
                     n.tokens = None;
                 }
+                if let Ok(f) = &found {
+                    this.note_balance(coin, f.units);
+                }
                 if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {
                         Ok(f) => Balance::Ready(f),
@@ -1004,6 +1026,10 @@ impl WalletWindow {
     }
 
     pub(crate) fn step_network(&mut self, by: isize, cx: &mut Context<Self>) {
+        // в открытом поиске стрелки двигают выбор в его списке
+        if self.search_step(by, cx) || !matches!(self.page, Page::Wallet) {
+            return;
+        }
         // стрелки ходят в том же порядке, в каком карточки стоят на главной: с монетами впереди
         let mut order: Vec<&Network> = self.networks.iter().collect();
         order.sort_by_key(|n| !matches!(&n.balance, Balance::Ready(f) if f.units > 0));
@@ -1072,6 +1098,10 @@ impl WalletWindow {
 
     /// Вернуться к кошельку из настроек, мастера или показа фразы.
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
+        // Esc сначала закрывает поиск
+        if self.search.take().is_some() {
+            return cx.notify();
+        }
         self.page = Page::Wallet;
         cx.notify();
     }

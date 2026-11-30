@@ -52,7 +52,7 @@ fn line_icon(name: &str, size: f32, color: Hsla) -> Svg {
 }
 
 /// Плитка со значком кошелька в его цвете.
-fn wallet_tile(look: &Look, size: f32, active: bool) -> Div {
+pub(crate) fn wallet_tile(look: &Look, size: f32, active: bool) -> Div {
     let color: Hsla = rgb(COLORS[look.color]).into();
     div()
         .size(px(size))
@@ -155,6 +155,20 @@ impl WalletWindow {
                     .icon(IconName::Plus)
                     .tooltip(tr!("Новый кошелёк"))
                     .on_click(cx.listener(|this, _, w, cx| this.open_create(Mode::New, w, cx))),
+            )
+            .child(
+                Button::new("overview")
+                    .ghost()
+                    .icon(IconName::List)
+                    .tooltip(tr!("Все кошельки"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_overview(cx))),
+            )
+            .child(
+                Button::new("search")
+                    .ghost()
+                    .icon(IconName::Search)
+                    .tooltip(tr!("Поиск: Ctrl+K"))
+                    .on_click(cx.listener(|this, _, w, cx| this.toggle_search(w, cx))),
             )
             .child(div().w(px(24.)).h(px(1.)).flex_shrink_0().bg(theme.border))
             .child(

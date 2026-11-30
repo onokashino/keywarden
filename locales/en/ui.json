@@ -871,5 +871,14 @@
   "Сохранить в CSV": "Save as CSV",
   "Сохранять нечего: история пуста": "Nothing to save: the history is empty",
   "Сохранено: {path}": "Saved: {path}",
-  "Файл не записан: {e}": "The file was not written: {e}"
+  "Файл не записан: {e}": "The file was not written: {e}",
+  "Балансы в Testnet": "Testnet balances",
+  "Балансы по сетям, без токенов": "Balances by network, tokens not counted",
+  "Все кошельки": "All wallets",
+  "Кошелёк, сеть, адрес, метка или адресат": "Wallet, network, address, label or recipient",
+  "Поиск: Ctrl+K": "Search: Ctrl+K",
+  "Что кошелёк узнал, пока вы их открывали. Точка: сеть ещё не спрашивалась. Нажатие открывает кошелёк": "What the wallet learned while you had them open. A dot: the network has not been asked yet. Click opens the wallet",
+  "адресат": "recipient",
+  "кошелёк": "wallet",
+  "↑↓ выбор · Enter открыть · Esc закрыть": "↑↓ move · Enter open · Esc close"
 }
