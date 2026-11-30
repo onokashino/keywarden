@@ -21,10 +21,10 @@ main() {
   # a terminal that is not UTF-8 would show boxes instead of marks and Cyrillic
   case "$(locale charmap 2>/dev/null || printf '%s' "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}")" in
     *[Uu][Tt][Ff]-8*|*[Uu][Tt][Ff]8*) ;;
-    *) OKM='+' BADM='x' DIA='*'; SPIN=; [ -n "${KEYWARDEN_LANG:-}" ] || lang=en ;;
+    *) OKM='+' BADM='x' DIA='*'; SPIN=; PTR='>' ON='[x]' OFF='[ ]' KEYS='up/down'; [ -n "${KEYWARDEN_LANG:-}" ] || lang=en ;;
   esac
   switch_lang; switch_lang
-  said=; tmp=
+  said=; tmp=; tty_saved=
   trap 'on_exit $?' EXIT
   trap 'said=1; exit 130' INT TERM
   base=${KEYWARDEN_MIRROR:-https://github.com/$repo/releases/download}
@@ -63,6 +63,11 @@ main() {
   # questions only when a person is at the terminal; the script itself may be coming from a pipe
   talk=
   if [ -t 1 ] && [ -z "${KEYWARDEN_YES:-}" ] && (exec < /dev/tty) 2>/dev/null; then talk=1; fi
+  # arrow-key menus need a real terminal with colors; otherwise the plain letter prompts stay
+  fancy=
+  if [ -n "$talk" ] && [ -n "$E" ] && [ "${TERM:-dumb}" != dumb ] && [ -z "${KEYWARDEN_PLAIN:-}" ] \
+    && command -v stty >/dev/null 2>&1 && command -v dd >/dev/null 2>&1 && command -v od >/dev/null 2>&1 \
+    && stty -g < /dev/tty >/dev/null 2>&1; then fancy=1; fi
   have=
   [ ! -x "$bin/kw" ] || have=$("$bin/kw" --version 2>/dev/null | awk '{ print $NF }')
   if [ -n "$have" ]; then
@@ -70,9 +75,16 @@ main() {
     if [ -n "$talk" ]; then menu; fi
   elif [ -n "$talk" ]; then
     while :; do
-      printf '  %s ' "$(m '%sEnter%s installs everything, %sc%s lets you choose the parts, %sl%s: %s' "$B" "$N" "$B" "$N" "$B" "$N" "$other")"
-      read -r a < /dev/tty || a=
-      case "$a" in l|L) switch_lang ;; c|C) choose_parts; break ;; *) break ;; esac
+      if [ -n "$fancy" ]; then
+        pick "$(m 'Install Keywarden %s?' "$tag")" i "$(m 'install everything')" \
+          c "$(m 'choose the optional parts')" \
+          l "$other" q "$(m 'cancel')"
+        a=$picked
+      else
+        printf '  %s ' "$(m '%sEnter%s installs everything, %sc%s lets you choose the parts, %sl%s: %s' "$B" "$N" "$B" "$N" "$B" "$N" "$other")"
+        read -r a < /dev/tty || a=
+      fi
+      case "$a" in l|L) switch_lang ;; c|C) choose_parts; break ;; q|Q) said=1; exit 0 ;; *) break ;; esac
     done
   fi
   export KEYWARDEN_LANG="$lang"
@@ -209,8 +221,18 @@ ru() {
     'fix all of the above') printf '%s' 'исправить всё перечисленное' ;;
     'reinstall %s') printf '%s' 'переустановить %s' ;;
     'update to %s') printf '%s' 'обновить до %s' ;;
-    'choose the optional parts (browser link, SSH agent, desktop integration)') printf '%s' 'выбрать дополнительные части (связь с браузером, SSH-агент, интеграция с рабочим столом)' ;;
     'nothing') printf '%s' 'ничего' ;;
+    'choose the optional parts') printf '%s' 'выбрать дополнительные части' ;;
+    'cancel') printf '%s' 'отмена' ;;
+    'Install Keywarden %s?') printf '%s' 'Установить Keywarden %s?' ;;
+    'install everything') printf '%s' 'установить всё' ;;
+    'Optional parts') printf '%s' 'Дополнительные части' ;;
+    '%s move, Enter confirm') printf '%s' '%s выбор, Enter подтвердить' ;;
+    '%s move, Space mark, Enter confirm') printf '%s' '%s выбор, пробел отметить, Enter подтвердить' ;;
+    'Browser link: the extension reaches Keywarden') printf '%s' 'Связь с браузером: расширение видит Keywarden' ;;
+    'SSH agent for all programs: ssh, git and IDEs see the keys in your vault') printf '%s' 'SSH-агент для всех программ: ssh, git и IDE видят ключи из базы' ;;
+    'niri: shortcuts for the launcher, your config is backed up first') printf '%s' 'niri: клавиши для лаунчера, сначала делается копия конфига' ;;
+    'Noctalia: follow the shell colors') printf '%s' 'Noctalia: брать цвета оболочки' ;;
     'Browser link, so the extension can reach Keywarden?') printf '%s' 'Связь с браузером, чтобы расширение видело Keywarden?' ;;
     'SSH agent for all programs (ssh, git and IDEs see the keys in your vault)?') printf '%s' 'SSH-агент для всех программ (ssh, git и IDE видят ключи из базы)?' ;;
     'niri: shortcuts for the launcher (your config is backed up first)?') printf '%s' 'niri: клавиши для лаунчера (сначала делается копия конфига)?' ;;
@@ -259,6 +281,7 @@ diagnose() {
 
 # Leaves no temporary files; a stop nobody explained gets one plain line instead of silence.
 on_exit() {
+  raw_off
   [ -z "$tmp" ] || rm -rf "$tmp"
   [ "$1" = 0 ] || [ -n "$said" ] || printf '  %s%s %s%s\n' "$Y" "$BADM" "$(m 'the installer stopped on an unexpected error. Please report it with the lines above: %s' "https://github.com/$repo/issues")" "$N" >&2
 }
@@ -277,7 +300,7 @@ fix() {
 
 # Returns to install or update; exits when the choice needs no download.
 menu() {
-  printf '\n  %s\n' "$(m 'What to do?')"
+  set --
   n=0
   for p in $problems; do
     n=$((n + 1))
@@ -287,16 +310,17 @@ menu() {
       service) t=$(m 'start the background service and enable it') ;;
       browser) t=$(m 'register the browser link again') ;;
     esac
-    printf '    %s%s)%s %s\n' "$B" "$n" "$N" "$t"
+    set -- "$@" "$n" "$t"
   done
-  [ "$n" -lt 2 ] || printf '    %sa)%s %s\n' "$B" "$N" "$(m 'fix all of the above')"
-  if [ "v$have" = "$tag" ]; then printf '    %sr)%s %s\n' "$B" "$N" "$(m 'reinstall %s' "$tag")"
-  else printf '    %su)%s %s\n' "$B" "$N" "$(m 'update to %s' "$tag")"; fi
-  printf '    %sc)%s %s\n' "$B" "$N" "$(m 'choose the optional parts (browser link, SSH agent, desktop integration)')"
-  printf '    %sl)%s %s\n' "$B" "$N" "$other"
-  printf '    %sq)%s %s\n  > ' "$B" "$N" "$(m 'nothing')"
-  read -r a < /dev/tty || a=q
-  echo
+  [ "$n" -lt 2 ] || set -- "$@" a "$(m 'fix all of the above')"
+  if [ "v$have" = "$tag" ]; then set -- "$@" r "$(m 'reinstall %s' "$tag")"
+  else set -- "$@" u "$(m 'update to %s' "$tag")"; fi
+  set -- "$@" c "$(m 'choose the optional parts')" l "$other" q "$(m 'nothing')"
+  # nothing is broken and nothing is new: Enter leaves everything as it is
+  pick_last=
+  [ "$n" -gt 0 ] || [ "v$have" != "$tag" ] || pick_last=1
+  pick "$(m 'What to do?')" "$@"
+  a=$picked
   case "$a" in
     l|L) switch_lang; echo; diagnose; menu; return 0 ;;
     u|U|r|R) return 0 ;;
@@ -312,6 +336,145 @@ menu() {
   exit 0
 }
 
+# The terminal hands over keys one by one, without echo; raw_off puts it back (also on exit).
+raw_on() {
+  tty_saved=$(stty -g < /dev/tty)
+  stty -icanon -echo min 1 time 0 < /dev/tty
+  # no cursor and no line wrapping while a list is on screen: a wrapped line would break redrawing
+  printf '%s[?25l%s[?7l' "$E" "$E"
+}
+raw_off() {
+  [ -n "${tty_saved:-}" ] || return 0
+  stty "$tty_saved" < /dev/tty 2>/dev/null || true
+  tty_saved=
+  printf '%s[?25h%s[?7h' "$E" "$E"
+}
+
+# One key from the terminal into $k: up, down, enter, space, esc or the character itself.
+key() {
+  k=$(dd bs=1 count=1 2>/dev/null < /dev/tty | od -An -tx1 | tr -d ' \n')
+  case "$k" in
+    1b)
+      # an arrow is ESC [ A; a lone ESC has nothing after it
+      stty min 0 time 1 < /dev/tty
+      k=$(dd bs=1 count=2 2>/dev/null < /dev/tty | od -An -tx1 | tr -d ' \n')
+      stty min 1 time 0 < /dev/tty
+      case "$k" in 5b41|4f41) k=up ;; 5b42|4f42) k=down ;; *) k=esc ;; esac ;;
+    0a|0d) k=enter ;;
+    20) k=space ;;
+    ''|03|04) k=esc ;;
+    [2-7][0-9a-f]) k=$(printf "\\$(printf '%03o' "0x$k")") ;;
+    *) k=other ;;
+  esac
+}
+
+# A list to choose one line from: pick 'Question' key1 'Label 1' key2 'Label 2' ...
+# Arrows or j/k move, Enter confirms, a key of an option picks it at once, Esc picks the last
+# option (callers put the harmless one there). The answer is in $picked.
+pick() {
+  p_q=$1; shift
+  p_n=$(($# / 2)); p_at=1
+  # pick_last=1 before the call: the cursor starts on the last option
+  [ -z "${pick_last:-}" ] || p_at=$p_n
+  pick_last=
+  if [ -z "$fancy" ]; then
+    printf '\n  %s\n' "$p_q"
+    p_i=1
+    while [ "$p_i" -le "$p_n" ]; do
+      eval "p_k=\${$((p_i * 2 - 1))}; p_l=\${$((p_i * 2))}"
+      printf '    %s%s)%s %s\n' "$B" "$p_k" "$N" "$p_l"
+      p_i=$((p_i + 1))
+    done
+    printf '  > '
+    read -r p_a < /dev/tty || p_a=
+    echo
+    eval "picked=\${$((p_n * 2 - 1))}"
+    p_a=$(printf '%s' "$p_a" | tr 'A-Z' 'a-z')
+    p_i=1
+    while [ "$p_i" -le "$p_n" ]; do
+      eval "p_k=\${$((p_i * 2 - 1))}"
+      [ "$p_k" != "$p_a" ] || picked=$p_k
+      p_i=$((p_i + 1))
+    done
+    return 0
+  fi
+  raw_on
+  printf '\n  %s%s%s\n' "$B" "$p_q" "$N"
+  p_first=1
+  while :; do
+    [ -n "$p_first" ] || printf '%s[%sA' "$E" "$((p_n + 1))"
+    p_first=
+    p_i=1
+    while [ "$p_i" -le "$p_n" ]; do
+      eval "p_l=\${$((p_i * 2))}"
+      if [ "$p_i" -eq "$p_at" ]; then printf '%s[2K  %s%s%s %s%s%s\n' "$E" "$V$B" "$PTR" "$N" "$B" "$p_l" "$N"
+      else printf '%s[2K    %s\n' "$E" "$p_l"; fi
+      p_i=$((p_i + 1))
+    done
+    printf '%s[2K  %s%s%s\n' "$E" "$D" "$(m '%s move, Enter confirm' "$KEYS")" "$N"
+    key
+    case "$k" in
+      up|k) p_at=$((p_at - 1)); [ "$p_at" -ge 1 ] || p_at=$p_n ;;
+      down|j) p_at=$((p_at + 1)); [ "$p_at" -le "$p_n" ] || p_at=1 ;;
+      enter|space) break ;;
+      esc) p_at=$p_n; break ;;
+      *)
+        p_i=1; p_hit=
+        while [ "$p_i" -le "$p_n" ]; do
+          eval "p_k=\${$((p_i * 2 - 1))}"
+          [ "$p_k" != "$k" ] || { p_at=$p_i; p_hit=1; }
+          p_i=$((p_i + 1))
+        done
+        [ -z "$p_hit" ] || break ;;
+    esac
+  done
+  raw_off
+  eval "picked=\${$((p_at * 2 - 1))}; p_l=\${$((p_at * 2))}"
+  # the list folds into one line with the answer
+  printf '%s[%sA%s[J  %s%s%s %s %s%s%s\n' "$E" "$((p_n + 2))" "$E" "$V" "$DIA" "$N" "$p_q" "$D" "$p_l" "$N"
+}
+
+# A list with marks: multi 'Question' key1 'Label 1' 1 key2 'Label 2' 0 ... (1: marked at first).
+# Space marks, Enter confirms. The marked keys go to $picked, separated by spaces.
+multi() {
+  p_q=$1; shift
+  p_n=$(($# / 3)); p_at=1
+  p_i=1
+  while [ "$p_i" -le "$p_n" ]; do eval "p_on_$p_i=\${$((p_i * 3))}"; p_i=$((p_i + 1)); done
+  raw_on
+  printf '\n  %s%s%s\n' "$B" "$p_q" "$N"
+  p_first=1
+  while :; do
+    [ -n "$p_first" ] || printf '%s[%sA' "$E" "$((p_n + 1))"
+    p_first=
+    p_i=1
+    while [ "$p_i" -le "$p_n" ]; do
+      eval "p_l=\${$((p_i * 3 - 1))}; p_on=\$p_on_$p_i"
+      if [ "$p_on" = 1 ]; then p_m="$G$ON$N"; else p_m="$D$OFF$N"; fi
+      if [ "$p_i" -eq "$p_at" ]; then printf '%s[2K  %s%s%s %s %s%s%s\n' "$E" "$V$B" "$PTR" "$N" "$p_m" "$B" "$p_l" "$N"
+      else printf '%s[2K    %s %s\n' "$E" "$p_m" "$p_l"; fi
+      p_i=$((p_i + 1))
+    done
+    printf '%s[2K  %s%s%s\n' "$E" "$D" "$(m '%s move, Space mark, Enter confirm' "$KEYS")" "$N"
+    key
+    case "$k" in
+      up|k) p_at=$((p_at - 1)); [ "$p_at" -ge 1 ] || p_at=$p_n ;;
+      down|j) p_at=$((p_at + 1)); [ "$p_at" -le "$p_n" ] || p_at=1 ;;
+      space) eval "p_on=\$p_on_$p_at"; eval "p_on_$p_at=$((1 - p_on))" ;;
+      enter|esc) break ;;
+    esac
+  done
+  raw_off
+  picked=; p_names=
+  p_i=1
+  while [ "$p_i" -le "$p_n" ]; do
+    eval "p_k=\${$((p_i * 3 - 2))}; p_on=\$p_on_$p_i"
+    [ "$p_on" != 1 ] || { picked="$picked $p_k"; p_names="$p_names $p_k"; }
+    p_i=$((p_i + 1))
+  done
+  printf '%s[%sA%s[J  %s%s%s %s %s%s%s\n\n' "$E" "$((p_n + 2))" "$E" "$V" "$DIA" "$N" "$p_q" "$D" "${p_names:- -}" "$N"
+}
+
 agree() {
   printf '  %s [%s] ' "$1" "$2"
   read -r a < /dev/tty || a=
@@ -320,6 +483,17 @@ agree() {
 }
 
 choose_parts() {
+  if [ -n "$fancy" ]; then
+    set -- browser "$(m 'Browser link: the extension reaches Keywarden')" 1 \
+      ssh "$(m 'SSH agent for all programs: ssh, git and IDEs see the keys in your vault')" 0
+    if [ "$target" = linux-x86_64 ]; then
+      ! command -v niri >/dev/null 2>&1 || set -- "$@" niri "$(m 'niri: shortcuts for the launcher, your config is backed up first')" 1
+      [ ! -f "${XDG_CONFIG_HOME:-$HOME/.config}/noctalia/config.toml" ] || set -- "$@" noctalia "$(m 'Noctalia: follow the shell colors')" 1
+    fi
+    multi "$(m 'Optional parts')" "$@"
+    KEYWARDEN_PARTS=$picked
+    return 0
+  fi
   KEYWARDEN_PARTS=
   ! agree "$(m 'Browser link, so the extension can reach Keywarden?')" "Y/n" || KEYWARDEN_PARTS="$KEYWARDEN_PARTS browser"
   ! agree "$(m 'SSH agent for all programs (ssh, git and IDEs see the keys in your vault)?')" "y/N" || KEYWARDEN_PARTS="$KEYWARDEN_PARTS ssh"
@@ -340,7 +514,7 @@ if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then
 else
   E="" G="" Y="" V="" D="" B="" N=""
 fi
-OKM='✓' BADM='✗' DIA='◆' SPIN=1
+OKM='✓' BADM='✗' DIA='◆' SPIN=1 PTR='❯' ON='◉' OFF='○' KEYS='↑↓'
 ok() { printf '  %s%s%s %s\n' "$G" "$OKM" "$N" "$*"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 bad() { printf '  %s%s%s %s\n' "$Y" "$BADM" "$N" "$*"; }
