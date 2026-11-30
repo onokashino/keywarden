@@ -33,8 +33,9 @@ pub(crate) struct SendForm {
     to: Entity<InputState>,
     amount: Entity<InputState>,
     auth: Entity<InputState>,
-    /// 0 за сутки, 1 за час, 2 в следующий блок
+    /// 0 за сутки, 1 за час, 2 в следующий блок, 3 своя ставка из поля `rate`
     speed: usize,
+    rate: Entity<InputState>,
     /// когда комиссии спрашивались последний раз, «14:03»
     rates_at: Option<String>,
     /// отправить всё, что есть
@@ -79,9 +80,11 @@ impl WalletWindow {
         let to = cx.new(|cx| InputState::new(window, cx).placeholder(tr!("Адрес получателя")));
         let amount = cx.new(|cx| InputState::new(window, cx).placeholder("0.001"));
         let auth = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let rate = cx.new(|cx| InputState::new(window, cx).placeholder("2.5"));
         // итог под формой пересчитывается по мере ввода
         let subs = vec![
             cx.subscribe(&to, |_, _, _: &InputEvent, cx| cx.notify()),
+            cx.subscribe(&rate, |_, _, _: &InputEvent, cx| cx.notify()),
             cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
                 if let (InputEvent::Change, Some(form)) = (ev, &mut this.send) {
                     form.all = false;
@@ -101,6 +104,7 @@ impl WalletWindow {
             amount,
             auth,
             speed: 1,
+            rate,
             rates_at: None,
             all: false,
             prepared: None,
@@ -198,13 +202,17 @@ impl WalletWindow {
                 Some(send::parse_amount(&amount)?)
             };
             let change = keys.script(1, prepared.change_index)?;
+            let rate = match prepared.rates.get(form.speed) {
+                Some(rate) => *rate,
+                None => send::own_rate(form.rate.read(cx).value().as_ref(), prepared.rates[2])?,
+            };
             let plan = send::plan(
                 &prepared.utxos,
                 keys.kind,
                 &to,
                 &change,
                 amount,
-                prepared.rates[form.speed],
+                rate,
                 send::dust(self.coin),
             )?;
             Ok((plan, to))
@@ -468,11 +476,12 @@ impl WalletWindow {
         let busy = matches!(form.stage, Stage::Busy(_) | Stage::NeedAuth(_));
         // на кнопках настоящая цена байта сейчас: она обновляется, пока форма открыта
         let speeds = [tr!("За сутки"), tr!("За час"), tr!("Следующий блок")];
-        let speed_items = speeds
+        let mut speed_items: Vec<_> = speeds
             .iter()
             .zip(prepared.rates)
             .map(|(name, rate)| (None, format!("{name} · {rate:.1}")))
             .collect();
+        speed_items.push((None, tr!("Своя").to_string()));
         let summary = match &planned {
             Some(Ok((plan, _))) => Some(format!(
                 "{} · {} · {}",
@@ -533,6 +542,9 @@ impl WalletWindow {
                             cx.notify();
                         },
                     )))
+                    .when(form.speed == 3, |d| {
+                        d.child(div().w(px(90.)).child(Input::new(&form.rate)))
+                    })
                     .child(div().text_xs().text_color(theme.muted_foreground).child(
                         match &form.rates_at {
                             Some(at) => {

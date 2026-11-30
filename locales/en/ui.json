@@ -777,5 +777,9 @@
   "найден на адресе": "found on address",
   "неизвестный": "unknown",
   "по этому адресу нет токена": "there is no token at this address",
-  "Этот токен уже в списке": "This token is already in the list"
+  "Этот токен уже в списке": "This token is already in the list",
+  "Своя": "Custom",
+  "укажите свою цену байта числом": "enter your rate per byte as a number",
+  "цена байта не меньше 1": "the rate per byte is at least 1",
+  "цена байта в 50 раз выше обычной: проверьте число": "the rate per byte is 50 times the usual: check the number"
 }

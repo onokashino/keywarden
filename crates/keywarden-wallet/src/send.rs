@@ -344,6 +344,23 @@ pub fn finalize(mut psbt: Psbt, kind: Script) -> Result<Transaction, String> {
     Ok(psbt.unsigned_tx)
 }
 
+/// Своя цена байта из поля. Ниже 1 сеть перевод не разнесёт; выше обычной в 50 раз это
+/// почти наверняка опечатка, и она стоила бы денег.
+pub fn own_rate(text: &str, next_block: f64) -> Result<f64, String> {
+    let rate: f64 = text
+        .trim()
+        .replace(',', ".")
+        .parse()
+        .map_err(|_| tr!("укажите свою цену байта числом"))?;
+    if !rate.is_finite() || rate < 1.0 {
+        return Err(tr!("цена байта не меньше 1").into());
+    }
+    if rate > next_block.max(1.0) * 50.0 {
+        return Err(tr!("цена байта в 50 раз выше обычной: проверьте число").into());
+    }
+    Ok(rate)
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Keys, Plan, Utxo, build, finalize, parse_amount, plan, recipient};
@@ -596,5 +613,16 @@ mod tests {
             ..p
         };
         assert!(build(&p, &k, to(), 0, &HashMap::from([(wrong.txid, foreign)])).is_err());
+    }
+
+    #[test]
+    fn own_rate_refuses_typos() {
+        use super::own_rate;
+        assert_eq!(own_rate(" 2,5 ", 3.0).unwrap(), 2.5);
+        assert!(own_rate("0.5", 3.0).is_err());
+        assert!(own_rate("abc", 3.0).is_err());
+        assert!(own_rate("151", 3.0).is_err());
+        assert_eq!(own_rate("150", 3.0).unwrap(), 150.0);
+        assert!(own_rate("inf", 3.0).is_err());
     }
 }
