@@ -752,5 +752,12 @@
   "Жёлтая трата взяла монеты с нескольких адресов: для наблюдателя они теперь один владелец": "A yellow spend took coins from several addresses: to an observer they now have one owner",
   "извне": "from outside",
   "остаток": "remainder",
-  "связала {n}": "linked {n}"
+  "связала {n}": "linked {n}",
+  "Последние операции с монетой сети и токенами. Нажатие копирует номер транзакции": "Latest operations with the network coin and tokens. Click copies the transaction ID",
+  "Последние операции с монетой сети. Переводы токенов сервер истории не отдаёт. Нажатие копирует номер транзакции": "Latest operations with the network coin. The history server does not report token transfers. Click copies the transaction ID",
+  "У этой сети нет открытого сервера истории": "This network has no open history server",
+  "кому": "to",
+  "не прошла": "failed",
+  "от": "from",
+  "комиссия за операцию": "operation fee"
 }

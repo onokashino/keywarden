@@ -713,9 +713,207 @@ impl WalletWindow {
         )
     }
 
-    /// У каких сетей есть история: её отдаёт сервер Electrum, а он по умолчанию у Bitcoin.
+    /// У каких сетей история собирается из транзакций и есть карта связей между адресами.
     pub(crate) fn has_history(&self, coin: Coin) -> bool {
-        // у Dogecoin сервер с жёстким лимитом запросов: история потребовала бы их десятки
-        matches!(coin, Coin::Btc | Coin::Ltc)
+        chains::many_addresses(coin)
+    }
+
+    /// Номер вкладки «История» у сетей со счетами: у TRON перед ней ещё «Ресурсы».
+    pub(crate) fn activity_tab(coin: Coin) -> Option<usize> {
+        match coin {
+            Coin::Tron => Some(4),
+            Coin::Eth | Coin::Bnb | Coin::Sol => Some(3),
+            _ => None,
+        }
+    }
+
+    /// Загрузить историю сети со счетами, если её ещё нет.
+    pub(crate) fn open_activity(&mut self, cx: &mut Context<Self>) {
+        let coin = self.coin;
+        let Some(n) = self.network(coin) else { return };
+        if matches!(n.activity, Some(Ok(_)))
+            || crate::activity::source(coin, self.config.testnet).is_none()
+        {
+            return;
+        }
+        let Balance::Ready(found) = &n.balance else {
+            return;
+        };
+        let addresses: Vec<String> = found.addresses.iter().map(|a| a.address.clone()).collect();
+        let (generation, test) = (n.generation, self.config.testnet);
+        let (tor, epoch) = (self.tor.clone(), self.epoch);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move {
+                    let mut all = vec![];
+                    for a in &addresses {
+                        all.extend(crate::activity::load(&*tor, coin, test, a)?);
+                    }
+                    all.sort_by_key(|m| std::cmp::Reverse(m.time));
+                    Ok(all)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                if let Some(n) = this
+                    .networks
+                    .iter_mut()
+                    .find(|n| n.coin == coin && n.generation == generation)
+                {
+                    n.activity = Some(loaded);
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    pub(crate) fn activity_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
+        let theme = cx.theme().clone();
+        let hint = if n.coin == Coin::Bnb {
+            tr!(
+                "Последние операции с монетой сети. Переводы токенов сервер истории не отдаёт. Нажатие копирует номер транзакции"
+            )
+        } else {
+            tr!("Последние операции с монетой сети и токенами. Нажатие копирует номер транзакции")
+        };
+        let panel = ui::panel(&theme).child(ui::section(tr!("История"), hint, &theme));
+        let note = |text: String, color: Hsla| {
+            div()
+                .px_4()
+                .py_3()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .text_sm()
+                .text_color(color)
+                .child(text)
+        };
+        let moves = match &n.activity {
+            Some(Ok(m)) if m.is_empty() => {
+                return panel.child(note(
+                    tr!("Операций пока не было").into(),
+                    theme.muted_foreground,
+                ));
+            }
+            Some(Ok(m)) => m.clone(),
+            Some(Err(e)) => return panel.child(note(e.clone(), theme.danger)),
+            None if crate::activity::source(n.coin, self.config.testnet).is_none() => {
+                return panel.child(note(
+                    tr!("У этой сети нет открытого сервера истории").into(),
+                    theme.muted_foreground,
+                ));
+            }
+            None if !matches!(n.balance, Balance::Ready(_)) => {
+                return panel.child(note(
+                    tr!("Сначала дождитесь баланса: по нему видно, что можно потратить").into(),
+                    theme.muted_foreground,
+                ));
+            }
+            None => {
+                return panel.child(note(
+                    tr!("Спрашиваю сеть о транзакциях").into(),
+                    theme.muted_foreground,
+                ));
+            }
+        };
+        let coin = n.coin;
+        panel.children(moves.into_iter().enumerate().map(|(ix, m)| {
+            let copy = m.txid.clone();
+            let came = m.delta >= 0;
+            let amount = if self.config.hide_balances {
+                format!("•••• {}", m.asset)
+            } else {
+                crate::activity::amount(m.delta.unsigned_abs(), m.decimals, &m.asset)
+            };
+            let date = chrono::DateTime::from_timestamp(m.time, 0)
+                .filter(|_| m.time > 0)
+                .map(|t| {
+                    t.with_timezone(&chrono::Local)
+                        .format("%d.%m.%Y %H:%M")
+                        .to_string()
+                })
+                .unwrap_or_default();
+            // свой кошелёк и сохранённый адресат называются по имени
+            let peer = self
+                .contacts
+                .iter()
+                .find(|c| c.net == coin.id() && c.address.eq_ignore_ascii_case(&m.peer))
+                .map(|c| c.name.clone())
+                .unwrap_or_else(|| short(&m.peer));
+            // у TRON операция без получателя: вызов контракта или заморозка, ушла комиссия
+            let fee_only = m.peer.is_empty() && coin == Coin::Tron;
+            let peer = if fee_only {
+                tr!("комиссия за операцию").to_string()
+            } else {
+                peer
+            };
+            let side = match (m.peer.is_empty(), came) {
+                (true, _) => "",
+                (false, true) => tr!("от"),
+                (false, false) => tr!("кому"),
+            };
+            h_flex()
+                .id(("move", ix))
+                .h(px(44.))
+                .flex_shrink_0()
+                .gap_3()
+                .px_4()
+                .border_t_1()
+                .border_color(theme.table_row_border)
+                .cursor_pointer()
+                .hover(|d| d.bg(theme.secondary.opacity(0.4)))
+                .child(
+                    div()
+                        .w(px(130.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(date),
+                )
+                .child(
+                    div()
+                        .w(px(64.))
+                        .flex_shrink_0()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(side),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .when(!fee_only, |d| d.font_family(theme.mono_font_family.clone()))
+                        .text_color(theme.muted_foreground)
+                        .child(peer),
+                )
+                .when(m.failed, |d| {
+                    d.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_xs()
+                            .text_color(theme.danger)
+                            .child(tr!("не прошла")),
+                    )
+                })
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(if came {
+                            theme.success
+                        } else {
+                            theme.foreground
+                        })
+                        .child(format!("{}{amount}", if came { "+" } else { "−" })),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                    this.flash(tr!("Номер перевода скопирован"), cx);
+                }))
+        }))
     }
 }

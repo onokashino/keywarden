@@ -1,4 +1,4 @@
-//! История операций Bitcoin и Litecoin и карта связей между адресами кошелька.
+//! История операций Bitcoin, Litecoin и Dogecoin и карта связей между адресами кошелька.
 //!
 //! История собирается из транзакций самого кошелька: сколько пришло на его адреса и сколько
 //! с них ушло. Карта связей показывает то же глазами постороннего наблюдателя: блокчейн
@@ -145,6 +145,29 @@ fn explorer(
 ) -> Result<Vec<Entry>, String> {
     let server = server.trim_end_matches('/');
     let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    if crate::btc::is_blockcypher(server) {
+        // один запрос на адрес: последние 50 транзакций сразу целиком
+        let mut txs: BTreeMap<String, (Transaction, i32)> = BTreeMap::new();
+        for a in found.addresses.iter().filter(|a| a.used) {
+            let url = format!("{server}/addrs/{}/full?limit=50&includeHex=true", a.address);
+            let reply = crate::chains::get_json(net, &a.address, &url)?;
+            for t in reply["txs"].as_array().ok_or_else(bad)? {
+                let (id, hex) = (t["hash"].as_str(), t["hex"].as_str());
+                let (Some(id), Some(hex)) = (id, hex) else {
+                    return Err(bad());
+                };
+                let tx = bitcoin::consensus::encode::deserialize_hex::<Transaction>(hex)
+                    .map_err(|_| bad())?;
+                if tx.compute_txid().to_string() != id {
+                    return Err(bad());
+                }
+                let height = t["block_height"].as_i64().unwrap_or(0).max(0) as i32;
+                txs.insert(id.to_string(), (tx, height));
+            }
+        }
+        let txs: Vec<_> = txs.into_values().collect();
+        return Ok(entries(&txs, scripts));
+    }
     let mut heights: BTreeMap<String, i32> = BTreeMap::new();
     for a in found.addresses.iter().filter(|a| a.used) {
         let url = format!("{server}/address/{}/txs", a.address);

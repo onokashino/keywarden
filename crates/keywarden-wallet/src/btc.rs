@@ -21,7 +21,7 @@ pub struct Prepared {
 }
 
 /// Блокчейн Dogecoin отдаёт BlockCypher: у него свой вид запросов и ответов.
-fn is_blockcypher(server: &str) -> bool {
+pub(crate) fn is_blockcypher(server: &str) -> bool {
     server.contains("blockcypher.com")
 }
 

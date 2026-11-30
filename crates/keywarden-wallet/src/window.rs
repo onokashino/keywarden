@@ -104,6 +104,8 @@ pub(crate) struct Network {
     pub progress: Arc<chains::Progress>,
     /// операции кошелька в этой сети; загружаются, когда открывают историю
     pub history: Option<Result<Vec<crate::history::Entry>, String>>,
+    /// то же у сетей со счетами: изменения баланса адресов
+    pub activity: Option<Result<Vec<crate::activity::Move>, String>>,
     /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
     pub generation: u64,
 }
@@ -438,6 +440,7 @@ impl WalletWindow {
                 balance: Balance::Waiting,
                 progress: Arc::default(),
                 history: None,
+                activity: None,
                 generation: 0,
             })
             .collect();
@@ -464,6 +467,7 @@ impl WalletWindow {
         n.solana.clear();
         n.balance = Balance::Waiting;
         n.history = None;
+        n.activity = None;
         n.generation += 1;
         let generation = n.generation;
         // у Solana каждый адрес это отдельный счёт: спрашиваем столько, сколько показываем
@@ -632,6 +636,7 @@ impl WalletWindow {
                 // после нового обхода история могла измениться: при следующем открытии спросим
                 if let Some(n) = this.network_mut(coin) {
                     n.history = None;
+                    n.activity = None;
                 }
                 if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {
@@ -647,6 +652,9 @@ impl WalletWindow {
                 if this.coin == coin && this.has_history(coin) && matches!(this.section, 1 | 3 | 4)
                 {
                     this.open_history(cx);
+                }
+                if this.coin == coin && Some(this.section) == Self::activity_tab(coin) {
+                    this.open_activity(cx);
                 }
                 cx.notify();
             });
@@ -751,11 +759,11 @@ impl WalletWindow {
         }
     }
 
-    /// Следующая вкладка страницы сети: у сетей с историей их пять, у TRON четыре (ресурсы).
+    /// Следующая вкладка страницы сети: у сетей с историей и связями их пять, у TRON тоже (ресурсы и история).
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = if self.has_history(self.coin) {
+        let count = if self.has_history(self.coin) || self.coin == Coin::Tron {
             5
-        } else if self.coin == Coin::Tron {
+        } else if Self::activity_tab(self.coin).is_some() {
             4
         } else {
             3
@@ -774,7 +782,9 @@ impl WalletWindow {
         if section == 1 && self.has_history(self.coin) {
             self.open_history(cx);
         }
-        if section > 2 && self.coin == Coin::Tron {
+        if Some(section) == Self::activity_tab(self.coin) {
+            self.open_activity(cx);
+        } else if section > 2 && self.coin == Coin::Tron {
             // форма при открытии спрашивает ресурсы сама; открытая спрашивает заново
             let fresh = self.acct.is_none();
             self.open_acct(window, cx);

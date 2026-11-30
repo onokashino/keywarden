@@ -5,6 +5,7 @@
 //! куда и сколько уходит.
 
 mod acctui;
+mod activity;
 mod advice;
 mod btc;
 mod chains;

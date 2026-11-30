@@ -993,6 +993,9 @@ impl WalletWindow {
             tabs.push((Some(IconName::RotateCcwClock), tr!("История").to_string()));
             tabs.push((Some(IconName::Globe), tr!("Связи").to_string()));
         }
+        if Self::activity_tab(coin).is_some() {
+            tabs.push((Some(IconName::RotateCcwClock), tr!("История").to_string()));
+        }
         let section = self.section.min(tabs.len() - 1);
         let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
         // колонка прокручивается: карточки не должны сжиматься под высоту окна
@@ -1015,6 +1018,9 @@ impl WalletWindow {
                         .when_some(faucet, |d, url| {
                             d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                         }),
+                    s if Some(s) == Self::activity_tab(coin) => {
+                        d.child(self.activity_panel(n, cx).flex_shrink_0())
+                    }
                     3 if coin == Coin::Tron => d.child(self.resources_panel(cx).flex_shrink_0()),
                     3 => d.child(self.history_panel(n, cx).flex_shrink_0()),
                     4 => d
