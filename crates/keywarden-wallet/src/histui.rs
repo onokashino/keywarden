@@ -312,9 +312,9 @@ impl WalletWindow {
     /// Холст двигается перетаскиванием. Жёлтая трата взяла монеты с нескольких адресов и тем
     /// связала их для наблюдателя.
     pub(crate) fn graph_panel(&self, n: &Network, cx: &mut Context<Self>) -> Option<Div> {
-        const COL: f32 = 236.;
+        const COL: f32 = 268.;
         const ROW: f32 = 52.;
-        const W: f32 = 184.;
+        const W: f32 = 212.;
         const H: f32 = 36.;
         const PAD: f32 = 20.;
         const VIEW: f32 = 520.;
@@ -465,11 +465,12 @@ impl WalletWindow {
                             .small()
                             .text_color(c),
                     )
-                    .child(div().flex_1().min_w_0().truncate().child(format!(
-                        "{} · {}",
-                        when(*height),
-                        short(txid)
-                    )))
+                    // у связавшей траты место занято пометкой: номер транзакции не пишем
+                    .child(div().flex_1().min_w_0().truncate().child(if *inputs > 1 {
+                        when(*height)
+                    } else {
+                        format!("{} · {}", when(*height), short(txid))
+                    }))
                     .when(*inputs > 1, |d| {
                         d.child(
                             div()
