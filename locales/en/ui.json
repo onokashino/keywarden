@@ -920,5 +920,10 @@
   "Через THORChain: без регистрации, монеты приходят на ваш же адрес в другой сети. Перевод показывает и подписывает Keywarden": "Through THORChain: no sign-up, the coins arrive at your own address in the other network. Keywarden shows and signs the transfer",
   "если курс упадёт ниже, обмен не состоится и монеты вернутся": "if the rate falls below this, the swap does not happen and the coins come back",
   "обмен сейчас невозможен: {reason}": "the swap is not possible now: {reason}",
-  "пометка обмена слишком длинная": "the swap memo is too long"
+  "пометка обмена слишком длинная": "the swap memo is too long",
+  "Журнал кошелька": "Wallet journal",
+  "Запросы и события, строк: {n}. Адреса и номера сокращены, секретов здесь нет": "Requests and events, lines: {n}. Addresses and IDs are shortened, there are no secrets here",
+  "Только ошибки": "Errors only",
+  "Пока тихо": "Quiet so far",
+  "Журнал: Ctrl+L": "Journal: Ctrl+L"
 }

@@ -28,8 +28,24 @@ impl CallError {
 
 pub type CallResult = Result<Response, CallError>;
 
+/// Наблюдатель за запросами к демону: название запроса, ошибка (если была) и сколько шло.
+/// Содержимое запросов и ответов ему не передаётся: там бывают пароли и ключи.
+type Observer = fn(&'static str, Option<&str>, std::time::Duration);
+static OBSERVER: std::sync::OnceLock<Observer> = std::sync::OnceLock::new();
+
+/// Включить наблюдение (журнал приложения). Действует первый вызов.
+pub fn observe(f: Observer) {
+    let _ = OBSERVER.set(f);
+}
+
 pub fn blocking(req: &Request) -> CallResult {
-    classify(ipc::call(req))
+    let started = std::time::Instant::now();
+    let res = classify(ipc::call(req));
+    if let Some(f) = OBSERVER.get() {
+        let error = res.as_ref().err().map(|e| e.message());
+        f(req.name(), error.as_deref(), started.elapsed());
+    }
+    res
 }
 
 /// Запрос к демону другой базы (лаунчер ищет по всем открытым).

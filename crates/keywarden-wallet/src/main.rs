@@ -17,6 +17,7 @@ mod evmui;
 mod guide;
 mod history;
 mod histui;
+mod journal;
 mod network;
 mod overview;
 mod rates;
@@ -42,12 +43,33 @@ use keywarden_kit::{assets, theme};
 
 fn main() {
     keywarden_core::platform::no_core_dumps();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "warn".into()),
-        )
-        .with_writer(std::io::stderr)
-        .init();
+    {
+        use tracing_subscriber::Layer as _;
+        use tracing_subscriber::layer::SubscriberExt as _;
+        use tracing_subscriber::util::SubscriberInitExt as _;
+        // в терминал идёт то, что просили через RUST_LOG; в журнал кошелька всё своё
+        let terminal = tracing_subscriber::fmt::layer()
+            .with_writer(std::io::stderr)
+            .with_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "warn".into()),
+            );
+        tracing_subscriber::registry()
+            .with(terminal)
+            .with(journal::Layer)
+            .init();
+    }
+    // обращения к Keywarden тоже видны в журнале: только название запроса и итог
+    keywarden_kit::client::observe(|name, error, took| {
+        let ms = took.as_millis();
+        match error {
+            None => journal::note(journal::Level::Info, format!("Keywarden: {name} · {ms} ms")),
+            Some(e) => journal::note(
+                journal::Level::Warn,
+                format!("Keywarden: {name} · {ms} ms · {e}"),
+            ),
+        }
+    });
     // у библиотек TLS включены разные наборы возможностей: без явного выбора rustls паникует
     let _ = rustls::crypto::ring::default_provider().install_default();
     // --probe СЕТЬ XPUB|АДРЕС [--test] [--server АДРЕС]: спросить баланс без окна и ключей
@@ -64,11 +86,21 @@ fn main() {
         gpui_kit::component::set_locale(keywarden_core::i18n::current());
         theme::init(cx);
         window::bind_keys(cx);
-        open_window(shell::options(cx), cx, |_, cx| {
+        let main = open_window(shell::options(cx), cx, |_, cx| {
             cx.new(window::WalletWindow::new)
         })
         .expect("не удалось открыть окно");
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // окно журнала кошелёк не держит: он закрывается вместе с главным окном
+        cx.on_window_closed(move |cx, _| {
+            if !cx
+                .windows()
+                .iter()
+                .any(|w| w.window_id() == main.0.window_id())
+            {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     config::Config::flush();

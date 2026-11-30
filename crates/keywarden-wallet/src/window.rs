@@ -33,6 +33,7 @@ actions!(
         OpenSettings,
         Search,
         Overview,
+        OpenJournal,
         NewWallet,
         ToggleBalances,
         ShowSeed,
@@ -65,6 +66,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-k", Search, Some(CONTEXT)),
         KeyBinding::new("ctrl-k", Search, Some("WalletForm")),
         KeyBinding::new("ctrl-shift-a", Overview, Some(CONTEXT)),
+        KeyBinding::new("ctrl-l", OpenJournal, Some(CONTEXT)),
+        KeyBinding::new("ctrl-l", OpenJournal, Some("WalletForm")),
         KeyBinding::new("up", PrevNetwork, Some("WalletForm")),
         KeyBinding::new("down", NextNetwork, Some("WalletForm")),
         KeyBinding::new("ctrl-n", NewWallet, Some(CONTEXT)),
@@ -219,6 +222,8 @@ pub struct WalletWindow {
     /// поиск по всему кошельку: поле ввода и выбранная строка
     pub(crate) search: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) search_at: usize,
+    /// окно журнала, если открыто
+    pub(crate) journal: Option<AnyWindowHandle>,
     pub(crate) refreshed: std::time::Instant,
     /// время последнего ответа сети, «14:03»
     pub(crate) updated: Option<String>,
@@ -293,6 +298,7 @@ impl WalletWindow {
             seen: Default::default(),
             search: None,
             search_at: 0,
+            journal: None,
             refreshed: std::time::Instant::now(),
             updated: None,
             focus: cx.focus_handle(),
@@ -1103,6 +1109,23 @@ impl WalletWindow {
     }
 
     /// Вернуться к кошельку из настроек, мастера или показа фразы.
+    /// Открыть окно журнала или показать уже открытое.
+    pub(crate) fn open_journal(&mut self, cx: &mut Context<Self>) {
+        if let Some(handle) = self.journal
+            && handle
+                .update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        {
+            return;
+        }
+        match gpui_kit::open_window(crate::journal::options(cx), cx, |_, cx| {
+            cx.new(crate::journal::JournalWindow::new)
+        }) {
+            Ok((handle, _)) => self.journal = Some(handle),
+            Err(e) => tracing::warn!("окно журнала не открылось: {e}"),
+        }
+    }
+
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
         // Esc сначала закрывает поиск
         if self.search.take().is_some() {

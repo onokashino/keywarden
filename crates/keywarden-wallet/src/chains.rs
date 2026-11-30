@@ -367,7 +367,20 @@ fn attempt_text(
     let mut last = unexpected();
     for n in 0..TRIES {
         let agent = agents(&format!("{key}#{n}")).ok_or(tr!("нет связи через Tor"))?;
-        match request(&agent) {
+        let started = std::time::Instant::now();
+        let reply = request(&agent);
+        // журнал: куда ходили и чем кончилось; сам запрос и ответ в него не пишутся
+        match &reply {
+            Ok(r) => crate::journal::request("→", r.get_url(), started, Ok(())),
+            Err(ureq::Error::Status(code, r)) => {
+                crate::journal::request("→", r.get_url(), started, Err(&format!("HTTP {code}")))
+            }
+            Err(e) => crate::journal::note(
+                crate::journal::Level::Error,
+                format!("no reply · {} ms · {e}", started.elapsed().as_millis()),
+            ),
+        }
+        match reply {
             Ok(r) => return r.into_string().map_err(|e| e.to_string()),
             Err(ureq::Error::Status(code, _)) if !matches!(code, 403 | 429 | 500..=599) => {
                 return Err(tr!("сервер ответил ошибкой {code}", code = code));
@@ -407,10 +420,15 @@ pub fn get_json_any(net: &dyn Net, key: &str, url: &str) -> Result<Value, String
     let agent = net
         .agent(circuit(key, url))
         .ok_or(tr!("нет связи через Tor"))?;
+    let started = std::time::Instant::now();
     let reply = match agent.get(url).call() {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
-        Err(e) => return Err(http_error(e)),
+        Err(e) => {
+            crate::journal::request("→", url, started, Err(&e.to_string()));
+            return Err(http_error(e));
+        }
     };
+    crate::journal::request("→", url, started, Ok(()));
     reply.into_json().map_err(|_| unexpected())
 }
 
@@ -421,7 +439,19 @@ pub fn post_text(net: &dyn Net, key: &str, url: &str, body: &str) -> Result<Stri
     let agent = net
         .agent(circuit(key, url))
         .ok_or(tr!("нет связи через Tor"))?;
-    match agent.post(url).send_string(body) {
+    let started = std::time::Instant::now();
+    let sent = agent.post(url).send_string(body);
+    // отправка транзакции: в журнале только куда и итог, сами данные в него не идут
+    crate::journal::request(
+        "→ broadcast",
+        url,
+        started,
+        match &sent {
+            Ok(_) => Ok(()),
+            Err(_) => Err("refused"),
+        },
+    );
+    match sent {
         Ok(r) => r.into_string().map_err(|e| e.to_string()),
         Err(ureq::Error::Status(code, r)) => {
             let text = r.into_string().unwrap_or_default();
@@ -463,6 +493,8 @@ pub fn rpc(
     method: &str,
     params: Value,
 ) -> Result<Value, String> {
+    // какой метод спросили: сам адрес сервера запишет слой запросов
+    crate::journal::note(crate::journal::Level::Info, format!("JSON-RPC {method}"));
     let reply = post(
         &|k| net.agent(k),
         key,

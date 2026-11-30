@@ -35,6 +35,10 @@ pub fn connect(net: &dyn Net, server: &str, attempt: u32) -> Result<Client, Stri
         // у onion-адреса подлинность сервера удостоверяет сам адрес
         .validate_domain(!host.contains(".onion"))
         .build();
+    crate::journal::note(
+        crate::journal::Level::Info,
+        format!("Electrum session {host}"),
+    );
     Client::from_config(server, config).map_err(|e| {
         tracing::debug!("Electrum {server}: {e}");
         tr!("сервер Electrum не отвечает").to_string()

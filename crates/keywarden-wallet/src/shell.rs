@@ -275,6 +275,7 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))
             .on_action(cx.listener(|this, _: &Search, w, cx| this.toggle_search(w, cx)))
             .on_action(cx.listener(|this, _: &Overview, _, cx| this.open_overview(cx)))
+            .on_action(cx.listener(|this, _: &OpenJournal, _, cx| this.open_journal(cx)))
             .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {
                 this.set_testnet(!this.config.testnet, cx)
             }))

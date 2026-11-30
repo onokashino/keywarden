@@ -203,6 +203,13 @@ impl WalletWindow {
                     })),
             )
             .child(
+                Button::new("journal")
+                    .ghost()
+                    .icon(IconName::FileText)
+                    .tooltip(tr!("Журнал: Ctrl+L"))
+                    .on_click(cx.listener(|this, _, _, cx| this.open_journal(cx))),
+            )
+            .child(
                 Button::new("guide")
                     .ghost()
                     .icon(IconName::Info)
