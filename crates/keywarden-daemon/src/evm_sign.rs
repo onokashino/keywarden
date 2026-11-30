@@ -108,8 +108,8 @@ impl Daemon {
         let tx = Tx::parse(&payload).map_err(invalid)?;
         let path = wallet_derive::default_path(Coin::Eth, Script::Legacy, account, index);
         // ключ живёт внутри этой функции и затирается сам
-        let key = |seed: &[u8]| wallet_derive::secret_key(seed, &path).map_err(invalid);
-        let (seed, title) = self.wallet_seed(&id)?;
+        let key = |s: &crate::wallet_sign::Secrets| s.key(&path, false).map_err(invalid);
+        let (seed, title) = self.wallet_secrets(&id, Coin::Eth)?;
         let from = evm::address_of(&*key(&seed)?).map_err(invalid)?;
         drop(seed);
         let text = describe(&tx, bnb, test, &from).map_err(invalid)?;
@@ -143,7 +143,7 @@ impl Daemon {
             return Err(invalid(tr!("Отправка отклонена")));
         }
         // пока окно ждало ответа, базу могли закрыть: ключ читается заново
-        let (seed, _) = self.wallet_seed(&id)?;
+        let (seed, _) = self.wallet_secrets(&id, Coin::Eth)?;
         let raw = tx.sign(&*key(&seed)?).map_err(invalid)?;
         Ok(Response::EvmSigned {
             raw: format!("0x{}", data_encoding::HEXLOWER.encode(&raw)),

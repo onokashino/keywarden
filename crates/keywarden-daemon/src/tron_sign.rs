@@ -108,8 +108,8 @@ impl Daemon {
             .map_err(|_| invalid(tr!("транзакция не разобрана")))?;
         let transfer = Action::parse(&bytes).map_err(invalid)?;
         let path = wallet_derive::default_path(Coin::Tron, Script::Legacy, account, index);
-        let key = |seed: &[u8]| wallet_derive::secret_key(seed, &path).map_err(invalid);
-        let (seed, title) = self.wallet_seed(&id)?;
+        let key = |s: &crate::wallet_sign::Secrets| s.key(&path, false).map_err(invalid);
+        let (seed, title) = self.wallet_secrets(&id, Coin::Tron)?;
         // подписывать можно только перевод со своего адреса: проверяем до вопроса человеку
         let own = tron::address_of(&*key(&seed)?).map_err(invalid)?;
         drop(seed);
@@ -141,7 +141,7 @@ impl Daemon {
             return Err(invalid(tr!("Отправка отклонена")));
         }
         // пока окно ждало ответа, базу могли закрыть: ключ читается заново
-        let (seed, _) = self.wallet_seed(&id)?;
+        let (seed, _) = self.wallet_secrets(&id, Coin::Tron)?;
         let tx = transfer.sign(&*key(&seed)?).map_err(invalid)?;
         Ok(Response::TronSigned {
             raw: data_encoding::HEXLOWER.encode(&tx),

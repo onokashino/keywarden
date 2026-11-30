@@ -507,6 +507,9 @@ pub struct WatchOnly {
     /// без xpub: все адреса этой сети из записи
     #[serde(default)]
     pub addresses: Vec<String>,
+    /// в записи приватный ключ одного адреса: адрес один, но подписывать можно
+    #[serde(default)]
+    pub key: bool,
 }
 
 fn yes() -> bool {

@@ -175,6 +175,15 @@ impl WalletWindow {
                     self.save_wallet(text, cx);
                     return;
                 }
+                // не фраза, а приватный ключ одного адреса
+                if wallet::private_key_format(&text).is_some() {
+                    let set = vec![
+                        FieldSet::new("Title", c.name.read(cx).value().trim().to_string()),
+                        FieldSet::new(wallet::PRIVATE_KEY, Secret::new(text)),
+                    ];
+                    self.save_entry(set, cx);
+                    return;
+                }
                 c.error = Some(if check.message.is_empty() {
                     tr!("Фраза не распознана").into()
                 } else {
@@ -366,6 +375,8 @@ impl WalletWindow {
                     None
                 } else if check.valid && check.complete {
                     Some(ui::badge(check.label.clone(), theme.success))
+                } else if let Some(format) = wallet::private_key_format(text.trim()) {
+                    Some(ui::badge(tr!("приватный ключ: {format}", format = format), theme.success))
                 } else {
                     Some(ui::badge(
                         if check.message.is_empty() {
@@ -378,11 +389,11 @@ impl WalletWindow {
                 };
                 (
                     tr!("Импорт кошелька"),
-                    tr!("Фраза из другой программы или с бумаги. Она сохранится в Keywarden"),
+                    tr!("Фраза или приватный ключ одного адреса из другой программы. Сохранится в Keywarden"),
                     v_flex()
                         .child(ui::row(tr!("Название"), Input::new(&c.name), &theme))
                         .child(ui::row(
-                            tr!("Сид-фраза"),
+                            tr!("Фраза или ключ"),
                             v_flex()
                                 .gap_2()
                                 .child(Textarea::new(&c.phrase))

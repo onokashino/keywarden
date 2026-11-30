@@ -85,8 +85,8 @@ impl Daemon {
             Action::Token(t) => t.from,
         };
         let path = wallet_derive::default_path(Coin::Sol, Script::Legacy, account, 0);
-        let key = |seed: &[u8]| wallet_derive::ed25519_secret(seed, &path).map_err(invalid);
-        let (seed, title) = self.wallet_seed(&id)?;
+        let key = |s: &crate::wallet_sign::Secrets| s.key(&path, true).map_err(invalid);
+        let (seed, title) = self.wallet_secrets(&id, Coin::Sol)?;
         // подписывать можно только перевод со своего адреса: проверяем до вопроса человеку
         let own = sol::address_of(&*key(&seed)?);
         drop(seed);
@@ -119,7 +119,7 @@ impl Daemon {
             return Err(invalid(tr!("Отправка отклонена")));
         }
         // пока окно ждало ответа, базу могли закрыть: ключ читается заново
-        let (seed, _) = self.wallet_seed(&id)?;
+        let (seed, _) = self.wallet_secrets(&id, Coin::Sol)?;
         let secret = key(&seed)?;
         let raw = match &action {
             Action::Sol(t) => t.sign(&secret),

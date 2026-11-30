@@ -362,6 +362,28 @@ fn invalid(message: impl Into<String>) -> Response {
     Response::error(ErrorCode::Invalid, message)
 }
 
+/// Откуда берётся ключ адреса: из сид-фразы он выводится по пути, а в записи с приватным
+/// ключом лежит он сам (адрес у такой записи один, путь ему не нужен).
+pub(crate) enum Secrets {
+    Seed(zeroize::Zeroizing<Vec<u8>>),
+    Key(zeroize::Zeroizing<[u8; 32]>),
+}
+
+impl Secrets {
+    /// Ключ адреса. `ed25519`: сеть на этой кривой (Solana).
+    pub(crate) fn key(
+        &self,
+        path: &str,
+        ed25519: bool,
+    ) -> Result<zeroize::Zeroizing<[u8; 32]>, String> {
+        match self {
+            Self::Seed(seed) if ed25519 => wallet_derive::ed25519_secret(seed, path),
+            Self::Seed(seed) => wallet_derive::secret_key(seed, path),
+            Self::Key(key) => Ok(key.clone()),
+        }
+    }
+}
+
 /// Ответ для наблюдения: что из записанного в полях «xpub» и «Адреса» относится к сети.
 /// Строка может начинаться с названия сети («ltc: Ltub…»); xpub без названия считается
 /// ключом той сети, на которую указывает его вид (у обычного xpub это Bitcoin).
@@ -421,7 +443,10 @@ pub fn watch_reply(
         address,
         fingerprint: String::new(),
         path: String::new(),
-        watch: Some(Box::new(keywarden_core::ipc::WatchOnly { addresses: list })),
+        watch: Some(Box::new(keywarden_core::ipc::WatchOnly {
+            addresses: list,
+            key: false,
+        })),
     })
 }
 
@@ -474,8 +499,12 @@ impl Daemon {
             .ok_or_else(|| invalid(tr!("неизвестная сеть «{name}»", name = coin)))?;
         let seed = match self.wallet_seed(&id) {
             Ok((seed, _)) => seed,
-            // фразы нет, но в записи могут быть xpub или адреса: тогда это наблюдение
+            // фразы нет, но в записи может быть приватный ключ одного адреса, а если и его
+            // нет, то xpub или адреса: тогда это наблюдение
             Err(no_seed) => {
+                if let Ok(Some(reply)) = self.key_account(&id, coin) {
+                    return Ok(reply);
+                }
                 return match self.watch_account(&id, coin, net != Network::Bitcoin, &script) {
                     Ok(Some(reply)) => Ok(reply),
                     _ => Err(no_seed),
@@ -490,6 +519,78 @@ impl Daemon {
             path: a.path,
             watch: None,
         })
+    }
+
+    /// Приватный ключ записи без сид-фразы, если он подходит сети. `None`: ключа нет.
+    fn stored_key(&self, id: &str, coin: Coin) -> Reply<Option<zeroize::Zeroizing<[u8; 32]>>> {
+        let text = self.read(|db| {
+            let entry = db
+                .entry(model::parse_entry_id(id).map_err(model_err)?)
+                .ok_or_else(|| model_err(ModelError::EntryNotFound))?;
+            if model::kind_of(&entry) != EntryKind::CryptoWallet {
+                return Err(invalid(tr!("это не запись кошелька")));
+            }
+            model::field_value(db, id, wallet::PRIVATE_KEY).map_err(model_err)
+        })?;
+        let Some(text) = text.filter(|t| !t.expose().trim().is_empty()) else {
+            return Ok(None);
+        };
+        // ключ одной сети не годится другой: WIF Bitcoin не подписывает переводы Solana
+        if !wallet_derive::key_coins(text.expose()).contains(&coin) {
+            return Err(invalid(tr!("приватный ключ этой записи не от этой сети")));
+        }
+        wallet_derive::private_key_bytes(text.expose(), coin)
+            .map(Some)
+            .map_err(invalid)
+    }
+
+    /// Чем подписывать от имени записи: сид-фразой или её приватным ключом.
+    pub(crate) fn wallet_secrets(&self, id: &str, coin: Coin) -> Reply<(Secrets, String)> {
+        match self.wallet_seed(id) {
+            Ok((seed, title)) => Ok((Secrets::Seed(seed), title)),
+            Err(no_seed) => match self.stored_key(id, coin)? {
+                Some(key) => {
+                    let title = self.read(|db| {
+                        let entry = db
+                            .entry(model::parse_entry_id(id).map_err(model_err)?)
+                            .ok_or_else(|| model_err(ModelError::EntryNotFound))?;
+                        Ok(model::summary(&entry).title)
+                    })?;
+                    Ok((Secrets::Key(key), title))
+                }
+                None => Err(no_seed),
+            },
+        }
+    }
+
+    /// Счёт записи с приватным ключом: один адрес, подписывать можно. Только сети со
+    /// счетами: у Bitcoin, Litecoin и Dogecoin перевод с отдельного ключа устроен иначе.
+    fn key_account(&self, id: &str, coin: Coin) -> Reply<Option<Response>> {
+        if matches!(coin, Coin::Btc | Coin::Ltc | Coin::Doge) {
+            return Ok(None);
+        }
+        let Some(key) = self.stored_key(id, coin).ok().flatten() else {
+            return Ok(None);
+        };
+        let address = match coin {
+            Coin::Sol => keywarden_core::sol::address_text(&keywarden_core::sol::address_of(&key)),
+            Coin::Tron => keywarden_core::tron::address_text(
+                &keywarden_core::tron::address_of(&key).map_err(invalid)?,
+            ),
+            _ => keywarden_core::evm::address_text(
+                &keywarden_core::evm::address_of(&key).map_err(invalid)?,
+            ),
+        };
+        Ok(Some(Response::WalletAccount {
+            xpub: None,
+            address: address.clone(),
+            fingerprint: String::new(),
+            path: String::new(),
+            watch: Some(Box::new(keywarden_core::ipc::WatchOnly {
+                addresses: vec![address],
+                key: true,
+            })),
+        }))
     }
 
     /// Открытое по сети у записи без сид-фразы: xpub (Bitcoin, Litecoin, Dogecoin) или

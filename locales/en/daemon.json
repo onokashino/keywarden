@@ -253,5 +253,6 @@
   "Подпись докажет, что этот адрес ваш. Денег она не переводит": "The signature will prove this address is yours. It moves no money",
   "Подпись отклонена": "Signing declined",
   "Подпись сообщения кошельком «{title}»": "Message signature by wallet “{title}”",
-  "неизвестная сеть": "unknown network"
+  "неизвестная сеть": "unknown network",
+  "приватный ключ этой записи не от этой сети": "the private key of this entry is not for this network"
 }

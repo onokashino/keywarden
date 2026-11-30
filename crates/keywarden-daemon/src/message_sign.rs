@@ -4,7 +4,7 @@
 use crate::confirm::{Decision, Prompt};
 use crate::state::{Daemon, Reply};
 use keywarden_core::ipc::{ErrorCode, Response};
-use keywarden_core::wallet_derive::{self, Coin, Script};
+use keywarden_core::wallet_derive::{Coin, Script};
 use keywarden_core::{message, tr};
 
 fn invalid(message: impl Into<String>) -> Response {
@@ -37,15 +37,9 @@ impl Daemon {
         let script = script_of(&script);
         message::check_text(&text).map_err(invalid)?;
         // ключ живёт внутри этой функции и затирается сам
-        let key = |seed: &[u8]| {
-            if coin == Coin::Sol {
-                wallet_derive::ed25519_secret(seed, &path)
-            } else {
-                wallet_derive::secret_key(seed, &path)
-            }
-            .map_err(invalid)
-        };
-        let (seed, title) = self.wallet_seed(&id)?;
+        let key =
+            |s: &crate::wallet_sign::Secrets| s.key(&path, coin == Coin::Sol).map_err(invalid);
+        let (seed, title) = self.wallet_secrets(&id, coin)?;
         let (address, _) =
             message::sign(coin, script, test, &*key(&seed)?, &text).map_err(invalid)?;
         drop(seed);
@@ -75,7 +69,7 @@ impl Daemon {
             return Err(invalid(tr!("Подпись отклонена")));
         }
         // пока окно ждало ответа, базу могли закрыть: ключ читается заново
-        let (seed, _) = self.wallet_seed(&id)?;
+        let (seed, _) = self.wallet_secrets(&id, coin)?;
         let (address, signature) =
             message::sign(coin, script, test, &*key(&seed)?, &text).map_err(invalid)?;
         Ok(Response::MessageSigned { address, signature })
@@ -161,5 +155,77 @@ mod tests {
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
         let r = sign("xmr", "m/84'/0'/0'/0/0", "text").await;
         assert!(matches!(r, Response::Error { .. }), "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn entry_with_a_private_key_signs_with_it_in_its_own_networks() {
+        use keywarden_core::ipc::Request;
+        use keywarden_core::model::{EntryKind, EntryPatch, FieldSet};
+        let dir = tempfile::tempdir().unwrap();
+        let d = crate::state::tests::unlocked(dir.path()).await;
+        let Response::Created { id } = d
+            .handle(Request::Add {
+                patch: EntryPatch {
+                    kind: Some(EntryKind::CryptoWallet),
+                    set: vec![
+                        FieldSet::new("Title", "Ключ"),
+                        FieldSet::new(
+                            "Private Key",
+                            "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318",
+                        ),
+                    ],
+                    ..Default::default()
+                },
+            })
+            .await
+        else {
+            panic!()
+        };
+        d.update_config(|c| {
+            c.wallet_spend_auth = false;
+            c.confirm_command = Some(vec![
+                "sh".into(),
+                "-c".into(),
+                "exit 10".into(),
+                "sh".into(),
+            ]);
+            true
+        });
+        let account = |coin: &str| {
+            d.handle(Request::WalletAccount {
+                id: id.clone(),
+                coin: coin.into(),
+                network: "bitcoin".into(),
+                script: "segwit".into(),
+                account: 0,
+            })
+        };
+        // у сети со счётом один адрес, и он от этого ключа; подписывать можно
+        let r = account("eth").await;
+        let Response::WalletAccount { address, watch, .. } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!(address, "0x2c7536E3605D9C16a7a3D7b1898e529396a65c23");
+        assert!(watch.is_some_and(|w| w.key && w.addresses.len() == 1));
+        // Bitcoin с отдельного ключа пока не открывается, Solana этот ключ не подходит
+        for coin in ["btc", "sol"] {
+            let r = account(coin).await;
+            assert!(matches!(r, Response::Error { .. }), "{coin}: {r:?}");
+        }
+        // путь ключу не нужен: подписывает сам ключ записи
+        let r = d
+            .handle(Request::MessageSign {
+                id: id.clone(),
+                coin: "eth".into(),
+                test: false,
+                script: "segwit".into(),
+                path: "m//0/0".into(),
+                message: "мой адрес".into(),
+            })
+            .await;
+        let Response::MessageSigned { address, signature } = r else {
+            panic!("{r:?}")
+        };
+        assert!(message::verify(Coin::Eth, false, &address, "мой адрес", &signature).unwrap());
     }
 }

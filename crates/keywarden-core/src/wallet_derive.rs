@@ -396,9 +396,11 @@ pub fn derive(seed: &[u8], coin: Coin, script: Script, path: &str) -> Result<Str
     secp_address(coin, script, &key)
 }
 
-/// Адрес из сохранённого приватного ключа (hex, WIF, base58 или массив Solana).
-pub fn address_from_private_key(text: &str, coin: Coin, script: Script) -> Result<String, String> {
+/// Сам секрет из сохранённого приватного ключа (hex, WIF, base58 или массив Solana): 32
+/// байта для подписи внутри Keywarden. Наружу не отдаётся.
+pub fn private_key_bytes(text: &str, coin: Coin) -> Result<Zeroizing<[u8; 32]>, String> {
     let t = text.trim();
+    let mut key = Zeroizing::new([0u8; 32]);
     if coin == Coin::Sol {
         let bytes: Zeroizing<Vec<u8>> = if t.starts_with('[') {
             Zeroizing::new(
@@ -419,21 +421,18 @@ pub fn address_from_private_key(text: &str, coin: Coin, script: Script) -> Resul
             )
         };
         // 64 байта: секрет и публичный ключ; 32 байта: только секрет
-        let pubkey = match bytes.len() {
-            64 => bytes[32..].to_vec(),
-            32 => {
-                let k: [u8; 32] = bytes[..].try_into().expect("32");
-                ed25519_dalek::SigningKey::from_bytes(&k)
-                    .verifying_key()
-                    .as_bytes()
-                    .to_vec()
-            }
-            _ => return Err(crate::tr!("ключ Solana: 32 или 64 байта").into()),
-        };
-        return Ok(bs58::encode(pubkey).into_string());
+        if !(bytes.len() == 32 || bytes.len() == 64) {
+            return Err(crate::tr!("ключ Solana: 32 или 64 байта").into());
+        }
+        key.copy_from_slice(&bytes[..32]);
+        let public = ed25519_dalek::SigningKey::from_bytes(&key).verifying_key();
+        // записанная рядом открытая половина должна быть от этого же секрета
+        if bytes.len() == 64 && public.as_bytes()[..] != bytes[32..] {
+            return Err(crate::tr!("формат ключа не распознан").into());
+        }
+        return Ok(key);
     }
     let hex = t.strip_prefix("0x").unwrap_or(t);
-    let mut key = Zeroizing::new([0u8; 32]);
     if hex.len() == 64 && hex.chars().all(|c| c.is_ascii_hexdigit()) {
         let b = Zeroizing::new(
             data_encoding::HEXLOWER_PERMISSIVE
@@ -452,6 +451,16 @@ pub fn address_from_private_key(text: &str, coin: Coin, script: Script) -> Resul
             return Err(crate::tr!("формат ключа не распознан").into());
         }
         key.copy_from_slice(&b[1..33]);
+    }
+    Ok(key)
+}
+
+/// Адрес из сохранённого приватного ключа (hex, WIF, base58 или массив Solana).
+pub fn address_from_private_key(text: &str, coin: Coin, script: Script) -> Result<String, String> {
+    let key = private_key_bytes(text, coin)?;
+    if coin == Coin::Sol {
+        let public = ed25519_dalek::SigningKey::from_bytes(&key).verifying_key();
+        return Ok(bs58::encode(public.as_bytes()).into_string());
     }
     secp_address(coin, script, &key)
 }

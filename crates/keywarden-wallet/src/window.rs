@@ -87,7 +87,9 @@ pub(crate) struct Account {
     pub path: String,
     /// в записи нет сид-фразы: смотреть можно, подписывать нечем
     pub watch: bool,
-    /// наблюдение без xpub: адреса сети из записи
+    /// в записи приватный ключ одного адреса: адрес один, подписывать можно
+    pub key: bool,
+    /// без xpub (наблюдение или отдельный ключ): адреса сети из записи
     pub addresses: Vec<String>,
 }
 
@@ -534,7 +536,8 @@ impl WalletWindow {
                             .as_ref()
                             .map(|w| w.addresses.clone())
                             .unwrap_or_default(),
-                        watch: watch.is_some(),
+                        key: watch.as_ref().is_some_and(|w| w.key),
+                        watch: watch.as_ref().is_some_and(|w| !w.key),
                     }),
                     Ok(_) => Err(tr!("неожиданный ответ Keywarden").into()),
                     Err(e) => Err(e.message()),
@@ -560,7 +563,7 @@ impl WalletWindow {
             return None;
         };
         // наблюдение за адресами: их список дан записью, выводить его не из чего
-        if account.watch && account.xpub.is_none() {
+        if (account.watch || account.key) && account.xpub.is_none() {
             return Some(account.addresses.clone());
         }
         let id = self.selected.as_deref()?;
@@ -636,8 +639,8 @@ impl WalletWindow {
                         vec![]
                     } else if coin == Coin::Sol {
                         solana.unwrap_or_default()
-                    } else if account.watch && account.xpub.is_none() {
-                        // наблюдение: адреса даны записью
+                    } else if (account.watch || account.key) && account.xpub.is_none() {
+                        // наблюдение или отдельный ключ: адреса даны записью
                         account.addresses.clone()
                     } else {
                         account
@@ -878,11 +881,12 @@ impl WalletWindow {
         )
     }
 
-    /// Открыт кошелёк для наблюдения: хоть одна его сеть ответила без сид-фразы.
+    /// У открытого кошелька нет сид-фразы (наблюдение или отдельный ключ): часть сетей в
+    /// записи может отсутствовать, и это не поломка.
     pub(crate) fn watch_wallet(&self) -> bool {
         self.networks
             .iter()
-            .any(|n| matches!(&n.account, Some(Ok(a)) if a.watch))
+            .any(|n| matches!(&n.account, Some(Ok(a)) if a.watch || a.key))
     }
 
     /// Карточка вместо формы: подписать нечем.

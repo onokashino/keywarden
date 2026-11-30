@@ -89,7 +89,6 @@
   "Адресов нет. Добавьте их в правке записи или сохраните xpub, тогда адреса посчитаются сами": "No addresses. Add them when editing the entry, or save an xpub and they will be derived automatically",
   "Сохранённые": "Saved",
   "Сохранённые · {n}": "Saved · {n}",
-  "Сид-фраза": "Seed phrase",
   "Адреса": "Addresses",
   "База заблокирована": "Vault is locked",
   "Сохранено": "Saved",
@@ -439,7 +438,6 @@
   "Спрашиваю Keywarden": "Asking Keywarden",
   "Суммы": "Amounts",
   "У этой сети адрес постоянный. Для отдельных поступлений заведите ещё один": "This network uses a permanent address. Add another one for separate incoming payments",
-  "Фраза из другой программы или с бумаги. Она сохранится в Keywarden": "A phrase from another app or from paper. It will be saved in Keywarden",
   "Фраза не распознана": "The phrase was not recognised",
   "Фразу Keywarden показывает только после PIN или мастер-пароля": "Keywarden shows the phrase only after the PIN or master password",
   "Чем подтвердить": "Confirm with",
@@ -862,5 +860,9 @@
   "Укажите хотя бы один ключ счёта или адрес": "Enter at least one account key or address",
   "Этот кошелёк только для наблюдения: в записи нет сид-фразы, подписать нечем": "This wallet is watch-only: the entry has no seed phrase, so there is nothing to sign with",
   "только наблюдение": "watch only",
-  "нет в записи": "not in the entry"
+  "нет в записи": "not in the entry",
+  "Фраза или ключ": "Phrase or key",
+  "Фраза или приватный ключ одного адреса из другой программы. Сохранится в Keywarden": "A phrase or the private key of one address from another program. It will be stored in Keywarden",
+  "отдельный ключ": "single key",
+  "приватный ключ: {format}": "private key: {format}"
 }

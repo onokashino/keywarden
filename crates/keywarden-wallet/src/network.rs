@@ -141,6 +141,11 @@ impl WalletWindow {
         };
         let net = chains::test_network(n.coin).filter(|_| self.config.testnet);
         let sub = match &n.account {
+            Some(Ok(a)) if a.key => [net, Some(tr!("отдельный ключ")), kind]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · "),
             Some(Ok(a)) if a.watch => [net, Some(tr!("только наблюдение")), kind]
                 .into_iter()
                 .flatten()
