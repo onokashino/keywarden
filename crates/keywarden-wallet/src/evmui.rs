@@ -52,7 +52,7 @@ pub(crate) struct EvmForm {
     gas_price: Entity<InputState>,
     all: bool,
     /// адрес, с которого идёт перевод, и его номер в счёте
-    from: String,
+    pub(crate) from: String,
     index: u32,
     ready: Option<Result<Ready, String>>,
     stage: Stage,
@@ -60,7 +60,7 @@ pub(crate) struct EvmForm {
     _subs: Vec<Subscription>,
 }
 
-fn hex_u128(v: &Value) -> Result<u128, String> {
+pub(crate) fn hex_u128(v: &Value) -> Result<u128, String> {
     let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
     let text = v.as_str().ok_or_else(bad)?.trim_start_matches("0x");
     // длинный ответ вызова контракта: число в последних 32 цифрах
@@ -162,8 +162,14 @@ struct Planned {
     fee: u128,
 }
 
+impl EvmForm {
+    pub(crate) fn stage(&self) -> &Stage {
+        &self.stage
+    }
+}
+
 impl WalletWindow {
-    fn evm_server(&self) -> String {
+    pub(crate) fn evm_server(&self) -> String {
         let (coin, test) = (self.coin, self.config.testnet);
         self.config
             .servers
@@ -172,7 +178,7 @@ impl WalletWindow {
             .unwrap_or_else(|| chains::default_server(coin, test).into())
     }
 
-    fn evm_chain(&self) -> u64 {
+    pub(crate) fn evm_chain(&self) -> u64 {
         evm::chain_id(self.coin == Coin::Bnb, self.config.testnet)
     }
 
@@ -393,7 +399,7 @@ impl WalletWindow {
     }
 
     /// Попросить Keywarden подписать: он покажет своё окно с получателем, суммой и комиссией.
-    fn evm_sign(&mut self, tx: Tx, cx: &mut Context<Self>) {
+    pub(crate) fn evm_sign(&mut self, tx: Tx, cx: &mut Context<Self>) {
         let (Some(id), Some(form)) = (self.selected.clone(), &self.evm) else {
             return;
         };
@@ -576,7 +582,7 @@ impl WalletWindow {
         }));
     }
 
-    fn evm_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
+    pub(crate) fn evm_stage(&mut self, stage: Stage, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.evm {
             form.stage = stage;
             form.error = None;
@@ -584,7 +590,7 @@ impl WalletWindow {
         cx.notify();
     }
 
-    fn evm_fail(&mut self, error: String, cx: &mut Context<Self>) {
+    pub(crate) fn evm_fail(&mut self, error: String, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.evm {
             form.stage = Stage::Edit;
             form.error = Some(error);

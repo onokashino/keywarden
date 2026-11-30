@@ -925,5 +925,14 @@
   "Запросы и события, строк: {n}. Адреса и номера сокращены, секретов здесь нет": "Requests and events, lines: {n}. Addresses and IDs are shortened, there are no secrets here",
   "Только ошибки": "Errors only",
   "Пока тихо": "Quiet so far",
-  "Журнал: Ctrl+L": "Journal: Ctrl+L"
+  "Журнал: Ctrl+L": "Journal: Ctrl+L",
+  "Для обмена столько на адресе нет": "The address does not hold that much to swap",
+  "Курс даёт сам контракт обмена. Начните с небольшой суммы": "The rate comes from the swap contract itself. Start with a small amount",
+  "Курс не получен, возможно такой пары нет: {reason}": "No rate, the pair may not exist: {reason}",
+  "Сначала разрешение: контракт обмена сможет потратить не больше {amount}. Это отдельная транзакция с комиссией сети. Когда она попадёт в блок, спросите курс заново и обменяйте": "Approval comes first: the swap contract will be able to spend no more than {amount}. It is a separate transaction with a network fee. Once it is in a block, get the rate again and swap",
+  "Сумма слишком мала: по курсу выходит ноль": "The amount is too small: the rate gives zero",
+  "Укажите сумму больше нуля": "Enter an amount above zero",
+  "Через {name}: монета и токены меняются внутри сети и приходят на ваш же адрес. Обмен показывает и подписывает Keywarden": "Through {name}: the coin and tokens are swapped inside the network and arrive at your own address. Keywarden shows and signs the swap",
+  "если курс упадёт ниже, обмен не состоится: уйдёт только комиссия сети": "if the rate drops below this, the swap does not happen: only the network fee is spent",
+  "такую пару здесь не поменять": "this pair cannot be swapped here"
 }

@@ -30,7 +30,8 @@ impl WalletWindow {
     /// Номер вкладки «Обмен»: пока только у сетей, где перевод с пометкой уже умеет
     /// показать Keywarden (Bitcoin, Litecoin, Dogecoin).
     pub(crate) fn swap_tab(coin: Coin) -> Option<usize> {
-        chains::many_addresses(coin).then(|| Self::sign_tab(coin) + 1)
+        (chains::many_addresses(coin) || Self::dex_router(coin).is_some())
+            .then(|| Self::sign_tab(coin) + 1)
     }
 
     /// Сети, на которые можно поменять: все показанные, кроме открытой.
@@ -42,6 +43,9 @@ impl WalletWindow {
     }
 
     pub(crate) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if Self::dex_router(self.coin).is_some() {
+            return self.open_dex(window, cx);
+        }
         // монеты для перевода нужны заранее: форма отправки готовит их в фоне
         self.open_send(window, cx);
         if self.swap.is_some() {
