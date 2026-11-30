@@ -6,7 +6,7 @@
 //! Вызов разбирается, собирается заново и сравнивается байт в байт; что не совпало, то не
 //! подписывается. Описания функций вшиты сюда, а не спрашиваются у сервера.
 //!
-//! Первый роутер: Uniswap V2 в Ethereum. У PancakeSwap в BNB функции те же.
+//! Роутеры: Uniswap V2 в Ethereum и PancakeSwap V2 в BNB Smart Chain, функции у них одни.
 
 use crate::evm::Tx;
 
@@ -43,12 +43,20 @@ const fn nibble(c: u8) -> u8 {
 }
 
 /// Известные роутеры.
-pub const ROUTERS: [Router; 1] = [Router {
-    name: "Uniswap V2",
-    chain: 1,
-    address: hex20("0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D"),
-    wrapped: hex20("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
-}];
+pub const ROUTERS: [Router; 2] = [
+    Router {
+        name: "Uniswap V2",
+        chain: 1,
+        address: hex20("0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D"),
+        wrapped: hex20("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
+    },
+    Router {
+        name: "PancakeSwap V2",
+        chain: 56,
+        address: hex20("0x10ED43C718714eb63d5aA57B78B54704E256024E"),
+        wrapped: hex20("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"),
+    },
+];
 
 pub fn router(chain: u64, address: &[u8; 20]) -> Option<Router> {
     ROUTERS
@@ -320,6 +328,25 @@ mod tests {
             path: vec![router().wrapped, USDT],
             to: ME,
             deadline: NOW + 1200,
+        }
+    }
+
+    #[test]
+    fn router_addresses_pass_their_checksum() {
+        // регистр букв в адресе это его контрольная сумма: опечатка в цифре её ломает
+        let written = [
+            (
+                "0x7a250d5630B4cF539739dF2C5dAcb4c659F2488D",
+                "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",
+            ),
+            (
+                "0x10ED43C718714eb63d5aA57B78B54704E256024E",
+                "0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c",
+            ),
+        ];
+        for (r, (address, wrapped)) in ROUTERS.iter().zip(written) {
+            assert_eq!(crate::evm::parse_address(address), Ok(r.address), "{}", r.name);
+            assert_eq!(crate::evm::parse_address(wrapped), Ok(r.wrapped), "{}", r.name);
         }
     }
 

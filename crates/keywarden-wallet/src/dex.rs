@@ -280,25 +280,33 @@ mod tests {
         }
     }
 
-    /// Живой запрос к сети: `cargo test -p keywarden-wallet dex -- --ignored`.
+    /// Живые сети: `cargo test -p keywarden-wallet dex -- --ignored --nocapture`.
     #[test]
     #[ignore]
-    fn a_real_router_quotes_ether_for_usdt() {
-        let r = ROUTERS[0];
-        let server = crate::chains::default_server(keywarden_core::wallet_derive::Coin::Eth, false);
+    fn real_routers_name_their_wrapped_coin_and_quote_it_for_usdt() {
+        use keywarden_core::wallet_derive::Coin;
         let from = evm::address_text(&ME);
-        let q = quote(
-            &Direct,
-            server,
-            &r,
-            &from,
-            (None, Some(usdt())),
-            10u128.pow(18),
-        )
-        .unwrap();
-        println!("1 ETH = {} USDT", evm::units_text(q.out, 6));
-        // эфир стоит больше ста долларов и меньше ста тысяч
-        assert!(q.out > 100_000_000 && q.out < 100_000_000_000);
-        assert!(q.allowed);
+        for (r, coin) in ROUTERS.iter().zip([Coin::Eth, Coin::Bnb]) {
+            let server = crate::chains::default_server(coin, false);
+            // WETH(): обёрнутую монету роутер называет сам, вшитый адрес обязан совпасть
+            let reply = crate::chains::rpc(
+                &Direct,
+                &from,
+                server,
+                "eth_call",
+                serde_json::json!([{"to": evm::address_text(&r.address), "data": "0xad5c4648"}, "latest"]),
+            )
+            .unwrap();
+            let wrapped = data_encoding::HEXLOWER.encode(&r.wrapped);
+            assert!(reply.as_str().unwrap().ends_with(&wrapped), "{}", r.name);
+            let token = evm::tokens(r.chain)[0];
+            let usdt = evm::parse_address(token.contract).unwrap();
+            let q = quote(&Direct, server, r, &from, (None, Some(usdt)), 10u128.pow(18)).unwrap();
+            println!("{}: 1 = {} USDT", r.name, evm::units_text(q.out, token.decimals));
+            // монета сети стоит больше ста долларов и меньше ста тысяч
+            let dollar = 10u128.pow(token.decimals);
+            assert!(q.out > 100 * dollar && q.out < 100_000 * dollar);
+            assert!(q.allowed);
+        }
     }
 }
