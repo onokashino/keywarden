@@ -215,7 +215,7 @@ impl WalletWindow {
             amount,
             auth,
             asset: 0,
-            speed: 1,
+            speed: self.config.evm_speed.min(2),
             gas_price,
             all: false,
             from,

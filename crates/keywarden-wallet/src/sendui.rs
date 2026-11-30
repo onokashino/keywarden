@@ -286,7 +286,7 @@ impl WalletWindow {
             to,
             amount,
             auth,
-            speed: 1,
+            speed: self.config.send_speed.min(2),
             rate,
             more: vec![],
             picked: Default::default(),

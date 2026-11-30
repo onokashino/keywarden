@@ -121,16 +121,9 @@ fn abi_string(hex: &str) -> Option<String> {
     (!text.is_empty()).then_some(text)
 }
 
-/// Сервер, который знает токены адреса: тот же, что отдаёт историю.
-fn finder(coin: Coin, test: bool) -> Option<&'static str> {
+/// Умеет ли сервер истории этой сети показать токены адреса; иначе только по контракту.
+pub fn finds(coin: Coin) -> bool {
     matches!(coin, Coin::Eth | Coin::Tron | Coin::Sol)
-        .then(|| crate::activity::source(coin, test))
-        .flatten()
-}
-
-/// Может ли сеть сама показать токены адреса; иначе только добавление по контракту.
-pub fn finds(coin: Coin, test: bool) -> bool {
-    finder(coin, test).is_some()
 }
 
 /// Вызов контракта без изменений в сети: ответ словом hex.
@@ -334,9 +327,11 @@ pub fn load(
     server: &str,
     address: &str,
     saved: &[Saved],
+    finder: Option<&str>,
 ) -> Result<Vec<Row>, String> {
+    let finder = finder.filter(|_| finds(coin));
     if coin == Coin::Sol {
-        let server = finder(coin, test).ok_or_else(bad)?;
+        let server = finder.ok_or(tr!("Запросы к серверам истории выключены в настройках"))?;
         return solana_found(&chains::rpc(
             net,
             address,
@@ -394,7 +389,7 @@ pub fn load(
         });
     }
     // найденное сетью: дополнение, его отказ список не ломает
-    let Some(finder) = finder(coin, test) else {
+    let Some(finder) = finder else {
         return Ok(rows);
     };
     let has = |rows: &[Row], contract: &str| rows.iter().any(|r| r.contract == contract);
@@ -586,6 +581,7 @@ mod live {
                 chains::default_server(coin, false),
                 address,
                 &[],
+                crate::activity::source(coin, false),
             )
             .unwrap();
             println!("{}: {}", coin.id(), rows.len());

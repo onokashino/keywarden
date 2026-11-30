@@ -21,6 +21,20 @@ impl WalletWindow {
         Self::activity_tab(coin).map(|ix| ix + 1)
     }
 
+    /// Сервер истории открытого режима сети: свой из настроек или встроенный. `None`: такого
+    /// нет или запросы к серверам истории выключены.
+    pub(crate) fn indexer(&self, coin: Coin) -> Option<String> {
+        if !self.config.indexers {
+            return None;
+        }
+        let test = self.config.testnet;
+        self.config
+            .history_servers
+            .get(&chains::server_key(coin, test))
+            .cloned()
+            .or_else(|| crate::activity::source(coin, test).map(str::to_string))
+    }
+
     fn token_key(&self) -> String {
         chains::server_key(self.coin, self.config.testnet)
     }
@@ -68,10 +82,19 @@ impl WalletWindow {
         };
         let (generation, test, saved) = (n.generation, self.config.testnet, self.saved_tokens());
         let (server, tor, epoch) = (self.acct_server(), self.tor.clone(), self.epoch);
+        let finder = self.indexer(coin);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    tokens::load(&*tor, coin, test, &server, &address, &saved)
+                    tokens::load(
+                        &*tor,
+                        coin,
+                        test,
+                        &server,
+                        &address,
+                        &saved,
+                        finder.as_deref(),
+                    )
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {
@@ -172,12 +195,12 @@ impl WalletWindow {
 
     pub(crate) fn tokens_panel(&self, n: &Network, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
-        let (coin, test) = (n.coin, self.config.testnet);
+        let coin = n.coin;
         let hint = if coin == Coin::Sol {
             tr!(
                 "Что лежит на адресе кроме монеты сети. Отправить токен можно на вкладке «Отправить»"
             )
-        } else if tokens::finds(coin, test) {
+        } else if tokens::finds(coin) && self.indexer(coin).is_some() {
             tr!(
                 "В переводе предлагаются известные токены и те, что добавили вы. Найденные на адресе сначала проверьте: мусорные токены рассылают нарочно и подделывают названия"
             )

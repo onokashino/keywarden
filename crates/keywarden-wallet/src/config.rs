@@ -55,6 +55,17 @@ pub struct Config {
     /// «сеть:адрес» -> номера последних отправленных переводов (Ethereum, BNB): по ним
     /// находится застрявший перевод, чтобы его ускорить
     pub sent: BTreeMap<String, Vec<String>>,
+    /// с какой скорости начинает форма перевода: Bitcoin и родственные (0 сутки, 1 час,
+    /// 2 следующий блок), Ethereum и BNB (0..2), приоритет Solana (0 без доплаты)
+    pub send_speed: usize,
+    pub evm_speed: usize,
+    pub sol_priority: usize,
+    /// спрашивать историю и токены у серверов-обозревателей; выключено: только ноды сетей
+    pub indexers: bool,
+    /// свой сервер истории сети (ключ как у серверов)
+    pub history_servers: BTreeMap<String, String>,
+    /// показывать в списке и сети без монет
+    pub show_empty: bool,
 }
 
 impl Default for Config {
@@ -73,6 +84,12 @@ impl Default for Config {
             tokens: BTreeMap::new(),
             frozen: BTreeMap::new(),
             sent: BTreeMap::new(),
+            send_speed: 1,
+            evm_speed: 1,
+            sol_priority: 0,
+            indexers: true,
+            history_servers: BTreeMap::new(),
+            show_empty: false,
         }
     }
 }

@@ -52,6 +52,7 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("tab", NextSection, Some(CONTEXT)),
         // из поля ввода Tab уходит в форму: вкладки листает и Ctrl+Tab
         KeyBinding::new("ctrl-tab", NextSection, Some(CONTEXT)),
+        KeyBinding::new("ctrl-tab", NextSection, Some("WalletForm")),
         KeyBinding::new("up", PrevNetwork, Some(CONTEXT)),
         KeyBinding::new("escape", Back, Some(CONTEXT)),
         KeyBinding::new("alt-down", NextWallet, Some(CONTEXT)),
@@ -777,6 +778,14 @@ impl WalletWindow {
 
     /// Следующая вкладка страницы сети: у сетей с историей и связями их пять, у TRON тоже (ресурсы и история).
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Page::Settings(form) = &mut self.page {
+            form.next_tab();
+            cx.notify();
+            return;
+        }
+        if !matches!(self.page, Page::Wallet) {
+            return;
+        }
         let count = match Self::tokens_tab(self.coin) {
             Some(last) => last + 1,
             None => 5,

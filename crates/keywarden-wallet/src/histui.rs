@@ -759,11 +759,12 @@ impl WalletWindow {
     pub(crate) fn open_activity(&mut self, cx: &mut Context<Self>) {
         let coin = self.coin;
         let Some(n) = self.network(coin) else { return };
-        if matches!(n.activity, Some(Ok(_)))
-            || crate::activity::source(coin, self.config.testnet).is_none()
-        {
+        if matches!(n.activity, Some(Ok(_))) {
             return;
         }
+        let Some(server) = self.indexer(coin) else {
+            return;
+        };
         let Balance::Ready(found) = &n.balance else {
             return;
         };
@@ -775,7 +776,7 @@ impl WalletWindow {
                 .background_spawn(async move {
                     let mut all = vec![];
                     for a in &addresses {
-                        all.extend(crate::activity::load(&*tor, coin, test, a)?);
+                        all.extend(crate::activity::load(&*tor, coin, test, &server, a)?);
                     }
                     all.sort_by_key(|m| std::cmp::Reverse(m.time));
                     Ok(all)
@@ -826,9 +827,13 @@ impl WalletWindow {
             }
             Some(Ok(m)) => m.clone(),
             Some(Err(e)) => return panel.child(note(e.clone(), theme.danger)),
-            None if crate::activity::source(n.coin, self.config.testnet).is_none() => {
+            None if self.indexer(n.coin).is_none() => {
                 return panel.child(note(
-                    tr!("У этой сети нет открытого сервера истории").into(),
+                    if self.config.indexers {
+                        tr!("У этой сети нет открытого сервера истории").into()
+                    } else {
+                        tr!("Запросы к серверам истории выключены в настройках").into()
+                    },
                     theme.muted_foreground,
                 ));
             }

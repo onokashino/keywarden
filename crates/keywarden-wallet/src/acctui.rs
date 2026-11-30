@@ -377,7 +377,7 @@ impl WalletWindow {
             stake_energy: true,
             staking: false,
             asset: 0,
-            priority: 0,
+            priority: self.config.sol_priority.min(2),
             tokens: vec![],
             stage: Stage::Edit,
             error: None,
@@ -403,6 +403,7 @@ impl WalletWindow {
         );
         let listed = crate::tokens::tron_list(self.config.testnet, &self.saved_tokens());
         let (coin, test) = (self.coin, self.config.testnet);
+        let finder = self.indexer(coin);
         self.tasks.push(cx.spawn(async move |this, cx| {
             let tokens = cx
                 .background_spawn(async move {
@@ -410,7 +411,7 @@ impl WalletWindow {
                         return tron_tokens(&*tor, &server, &from, &listed);
                     }
                     // Solana: всё, что лежит на адресе; названия есть только у известных
-                    crate::tokens::load(&*tor, coin, test, &server, &from, &[])
+                    crate::tokens::load(&*tor, coin, test, &server, &from, &[], finder.as_deref())
                         .unwrap_or_default()
                         .into_iter()
                         .map(|r| {

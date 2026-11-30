@@ -6,7 +6,7 @@ use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -18,13 +18,29 @@ use keywarden_kit::client;
 use keywarden_kit::ui;
 
 pub(crate) struct SettingsForm {
+    /// открытый раздел настроек
+    tab: usize,
     servers: Vec<(Coin, Entity<InputState>)>,
+    /// свои серверы истории: только у сетей, где история идёт не с ноды
+    history: Vec<(Coin, Entity<InputState>)>,
     /// что сказать после «Сохранить»: текст и удача ли это
     note: Option<(String, bool)>,
     /// название открытого кошелька
     title: Entity<InputState>,
     /// «Удалить кошелёк» нажато: ждём подтверждения
     deleting: bool,
+}
+
+/// Сколько разделов в настройках.
+const TABS: usize = 6;
+
+impl SettingsForm {
+    /// Следующий раздел по кругу (Ctrl+Tab).
+    pub(crate) fn next_tab(&mut self) {
+        self.tab = (self.tab + 1) % TABS;
+        self.note = None;
+        self.deleting = false;
+    }
 }
 
 const SEED_SECONDS: [u64; 3] = [15, 30, 60];
@@ -54,6 +70,31 @@ impl WalletWindow {
                 (coin, input)
             })
             .collect();
+        let history = [Coin::Eth, Coin::Bnb, Coin::Sol, Coin::Tron]
+            .into_iter()
+            .map(|coin| {
+                let own = self
+                    .config
+                    .history_servers
+                    .get(&chains::server_key(coin, test))
+                    .cloned();
+                let default = crate::activity::source(coin, test)
+                    .map_or_else(|| tr!("открытого сервера нет").to_string(), str::to_string);
+                let input = cx.new(|cx| {
+                    let mut s = InputState::new(window, cx).placeholder(default);
+                    if let Some(own) = own {
+                        s.set_value(own, window, cx);
+                    }
+                    s
+                });
+                (coin, input)
+            })
+            .collect();
+        // раздел сохраняется, когда страница собирается заново (смена режима сетей)
+        let tab = match &self.page {
+            Page::Settings(form) => form.tab,
+            _ => 0,
+        };
         let name = self.wallet_title();
         let title = cx.new(|cx| {
             let mut s = InputState::new(window, cx).placeholder(tr!("Название кошелька"));
@@ -61,7 +102,9 @@ impl WalletWindow {
             s
         });
         self.page = Page::Settings(SettingsForm {
+            tab,
             servers,
+            history,
             note: None,
             title,
             deleting: false,
@@ -96,8 +139,29 @@ impl WalletWindow {
             }
             servers.insert(key, url);
         }
+        let mut history = self.config.history_servers.clone();
+        for (coin, input) in &form.history {
+            let key = chains::server_key(*coin, test);
+            let url = input.read(cx).value().trim().to_string();
+            if url.is_empty() {
+                history.remove(&key);
+            } else if url.starts_with("https://") || url.starts_with("http://") {
+                history.insert(key, url);
+            } else {
+                form.note = Some((
+                    tr!(
+                        "{network}: адрес сервера истории начинается с https:// или http://",
+                        network = coin.label()
+                    ),
+                    false,
+                ));
+                cx.notify();
+                return;
+            }
+        }
         form.note = Some((tr!("Сохранено, балансы спрашиваются заново").into(), true));
         self.config.servers = servers;
+        self.config.history_servers = history;
         self.config.save();
         self.fetch_all(true, cx);
         cx.notify();
@@ -238,6 +302,35 @@ impl WalletWindow {
                 )
             }))
             .child(
+                div().border_t_1().border_color(theme.table_row_border).child(ui::section(
+                tr!("Серверы истории"),
+                tr!("Историю и список токенов этих сетей отдаёт не нода, а сервер-обозреватель. Свой сервер должен быть того же вида"),
+                &theme,
+            )),
+            )
+            .children(form.history.iter().map(|(coin, input)| {
+                ui::row(
+                    coin.label(),
+                    h_flex()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().child(Input::new(input)))
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(match coin {
+                                    Coin::Eth => "Blockscout",
+                                    Coin::Bnb => "3xpl",
+                                    Coin::Sol => "Solana RPC",
+                                    _ => "TronGrid",
+                                }),
+                        ),
+                    &theme,
+                )
+            }))
+            .child(
                 ui::footer(&theme)
                     .when_some(form.note.clone(), |d, (text, ok)| {
                         d.child(
@@ -258,16 +351,110 @@ impl WalletWindow {
             );
         let test_panel = ui::panel(&theme)
             .child(ui::section(
-                tr!("Тестовые сети"),
-                tr!("Для пробы без риска: монеты там ничего не стоят, их бесплатно раздают краны"),
+                tr!("Режим и список"),
+                tr!("В Testnet монеты ничего не стоят, их бесплатно раздают краны: удобно для пробы без риска"),
                 &theme,
             ))
             .child(ui::row(
                 tr!("Режим"),
                 Switch::new("testnet")
                     .checked(self.config.testnet)
-                    .label(tr!("Работать в тестовых сетях"))
+                    .label(tr!("Работать в Testnet"))
                     .on_change(cx.listener(|this, v: &bool, w, cx| this.switch_testnet(*v, w, cx))),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Пустые сети"),
+                Switch::new("show-empty")
+                    .checked(self.config.show_empty)
+                    .label(tr!("Показывать в списке и сети без монет"))
+                    .on_change(cx.listener(|this, v: &bool, _, cx| {
+                        this.config.show_empty = *v;
+                        this.config.save();
+                        cx.notify();
+                    })),
+                &theme,
+            ));
+        // с какой скорости начинает форма перевода: в самой форме её можно сменить
+        let speed_row = |label: &'static str,
+                         id: &'static str,
+                         names: [&'static str; 3],
+                         now: usize,
+                         set: fn(&mut Self, usize),
+                         cx: &mut Context<Self>| {
+            ui::row(
+                label,
+                hug(ui::segmented(
+                    id,
+                    names.iter().map(|n| (None, n.to_string())).collect(),
+                    now.min(2),
+                    cx,
+                    move |this, ix, _, cx| {
+                        set(this, ix);
+                        this.config.save();
+                        cx.notify();
+                    },
+                )),
+                &theme,
+            )
+        };
+        let frozen: usize = self.config.frozen.values().map(Vec::len).sum();
+        let transfers = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Переводы"),
+                tr!("С какой скорости начинает форма перевода. В самой форме её всегда можно сменить"),
+                &theme,
+            ))
+            .child(speed_row(
+                "Bitcoin, Litecoin, Dogecoin",
+                "default-speed",
+                [tr!("За сутки"), tr!("За час"), tr!("Следующий блок")],
+                self.config.send_speed,
+                |this, ix| this.config.send_speed = ix,
+                cx,
+            ))
+            .child(speed_row(
+                "Ethereum, BNB Chain",
+                "default-gas",
+                [tr!("Не спеша"), tr!("Обычно"), tr!("Быстро")],
+                self.config.evm_speed,
+                |this, ix| this.config.evm_speed = ix,
+                cx,
+            ))
+            .child(speed_row(
+                "Solana",
+                "default-priority",
+                [tr!("Без доплаты"), tr!("Выше"), tr!("Высокий")],
+                self.config.sol_priority,
+                |this, ix| this.config.sol_priority = ix,
+                cx,
+            ))
+            .child(ui::row(
+                tr!("Замороженные монеты"),
+                h_flex()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(if frozen == 0 {
+                                tr!("нет").to_string()
+                            } else {
+                                tr!("во всех кошельках: {n}", n = frozen)
+                            }),
+                    )
+                    .when(frozen > 0, |d| {
+                        d.child(
+                            Button::new("unfreeze-all")
+                                .outline()
+                                .label(tr!("Разморозить все"))
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.config.frozen.clear();
+                                    this.config.save();
+                                    cx.notify();
+                                })),
+                        )
+                    }),
                 &theme,
             ));
         let tor_panel = ui::panel(&theme)
@@ -302,6 +489,37 @@ impl WalletWindow {
                             .text_color(theme.muted_foreground)
                             .child(tr!("Все следующие запросы пойдут новыми цепочками")),
                     ),
+                &theme,
+            ));
+        let privacy = ui::panel(&theme)
+            .child(ui::section(
+                tr!("Сторонние серверы"),
+                tr!("Ноды сетей нужны всегда. Серверы-обозреватели нужны только для истории и поиска токенов: им виден адрес, о котором вы спрашиваете"),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("История и токены"),
+                Switch::new("indexers")
+                    .checked(self.config.indexers)
+                    .label(tr!("Спрашивать серверы-обозреватели"))
+                    .on_change(cx.listener(|this, v: &bool, _, cx| {
+                        this.config.indexers = *v;
+                        this.config.save();
+                        // прежние ответы и ошибки больше не к месту
+                        for n in &mut this.networks {
+                            n.activity = None;
+                            n.tokens = None;
+                        }
+                        cx.notify();
+                    })),
+                &theme,
+            ))
+            .child(ui::row(
+                tr!("Суммы"),
+                Switch::new("hide-balances")
+                    .checked(self.config.hide_balances)
+                    .label(tr!("Скрывать балансы на экране"))
+                    .on_change(cx.listener(|this, _: &bool, _, cx| this.toggle_balances(cx))),
                 &theme,
             ));
         const ROTATE: [u64; 4] = [0, 10, 30, 60];
@@ -419,6 +637,11 @@ impl WalletWindow {
                     &theme,
                 ))
                 .child(ui::row(
+                    tr!("Цвет и значок"),
+                    self.look_editor(&self.look(&self.selected.clone().unwrap_or_default()), &theme, cx),
+                    &theme,
+                ))
+                .child(ui::row(
                     tr!("Удаление"),
                     if form.deleting {
                         v_flex()
@@ -516,14 +739,6 @@ impl WalletWindow {
                 ))
             })
             .child(ui::row(
-                tr!("Суммы"),
-                Switch::new("hide-balances")
-                    .checked(self.config.hide_balances)
-                    .label(tr!("Скрывать балансы на экране"))
-                    .on_change(cx.listener(|this, _: &bool, _, cx| this.toggle_balances(cx))),
-                &theme,
-            ))
-            .child(ui::row(
                 tr!("Сид-фраза на экране"),
                 hug(ui::segmented(
                     "seed-seconds",
@@ -550,6 +765,69 @@ impl WalletWindow {
                     .on_click(cx.listener(|this, _, _, cx| this.lock(cx)))),
                 &theme,
             ));
+        // разделы слева: одна длинная страница читалась как каша
+        let tabs = [
+            (IconName::Settings, tr!("Общие")),
+            (IconName::Wallet, tr!("Кошелёк")),
+            (IconName::Server, tr!("Сети")),
+            (IconName::ExternalLink, tr!("Переводы")),
+            (IconName::Globe, tr!("Приватность")),
+            (IconName::Shield, tr!("Безопасность")),
+        ];
+        let tab = form.tab.min(tabs.len() - 1);
+        let nav = v_flex()
+            .w(px(190.))
+            .flex_shrink_0()
+            .gap_1()
+            .p_3()
+            .border_r_1()
+            .border_color(theme.border)
+            .children(tabs.into_iter().enumerate().map(|(ix, (icon, name))| {
+                let on = ix == tab;
+                h_flex()
+                    .id(("settings-tab", ix))
+                    .h(px(34.))
+                    .gap_2p5()
+                    .px_2p5()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .text_sm()
+                    .when(on, |d| {
+                        d.bg(theme.secondary)
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                    })
+                    .when(!on, |d| {
+                        d.text_color(theme.muted_foreground)
+                            .hover(|d| d.bg(theme.secondary.opacity(0.5)))
+                    })
+                    .child(
+                        gpui_kit::component::Icon::new(icon)
+                            .small()
+                            .text_color(if on {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            }),
+                    )
+                    .child(name)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Page::Settings(form) = &mut this.page {
+                            form.tab = ix;
+                            form.note = None;
+                            form.deleting = false;
+                        }
+                        cx.notify();
+                    }))
+            }));
+        let body = v_flex().p_6().gap_6().map(|d| match tab {
+            0 => d.child(language).child(rotation),
+            1 => d.children(wallet).child(self.storage_panel(cx)),
+            2 => d.child(test_panel).child(networks),
+            3 => d.child(transfers),
+            4 => d.child(tor_panel).child(privacy),
+            _ => d.child(security),
+        });
         v_flex()
             .size_full()
             .child(Self::page_head(
@@ -564,23 +842,19 @@ impl WalletWindow {
                 &theme,
             ))
             .child(
-                div()
-                    .id("settings-scroll")
+                h_flex()
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .items_start()
+                    .child(nav.h_full())
                     .child(
-                        v_flex()
-                            .p_6()
-                            .gap_6()
-                            .child(self.storage_panel(cx))
-                            .children(wallet)
-                            .child(test_panel)
-                            .child(networks)
-                            .child(tor_panel)
-                            .child(rotation)
-                            .child(security)
-                            .child(language),
+                        div()
+                            .id("settings-scroll")
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .overflow_y_scroll()
+                            .child(body),
                     ),
             )
             .into_any_element()

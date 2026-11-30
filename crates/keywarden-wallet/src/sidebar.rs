@@ -212,7 +212,7 @@ impl WalletWindow {
     }
 
     /// Выбор цвета и значка кошелька.
-    fn look_editor(&self, look: &Look, theme: &Theme, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn look_editor(&self, look: &Look, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let color: Hsla = rgb(COLORS[look.color]).into();
         let label = |text: &'static str| {
             div()
@@ -372,7 +372,7 @@ impl WalletWindow {
             .iter()
             .filter(|n| empty(n) && n.coin != self.coin)
             .count();
-        let fold = !self.show_empty && hidden > 1;
+        let fold = !(self.show_empty || self.config.show_empty) && hidden > 1;
         let rows: Vec<_> = order
             .into_iter()
             .filter(|n| !fold || !empty(n) || n.coin == self.coin)

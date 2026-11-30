@@ -317,8 +317,14 @@ fn solana_tx(tx: &Value, me: &str, txid: &str, asset: &str) -> Vec<Move> {
 const SOLANA_LAST: usize = 20;
 
 /// Последние операции адреса, новые сверху.
-pub fn load(net: &dyn Net, coin: Coin, test: bool, address: &str) -> Result<Vec<Move>, String> {
-    let server = source(coin, test).ok_or(tr!("У этой сети нет открытого сервера истории"))?;
+pub fn load(
+    net: &dyn Net,
+    coin: Coin,
+    test: bool,
+    server: &str,
+    address: &str,
+) -> Result<Vec<Move>, String> {
+    let server = server.trim_end_matches('/');
     let t = if test { "t" } else { "" };
     let asset = format!("{t}{}", chains::symbol(coin));
     let get = |path: String| chains::get_json(net, address, &format!("{server}{path}"));
@@ -526,7 +532,7 @@ mod live {
                 "GbLFK6xMfCRdJEWwGkK86KFZ92PeVDHNoy2xXhZKqk1w",
             ),
         ] {
-            let moves = load(&Direct, coin, test, address).unwrap();
+            let moves = load(&Direct, coin, test, source(coin, test).unwrap(), address).unwrap();
             println!("{} test={test}: {}", coin.id(), moves.len());
             for m in moves.iter().take(4) {
                 let sign = if m.delta < 0 { "-" } else { "+" };
