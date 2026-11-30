@@ -260,6 +260,20 @@ impl WalletWindow {
                     .when_some(form.error.clone(), |d, e| {
                         d.child(div().flex_1().text_xs().text_color(theme.danger).child(e))
                     })
+                    // из своего хранилища всегда есть путь назад, к базе Keywarden: без него
+                    // человек, случайно выбравший своё хранилище, застревал на этом экране
+                    .when(self.own(), |d| {
+                        d.child(
+                            Button::new("unlock-back")
+                                .outline()
+                                .label(if creating {
+                                    tr!("Отмена")
+                                } else {
+                                    tr!("К базе Keywarden")
+                                })
+                                .on_click(cx.listener(|this, _, _, cx| this.set_storage(false, cx))),
+                        )
+                    })
                     .child(
                         Button::new("unlock")
                             .primary()

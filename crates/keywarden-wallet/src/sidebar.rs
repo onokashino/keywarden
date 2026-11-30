@@ -525,7 +525,7 @@ impl WalletWindow {
                             .border_1()
                             .border_color(theme.border)
                             .bg(theme.background)
-                            .text_sm()
+                            .text_xs()
                             .child(div().size(px(8.)).flex_shrink_0().rounded_full().bg(dot))
                             .child(div().flex_1().min_w_0().truncate().child(tor))
                             .child(

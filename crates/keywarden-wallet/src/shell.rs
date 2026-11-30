@@ -64,9 +64,9 @@ impl WalletWindow {
 
     pub(crate) fn tor_text(&self, theme: &Theme) -> (Hsla, String) {
         match &self.tor_status {
-            Status::Starting => (theme.warning, tr!("Tor подключается").to_string()),
-            Status::Ready => (theme.success, tr!("Через Tor").to_string()),
-            Status::Failed(e) => (theme.danger, tr!("Tor не работает: {e}", e = e)),
+            Status::Starting => (theme.warning, tr!("tor подключается").to_string()),
+            Status::Ready => (theme.success, tr!("через tor").to_string()),
+            Status::Failed(e) => (theme.danger, tr!("tor не работает: {e}", e = e)),
         }
     }
 
@@ -257,6 +257,8 @@ impl Render for WalletWindow {
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .child(content)
+            // плавная прокрутка колесом, как в основном окне
+            .child(keywarden_kit::smooth_scroll::listener())
             // тестовые сети нельзя не заметить: монеты там не настоящие
             .when(
                 self.config.testnet && matches!(self.state, State::Ready),

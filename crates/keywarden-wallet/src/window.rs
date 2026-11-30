@@ -146,6 +146,10 @@ pub struct WalletWindow {
     pub(crate) look_edit: bool,
     /// показывать в меню и пустые сети
     pub(crate) show_empty: bool,
+    /// адреса других своих кошельков в открытой сети: адрес -> запись кошелька. По ним граф
+    /// связей узнаёт перевод самому себе. Второе поле: для какой сети и режима собрано
+    pub(crate) elsewhere: std::collections::HashMap<String, String>,
+    pub(crate) elsewhere_for: Option<(Coin, bool, u64)>,
     /// метки своих адресов: (сеть, адрес) -> метка; поле правки метки и поиск по адресам
     pub(crate) labels: std::collections::HashMap<(String, String), String>,
     pub(crate) label_edit: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
@@ -213,6 +217,8 @@ impl WalletWindow {
             looks: Default::default(),
             look_edit: false,
             show_empty: false,
+            elsewhere: Default::default(),
+            elsewhere_for: None,
             labels: Default::default(),
             label_edit: None,
             addr_query: None,
@@ -630,6 +636,12 @@ impl WalletWindow {
                             Balance::Failed(e)
                         }
                     };
+                }
+                // вкладку с историей или связями открыли раньше, чем пришёл баланс: без этого
+                // она так и ждала бы, пока её не откроют заново
+                if this.coin == coin && this.has_history(coin) && matches!(this.section, 1 | 3 | 4)
+                {
+                    this.open_history(cx);
                 }
                 cx.notify();
             });
