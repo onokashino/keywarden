@@ -63,6 +63,7 @@ gpui_kit_assets::icon_assets!(
         Server,
         ShieldKeyhole,
         ArrowLeft,
+        Coins,
         FilePlus,
         List
     ]

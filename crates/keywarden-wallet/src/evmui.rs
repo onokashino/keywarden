@@ -69,13 +69,13 @@ fn hex_u128(v: &Value) -> Result<u128, String> {
 pub(crate) fn prepare(
     net: &dyn Net,
     server: &str,
-    chain: u64,
     from: &str,
+    listed: &[Token],
 ) -> Result<Ready, String> {
     let ask = |method: &str, params: Value| chains::rpc(net, from, server, method, params);
     let owner = evm::parse_address(from)?;
     let mut tokens = vec![];
-    for token in evm::tokens(chain) {
+    for token in listed {
         // balanceOf(адрес)
         let data = format!(
             "0x70a08231{}{}",
@@ -169,16 +169,16 @@ impl WalletWindow {
 
     fn evm_prepare(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.evm else { return };
-        let (from, server, chain, tor, epoch) = (
+        let (from, server, tor, epoch) = (
             form.from.clone(),
             self.evm_server(),
-            self.evm_chain(),
             self.tor.clone(),
             self.epoch,
         );
+        let listed = crate::tokens::evm_list(self.evm_chain(), &self.saved_tokens());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let ready = cx
-                .background_spawn(async move { prepare(&*tor, &server, chain, &from) })
+                .background_spawn(async move { prepare(&*tor, &server, &from, &listed) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let (true, Some(form)) = (this.epoch == epoch, &mut this.evm) {

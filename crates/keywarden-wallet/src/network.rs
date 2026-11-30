@@ -995,6 +995,7 @@ impl WalletWindow {
         }
         if Self::activity_tab(coin).is_some() {
             tabs.push((Some(IconName::RotateCcwClock), tr!("История").to_string()));
+            tabs.push((Some(IconName::Coins), tr!("Токены").to_string()));
         }
         let section = self.section.min(tabs.len() - 1);
         let faucet = chains::faucet(coin).filter(|_| self.config.testnet);
@@ -1018,6 +1019,9 @@ impl WalletWindow {
                         .when_some(faucet, |d, url| {
                             d.child(self.faucet_panel(n, url, cx).flex_shrink_0())
                         }),
+                    s if Some(s) == Self::tokens_tab(coin) => {
+                        d.child(self.tokens_panel(n, cx).flex_shrink_0())
+                    }
                     s if Some(s) == Self::activity_tab(coin) => {
                         d.child(self.activity_panel(n, cx).flex_shrink_0())
                     }

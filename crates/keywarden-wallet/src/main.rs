@@ -25,6 +25,8 @@ mod settings;
 mod shell;
 mod sidebar;
 mod storage;
+mod tokens;
+mod tokui;
 mod tor;
 mod tronres;
 mod unlock;
@@ -191,7 +193,7 @@ fn probe(args: &[String]) -> i32 {
             // у Ethereum и BNB: счёт, цена газа и известные токены на адресе
             if matches!(coin, Coin::Eth | Coin::Bnb) {
                 let chain = keywarden_core::evm::chain_id(coin == Coin::Bnb, test);
-                match evmui::prepare(&*tor, &server, chain, what) {
+                match evmui::prepare(&*tor, &server, what, keywarden_core::evm::tokens(chain)) {
                     Ok(r) => println!(
                         "nonce {}  gas price {:.2} gwei  tokens: {}",
                         r.nonce,

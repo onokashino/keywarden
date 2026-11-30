@@ -106,6 +106,8 @@ pub(crate) struct Network {
     pub history: Option<Result<Vec<crate::history::Entry>, String>>,
     /// то же у сетей со счетами: изменения баланса адресов
     pub activity: Option<Result<Vec<crate::activity::Move>, String>>,
+    /// токены адреса; загружаются, когда открывают вкладку
+    pub tokens: Option<Result<Vec<crate::tokens::Row>, String>>,
     /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
     pub generation: u64,
 }
@@ -157,6 +159,10 @@ pub struct WalletWindow {
     pub(crate) elsewhere_for: Option<(Coin, bool, u64)>,
     /// метки своих адресов: (сеть, адрес) -> метка; поле правки метки и поиск по адресам
     pub(crate) labels: std::collections::HashMap<(String, String), String>,
+    pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
+    pub(crate) token_busy: bool,
+    pub(crate) token_error: Option<String>,
+    pub(crate) token_clear: bool,
     pub(crate) label_edit: Option<(String, Entity<gpui_kit::component::input::InputState>)>,
     pub(crate) addr_query: Option<Entity<gpui_kit::component::input::InputState>>,
     /// адресаты открытого кошелька и поле с именем нового
@@ -227,6 +233,10 @@ impl WalletWindow {
             elsewhere: Default::default(),
             elsewhere_for: None,
             labels: Default::default(),
+            token_input: None,
+            token_busy: false,
+            token_error: None,
+            token_clear: false,
             label_edit: None,
             addr_query: None,
             contacts: vec![],
@@ -441,6 +451,7 @@ impl WalletWindow {
                 progress: Arc::default(),
                 history: None,
                 activity: None,
+                tokens: None,
                 generation: 0,
             })
             .collect();
@@ -468,6 +479,7 @@ impl WalletWindow {
         n.balance = Balance::Waiting;
         n.history = None;
         n.activity = None;
+        n.tokens = None;
         n.generation += 1;
         let generation = n.generation;
         // у Solana каждый адрес это отдельный счёт: спрашиваем столько, сколько показываем
@@ -637,6 +649,7 @@ impl WalletWindow {
                 if let Some(n) = this.network_mut(coin) {
                     n.history = None;
                     n.activity = None;
+                    n.tokens = None;
                 }
                 if let Some(n) = this.network_mut(coin) {
                     n.balance = match found {
@@ -655,6 +668,9 @@ impl WalletWindow {
                 }
                 if this.coin == coin && Some(this.section) == Self::activity_tab(coin) {
                     this.open_activity(cx);
+                }
+                if this.coin == coin && Some(this.section) == Self::tokens_tab(coin) {
+                    this.load_tokens(cx);
                 }
                 cx.notify();
             });
@@ -761,12 +777,9 @@ impl WalletWindow {
 
     /// Следующая вкладка страницы сети: у сетей с историей и связями их пять, у TRON тоже (ресурсы и история).
     pub(crate) fn step_section(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let count = if self.has_history(self.coin) || self.coin == Coin::Tron {
-            5
-        } else if Self::activity_tab(self.coin).is_some() {
-            4
-        } else {
-            3
+        let count = match Self::tokens_tab(self.coin) {
+            Some(last) => last + 1,
+            None => 5,
         };
         self.set_section((self.section + 1) % count, window, cx);
     }
@@ -784,6 +797,9 @@ impl WalletWindow {
         }
         if Some(section) == Self::activity_tab(self.coin) {
             self.open_activity(cx);
+        } else if Some(section) == Self::tokens_tab(self.coin) {
+            self.token_error = None;
+            self.open_tokens(window, cx);
         } else if section > 2 && self.coin == Coin::Tron {
             // форма при открытии спрашивает ресурсы сама; открытая спрашивает заново
             let fresh = self.acct.is_none();

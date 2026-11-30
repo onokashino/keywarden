@@ -192,6 +192,12 @@ impl Render for WalletWindow {
             .detach();
             self.addr_query = Some(input);
         }
+        // поле контракта очищается здесь: в обработчике ответа сети окна под рукой нет
+        if std::mem::take(&mut self.token_clear)
+            && let Some(input) = &self.token_input
+        {
+            input.update(cx, |i, cx| i.set_value("", window, cx));
+        }
         // фокус в поле ввода не трогаем; иначе он у окна, чтобы работали клавиши.
         // Стрелки и Ctrl+C принадлежат списку сетей только на странице кошелька.
         if !std::mem::take(&mut self.input_focused) && !self.focus.contains_focused(window, cx) {
@@ -247,7 +253,12 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &ToggleBalances, _, cx| this.toggle_balances(cx)))
             .on_action(cx.listener(|this, _: &ShowSeed, w, cx| this.open_seed(w, cx)))
             .on_action(cx.listener(|this, _: &Confirm, w, cx| this.confirm(w, cx)))
-            .on_action(cx.listener(|this, _: &OpenAsset, _, cx| this.open_network(this.coin, cx)))
+            .on_action(cx.listener(|this, _: &OpenAsset, w, cx| {
+                // Enter в поле ввода принадлежит полю: иначе страница прыгала бы на первую вкладку
+                if this.focus.is_focused(w) {
+                    this.open_network(this.coin, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &NextSection, w, cx| this.step_section(w, cx)))
             .on_action(cx.listener(|this, _: &OpenGuide, _, cx| this.open_guide(cx)))
             .on_action(cx.listener(|this, _: &ToggleTestnet, _, cx| {

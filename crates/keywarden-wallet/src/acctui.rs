@@ -122,7 +122,12 @@ fn abi_address(address: &str) -> Result<String, String> {
 }
 
 /// Балансы известных токенов на адресе. Токен, о котором сеть не ответила, не предлагается.
-fn tron_tokens(net: &dyn Net, server: &str, from: &str, test: bool) -> Vec<(tron::Token, u128)> {
+fn tron_tokens(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    listed: &[tron::Token],
+) -> Vec<(tron::Token, u128)> {
     let Ok(owner) = abi_address(from) else {
         return vec![];
     };
@@ -130,7 +135,7 @@ fn tron_tokens(net: &dyn Net, server: &str, from: &str, test: bool) -> Vec<(tron
         "{}/wallet/triggerconstantcontract",
         server.trim_end_matches('/')
     );
-    tron::tokens(test)
+    listed
         .iter()
         .filter_map(|token| {
             let reply = chains::post_json(
@@ -343,16 +348,16 @@ impl WalletWindow {
     /// Балансы известных токенов TRON на адресе отправителя.
     fn acct_tokens(&mut self, cx: &mut Context<Self>) {
         let Some(form) = &self.acct else { return };
-        let (server, tor, from, test, epoch) = (
+        let (server, tor, from, epoch) = (
             self.acct_server(),
             self.tor.clone(),
             form.from.clone(),
-            self.config.testnet,
             self.epoch,
         );
+        let listed = crate::tokens::tron_list(self.config.testnet, &self.saved_tokens());
         self.tasks.push(cx.spawn(async move |this, cx| {
             let tokens = cx
-                .background_spawn(async move { tron_tokens(&*tor, &server, &from, test) })
+                .background_spawn(async move { tron_tokens(&*tor, &server, &from, &listed) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let (true, Some(form)) = (this.epoch == epoch, &mut this.acct) {
