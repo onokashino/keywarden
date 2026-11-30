@@ -1,5 +1,5 @@
 //! Журнал кошелька: что он делает прямо сейчас. Запросы к серверам сетей, обращения к
-//! Keywarden, сообщения самой программы. Отдельное окно, открывается в любой момент.
+//! Keywarden, сообщения самой программы. Страница главного окна, открывается в любой момент.
 //!
 //! В журнал не попадает ничего секретного. Ключей и сид-фраз у кошелька нет вовсе, пароли
 //! и PIN сюда не пишутся, а адреса, номера транзакций и подписанные данные сокращаются до
@@ -174,9 +174,8 @@ impl JournalWindow {
 }
 
 impl Render for JournalWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
-        window.set_rem_size(theme.font_size);
         let all = snapshot();
         let total = all.len();
         let lines: Vec<Line> = all
@@ -186,9 +185,6 @@ impl Render for JournalWindow {
         let skip = lines.len().saturating_sub(SHOWN);
         v_flex()
             .size_full()
-            .bg(theme.background)
-            .text_color(theme.foreground)
-            .font_family(theme.font_family.clone())
             .child(
                 h_flex()
                     .flex_shrink_0()
@@ -292,20 +288,6 @@ impl Render for JournalWindow {
                             )
                     })),
             )
-    }
-}
-
-pub fn options(cx: &App) -> WindowOptions {
-    let bounds = Bounds::centered(None, size(px(900.), px(560.)), cx);
-    WindowOptions {
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: Some(TitlebarOptions {
-            title: Some(tr!("Журнал кошелька").into()),
-            ..Default::default()
-        }),
-        app_id: Some("keywarden-wallet".into()),
-        window_min_size: Some(size(px(520.), px(300.))),
-        ..Default::default()
     }
 }
 

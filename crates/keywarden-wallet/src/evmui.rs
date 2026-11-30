@@ -663,7 +663,7 @@ impl WalletWindow {
                 );
         }
         let ready = match &form.ready {
-            None => return panel.child(note(tr!("Спрашиваю сеть о счёте и комиссии").into())),
+            None => return panel.child(ui::loading(tr!("Спрашиваю сеть о счёте и комиссии"), 3, &theme)),
             Some(Err(e)) => {
                 return panel.child(
                     h_flex()

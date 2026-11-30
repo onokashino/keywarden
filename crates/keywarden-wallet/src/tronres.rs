@@ -489,10 +489,7 @@ impl WalletWindow {
         };
         let v = match &form.voting {
             None => {
-                return panel.child(note(
-                    tr!("Спрашиваю сеть о голосах").into(),
-                    theme.muted_foreground,
-                ));
+                return panel.child(ui::loading(tr!("Спрашиваю сеть о голосах"), 4, &theme));
             }
             Some(Err(e)) => return panel.child(note(e.clone(), theme.danger)),
             Some(Ok(v)) => v,
@@ -705,7 +702,7 @@ impl WalletWindow {
             return panel.child(note(tr!("Готовлю форму").into()));
         };
         let r = match &form.resources {
-            None => return panel.child(note(tr!("Спрашиваю сеть").into())),
+            None => return panel.child(ui::loading(tr!("Спрашиваю сеть"), 3, &theme)),
             Some(Err(e)) => {
                 return panel
                     .child(note(e.clone()))

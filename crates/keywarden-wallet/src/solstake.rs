@@ -309,10 +309,7 @@ impl WalletWindow {
         };
         let staking = match &form.sol_stake {
             None => {
-                return panel.child(note(
-                    tr!("Спрашиваю сеть о стейках").into(),
-                    theme.muted_foreground,
-                ));
+                return panel.child(ui::loading(tr!("Спрашиваю сеть о стейках"), 4, &theme));
             }
             Some(Err(e)) => return panel.child(note(e.clone(), theme.danger)),
             Some(Ok(s)) => s,

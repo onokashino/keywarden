@@ -5,11 +5,11 @@
 //! живут только в памяти и на диск не пишутся.
 
 use crate::chains;
-use crate::shell::short;
+use crate::shell::{coin_tile, short};
 use crate::sidebar::wallet_tile;
 use crate::window::*;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
-use gpui_kit::component::{ActiveTheme as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -344,11 +344,20 @@ impl WalletWindow {
         let theme = cx.theme().clone();
         let hits = self.search_hits(cx);
         let at = self.search_at.min(hits.len().saturating_sub(1));
-        let rows = hits.into_iter().enumerate().map(|(ix, hit)| {
-            let (kind, title, sub) = match hit {
-                Hit::Wallet { title, .. } => (tr!("кошелёк"), title, String::new()),
+        // строки идут группами: заголовок группы ставится там, где меняется вид находки
+        let mut list: Vec<AnyElement> = vec![];
+        let mut group = "";
+        for (ix, hit) in hits.into_iter().enumerate() {
+            let (kind, tile, title, sub) = match hit {
+                Hit::Wallet { id, title } => (
+                    tr!("Кошельки"),
+                    wallet_tile(&self.look(&id), 24., false),
+                    title,
+                    String::new(),
+                ),
                 Hit::Network(coin) => (
-                    tr!("сеть"),
+                    tr!("Сети"),
+                    coin_tile(coin, 24., &theme),
                     coin.label().to_string(),
                     chains::symbol(coin).to_string(),
                 ),
@@ -357,7 +366,8 @@ impl WalletWindow {
                     address,
                     label,
                 } => (
-                    tr!("адрес"),
+                    tr!("Адреса"),
+                    coin_tile(coin, 24., &theme),
                     if label.is_empty() {
                         short(&address)
                     } else {
@@ -365,35 +375,53 @@ impl WalletWindow {
                     },
                     coin.label().to_string(),
                 ),
-                Hit::Contact { name, address } => (tr!("адресат"), name, short(&address)),
+                Hit::Contact { name, address } => (
+                    tr!("Адресаты"),
+                    ui::icon_tile(IconName::ExternalLink, 24., &theme),
+                    name,
+                    short(&address),
+                ),
             };
-            h_flex()
-                .id(("hit", ix))
-                .h(px(40.))
-                .px_3()
-                .gap_3()
-                .rounded_md()
-                .cursor_pointer()
-                .when(ix == at, |d| d.bg(theme.primary.opacity(0.18)))
-                .when(ix != at, |d| d.hover(|d| d.bg(theme.secondary)))
-                .child(
+            if kind != group {
+                group = kind;
+                list.push(
                     div()
-                        .w(px(72.))
-                        .flex_shrink_0()
+                        .px_2()
+                        .pt_3()
+                        .pb_1p5()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(kind),
-                )
-                .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
-                .child(
-                    div()
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(sub),
-                )
-                .on_click(cx.listener(move |this, _, w, cx| this.search_go(ix, w, cx)))
-        });
+                        .child(kind)
+                        .into_any_element(),
+                );
+            }
+            list.push(
+                h_flex()
+                    .id(("hit", ix))
+                    .h(px(40.))
+                    .flex_shrink_0()
+                    .px_2()
+                    .gap_3()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .when(ix == at, |d| d.bg(theme.primary.opacity(0.16)))
+                    .when(ix != at, |d| d.hover(|d| d.bg(theme.secondary)))
+                    .child(tile)
+                    .child(div().flex_1().min_w_0().truncate().text_sm().child(title))
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .pr_1()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(sub),
+                    )
+                    .on_click(cx.listener(move |this, _, w, cx| this.search_go(ix, w, cx)))
+                    .into_any_element(),
+            );
+        }
+        let empty = list.is_empty();
         Some(
             div()
                 .id("search-shade")
@@ -412,24 +440,76 @@ impl WalletWindow {
                     v_flex()
                         .id("search-box")
                         .mt(px(96.))
-                        .w(px(560.))
-                        .p_2()
-                        .gap_1()
-                        .rounded_lg()
+                        .w(px(600.))
+                        .max_h(px(520.))
+                        .overflow_hidden()
+                        .rounded_xl()
                         .border_1()
                         .border_color(theme.border)
                         .bg(theme.popover)
                         .shadow_lg()
                         .on_click(|_, _, cx| cx.stop_propagation())
-                        .child(Input::new(input))
-                        .children(rows)
+                        // строка запроса: без своей рамки, отделена линией
                         .child(
-                            div()
-                                .px_3()
-                                .pt_1()
+                            h_flex()
+                                .h(px(52.))
+                                .flex_shrink_0()
+                                .px_4()
+                                .gap_2()
+                                .border_b_1()
+                                .border_color(theme.border)
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size_4()
+                                        .text_color(theme.muted_foreground),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .child(Input::new(input).appearance(false)),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .id("search-list")
+                                .flex_1()
+                                .min_h_0()
+                                .overflow_y_scroll()
+                                .px_2()
+                                .pb_2()
+                                .children(list)
+                                .when(empty, |d| {
+                                    d.child(
+                                        div()
+                                            .px_2()
+                                            .py_6()
+                                            .text_sm()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr!("Ничего не нашлось")),
+                                    )
+                                }),
+                        )
+                        .child(
+                            h_flex()
+                                .flex_shrink_0()
+                                .px_4()
+                                .py_2p5()
+                                .gap_4()
+                                .border_t_1()
+                                .border_color(theme.border)
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr!("↑↓ выбор · Enter открыть · Esc закрыть")),
+                                .child(ui::kbd_hint("up", tr!("выше")))
+                                .child(ui::kbd_hint("down", tr!("ниже")))
+                                .child(ui::kbd_hint("enter", tr!("открыть")))
+                                .child(ui::kbd_hint("escape", tr!("закрыть"))),
+                        )
+                        .with_animation(
+                            "search-in",
+                            Animation::new(std::time::Duration::from_millis(160))
+                                .with_easing(ease_out_quint()),
+                            |el, t| el.opacity(t).mt(px(96. - 10. * (1. - t))),
                         ),
                 ),
         )

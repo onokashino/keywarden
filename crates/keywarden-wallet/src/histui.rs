@@ -112,10 +112,7 @@ impl WalletWindow {
                 tr!("Сначала дождитесь баланса: по нему видно, что можно потратить").into(),
                 theme.muted_foreground,
             ))),
-            None => Err(panel.child(note(
-                tr!("Спрашиваю сеть о транзакциях").into(),
-                theme.muted_foreground,
-            ))),
+            None => Err(panel.child(ui::loading(tr!("Спрашиваю сеть о транзакциях"), 4, &theme))),
         }
     }
 
@@ -949,10 +946,7 @@ impl WalletWindow {
                 ));
             }
             None => {
-                return panel.child(note(
-                    tr!("Спрашиваю сеть о транзакциях").into(),
-                    theme.muted_foreground,
-                ));
+                return panel.child(ui::loading(tr!("Спрашиваю сеть о транзакциях"), 4, &theme));
             }
         };
         let coin = n.coin;

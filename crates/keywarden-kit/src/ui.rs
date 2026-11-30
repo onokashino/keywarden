@@ -69,6 +69,59 @@ pub fn icon_tile(icon: IconName, size: f32, theme: &gpui_kit::component::Theme) 
         .child(gpui_kit::component::Icon::new(icon).text_color(theme.primary))
 }
 
+/// Заглушка на время запроса: подпись, что именно спрашивается, и строки-скелеты на месте
+/// будущего списка. Скелеты проявляются с задержкой: при быстром ответе они не мелькают.
+pub fn loading(
+    text: impl Into<SharedString>,
+    rows: usize,
+    theme: &gpui_kit::component::Theme,
+) -> Div {
+    use gpui_kit::component::skeleton::Skeleton;
+    let widths = [0.34, 0.22, 0.28, 0.18];
+    v_flex_div()
+        .border_t_1()
+        .border_color(theme.table_row_border)
+        .child(
+            div()
+                .px_4()
+                .pt_3()
+                .pb_2()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(text.into()),
+        )
+        .children((0..rows).map(|ix| {
+            h_flex()
+                .h(px(40.))
+                .px_4()
+                .gap_3()
+                .child(Skeleton::new().size(px(24.)).rounded_md())
+                .child(
+                    Skeleton::new()
+                        .h_4()
+                        .w(relative(widths[ix % widths.len()]))
+                        .rounded_md(),
+                )
+                .child(div().flex_1())
+                .child(Skeleton::new().h_4().w(px(96.)).rounded_md())
+                .with_animation(
+                    ("loading-row", ix),
+                    Animation::new(std::time::Duration::from_millis(500)),
+                    |el, t| el.opacity(((t - 0.4) / 0.6).max(0.)),
+                )
+        }))
+}
+
+/// Появление страницы или карточки: проявляется и чуть поднимается. Место в раскладке
+/// при этом не меняется, соседние блоки не прыгают.
+pub fn appear(el: Div, id: impl Into<ElementId>) -> impl IntoElement {
+    el.relative().with_animation(
+        id,
+        Animation::new(std::time::Duration::from_millis(180)).with_easing(ease_out_quint()),
+        |el, t| el.opacity(t).top(px(8. * (1. - t))),
+    )
+}
+
 /// Индикатор ожидания: значок, от которого расходятся и гаснут два кольца.
 pub fn pulse_loader(icon: IconName, theme: &gpui_kit::component::Theme) -> Div {
     const BOX: f32 = 132.;

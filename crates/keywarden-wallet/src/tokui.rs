@@ -221,10 +221,7 @@ impl WalletWindow {
                 .child(text)
         };
         let panel = match &n.tokens {
-            None => panel.child(note(
-                tr!("Спрашиваю сеть о токенах").into(),
-                theme.muted_foreground,
-            )),
+            None => panel.child(ui::loading(tr!("Спрашиваю сеть о токенах"), 4, &theme)),
             Some(Err(e)) => panel.child(note(e.clone(), theme.danger)),
             Some(Ok(rows)) if rows.is_empty() => panel.child(note(
                 tr!("Токенов на адресе нет").into(),

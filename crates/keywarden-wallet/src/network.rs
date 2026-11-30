@@ -1251,11 +1251,12 @@ impl WalletWindow {
                             d.child(self.params_panel(n, cx).flex_shrink_0())
                         }),
                 })
+                .relative()
                 .with_animation(
                     ("tab", coin as usize * 8 + section),
-                    Animation::new(std::time::Duration::from_millis(140))
+                    Animation::new(std::time::Duration::from_millis(200))
                         .with_easing(ease_out_quint()),
-                    |el, t| el.opacity(0.6 + 0.4 * t),
+                    |el, t| el.opacity(0.4 + 0.6 * t).top(px(6. * (1. - t))),
                 ),
         )
         .children(self.advice_panel(cx).map(|p| p.flex_shrink_0()))

@@ -178,7 +178,7 @@ impl Render for WalletWindow {
         let started = std::time::Instant::now();
         let on_wallet = matches!(self.page, Page::Wallet);
         // сводке, как и странице сети, нужна вся ширина
-        let wide = on_wallet || matches!(self.page, Page::Overview);
+        let wide = on_wallet || matches!(self.page, Page::Overview | Page::Journal);
         if matches!(self.state, State::Locked) {
             self.ensure_unlock(window, cx);
         }
@@ -211,7 +211,13 @@ impl Render for WalletWindow {
         }
         // фокус в поле ввода не трогаем; иначе он у окна, чтобы работали клавиши.
         // Стрелки и Ctrl+C принадлежат списку сетей только на странице кошелька.
-        if !std::mem::take(&mut self.input_focused) && !self.focus.contains_focused(window, cx) {
+        // поле поиска убрано вместе с фокусом на нём: без этого клавиши ушли бы в никуда
+        let search_closed =
+            std::mem::replace(&mut self.had_search, self.search.is_some()) && self.search.is_none();
+        if search_closed
+            || (!std::mem::take(&mut self.input_focused)
+                && !self.focus.contains_focused(window, cx))
+        {
             window.focus(&self.focus, cx);
         }
         let content = match &self.state {
@@ -219,6 +225,16 @@ impl Render for WalletWindow {
             State::Locked => self.unlock_page(cx),
             State::Unavailable(e) => self.unavailable_page(e, cx),
             State::Ready => {
+                let page_id: usize = match &self.page {
+                    Page::Wallet => 0,
+                    Page::Settings(_) => 1,
+                    Page::Create(_) => 2,
+                    Page::Seed(_) => 3,
+                    Page::Guide => 4,
+                    Page::Overview => 5,
+                    Page::Transfer(_) => 6,
+                    Page::Journal => 7,
+                };
                 let page = match &self.page {
                     Page::Wallet => self.wallet_page(cx),
                     Page::Settings(form) => self.settings_page(form, cx),
@@ -226,6 +242,10 @@ impl Render for WalletWindow {
                     Page::Seed(view) => self.seed_page(view, cx),
                     Page::Guide => self.guide_page(cx),
                     Page::Overview => self.overview_page(cx),
+                    Page::Journal => match &self.journal {
+                        Some(journal) => journal.clone().into_any_element(),
+                        None => div().into_any_element(),
+                    },
                     Page::Transfer(form) => self.transfer_page(form, cx),
                 };
                 h_flex()
@@ -241,6 +261,13 @@ impl Render for WalletWindow {
                                 .when(!wide, |d| d.max_w(px(960.)))
                                 .h_full()
                                 .child(page),
+                        )
+                        // страница проявляется при смене: кошелёк, настройки, журнал, сводка
+                        .with_animation(
+                            ("page", page_id),
+                            Animation::new(std::time::Duration::from_millis(180))
+                                .with_easing(ease_out_quint()),
+                            |el, t| el.opacity(0.4 + 0.6 * t),
                         ),
                     )
                     .into_any_element()

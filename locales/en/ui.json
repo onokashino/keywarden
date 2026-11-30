@@ -878,9 +878,6 @@
   "Кошелёк, сеть, адрес, метка или адресат": "Wallet, network, address, label or recipient",
   "Поиск: Ctrl+K": "Search: Ctrl+K",
   "Что кошелёк узнал, пока вы их открывали. Точка: сеть ещё не спрашивалась. Нажатие открывает кошелёк": "What the wallet learned while you had them open. A dot: the network has not been asked yet. Click opens the wallet",
-  "адресат": "recipient",
-  "кошелёк": "wallet",
-  "↑↓ выбор · Enter открыть · Esc закрыть": "↑↓ move · Enter open · Esc close",
   "Сохранить запрос": "Save request",
   "Сумма не распознана": "The amount is not recognised",
   "Запрос сохранён, адрес получения сменён": "Request saved, the receiving address has changed",
@@ -960,5 +957,8 @@
   "Контракт обмена в сети сменился: обновите Keywarden": "The swap contract on the network has changed: update Keywarden",
   "Как менять": "How to swap",
   "Внутри сети": "Inside the network",
-  "В другую сеть": "To another network"
+  "В другую сеть": "To another network",
+  "Ничего не нашлось": "Nothing found",
+  "выше": "up",
+  "ниже": "down"
 }

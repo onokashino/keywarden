@@ -137,6 +137,8 @@ pub(crate) enum Page {
     Guide,
     /// сводка по всем кошелькам
     Overview,
+    /// журнал запросов и событий
+    Journal,
     Transfer(TransferForm),
 }
 
@@ -187,6 +189,8 @@ pub struct WalletWindow {
     pub(crate) dex: Option<crate::dexui::DexForm>,
     /// вкладка «Обмен» у сетей с DEX: показан обмен в другую сеть, а не внутри этой
     pub(crate) swap_cross: bool,
+    /// в прошлом кадре был открыт поиск: после его закрытия фокус возвращается окну
+    pub(crate) had_search: bool,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) token_busy: bool,
     pub(crate) token_error: Option<String>,
@@ -226,7 +230,7 @@ pub struct WalletWindow {
     pub(crate) search: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) search_at: usize,
     /// окно журнала, если открыто
-    pub(crate) journal: Option<AnyWindowHandle>,
+    pub(crate) journal: Option<Entity<crate::journal::JournalWindow>>,
     pub(crate) refreshed: std::time::Instant,
     /// время последнего ответа сети, «14:03»
     pub(crate) updated: Option<String>,
@@ -278,6 +282,7 @@ impl WalletWindow {
             swap: None,
             dex: None,
             swap_cross: false,
+            had_search: false,
             token_input: None,
             token_busy: false,
             token_error: None,
@@ -1118,21 +1123,17 @@ impl WalletWindow {
     }
 
     /// Вернуться к кошельку из настроек, мастера или показа фразы.
-    /// Открыть окно журнала или показать уже открытое.
+    /// Открыть журнал страницей этого окна; повторное нажатие возвращает к кошельку.
     pub(crate) fn open_journal(&mut self, cx: &mut Context<Self>) {
-        if let Some(handle) = self.journal
-            && handle
-                .update(cx, |_, window, _| window.activate_window())
-                .is_ok()
-        {
-            return;
+        if matches!(self.page, Page::Journal) {
+            self.page = Page::Wallet;
+        } else {
+            // журнал живёт, пока открыто окно: строки он копит и не на своей странице
+            self.journal
+                .get_or_insert_with(|| cx.new(crate::journal::JournalWindow::new));
+            self.page = Page::Journal;
         }
-        match gpui_kit::open_window(crate::journal::options(cx), cx, |_, cx| {
-            cx.new(crate::journal::JournalWindow::new)
-        }) {
-            Ok((handle, _)) => self.journal = Some(handle),
-            Err(e) => tracing::warn!("окно журнала не открылось: {e}"),
-        }
+        cx.notify();
     }
 
     pub(crate) fn back(&mut self, cx: &mut Context<Self>) {
