@@ -185,6 +185,8 @@ pub struct WalletWindow {
     /// вкладка «Обмен»
     pub(crate) swap: Option<crate::swapui::SwapForm>,
     pub(crate) dex: Option<crate::dexui::DexForm>,
+    /// вкладка «Обмен» у сетей с DEX: показан обмен в другую сеть, а не внутри этой
+    pub(crate) swap_cross: bool,
     pub(crate) token_input: Option<Entity<gpui_kit::component::input::InputState>>,
     pub(crate) token_busy: bool,
     pub(crate) token_error: Option<String>,
@@ -275,6 +277,7 @@ impl WalletWindow {
             sign: None,
             swap: None,
             dex: None,
+            swap_cross: false,
             token_input: None,
             token_busy: false,
             token_error: None,

@@ -38,6 +38,10 @@ pub fn describe(tx: &Tx, bnb: bool, test: bool, from: &[u8; 20]) -> Result<Strin
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
+    // обмен между сетями: вызов роутера THORChain с пометкой, которую можно прочитать
+    if let Some(d) = keywarden_core::swap::review(tx, now)? {
+        return Ok(describe_deposit(&d, &unit, fee));
+    }
     if let Some(call) = keywarden_core::dex::review(tx, from, now)? {
         return describe_call(tx, &call, &unit, fee, from);
     }
@@ -119,6 +123,32 @@ fn token_text(
             contract = evm::address_text(contract)
         ),
     }
+}
+
+/// Текст для обмена между сетями через роутер THORChain.
+fn describe_deposit(d: &keywarden_core::swap::Deposit, unit: &str, fee: u128) -> String {
+    let name = keywarden_core::swap::asset(d.memo.coin);
+    let ticker = name.split('.').nth(1).unwrap_or(name);
+    let money = |v: u128| format!("{} {unit}", evm::units_text(v, 18));
+    [
+        tr!("Обмен через THORChain").to_string(),
+        tr!("Отдаёте {amount}", amount = money(d.amount)),
+        tr!(
+            "Получите не меньше {amount} на {to}",
+            amount = format!(
+                "{} {ticker}",
+                evm::units_text(u128::from(d.memo.limit), 8)
+            ),
+            to = d.memo.dest
+        ),
+        tr!("Если курс окажется хуже, обмен не состоится и монеты вернутся за вычетом комиссий сетей").to_string(),
+        tr!(
+            "Адрес хранилища {vault}: его сообщил сервер обмена, проверить его Keywarden не может",
+            vault = evm::address_text(&d.vault)
+        ),
+        tr!("Комиссия сети до {fee}", fee = money(fee)),
+    ]
+    .join("\n")
 }
 
 /// Текст для обмена на DEX и для разрешения тратить токен.

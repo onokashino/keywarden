@@ -213,6 +213,7 @@ impl WalletWindow {
                 .text_color(color)
                 .child(text)
         };
+        let panel = panel.children(self.swap_mode_row(cx));
         if self.config.testnet {
             return panel.child(note(
                 tr!("Обмен работает только в Mainnet: в Testnet менять нечего").into(),

@@ -956,5 +956,9 @@
   "включается": "activating",
   "комиссия {n}%": "commission {n}%",
   "останавливается": "stopping",
-  "работает": "active"
+  "работает": "active",
+  "Контракт обмена в сети сменился: обновите Keywarden": "The swap contract on the network has changed: update Keywarden",
+  "Как менять": "How to swap",
+  "Внутри сети": "Inside the network",
+  "В другую сеть": "To another network"
 }

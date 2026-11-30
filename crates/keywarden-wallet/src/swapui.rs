@@ -2,6 +2,7 @@
 //! обмена это свой же адрес в другой сети; перевод показывает и подписывает Keywarden.
 
 use crate::chains;
+use crate::sendui::Stage;
 use crate::shell::{hug, short};
 use crate::swap::{self, Quote};
 use crate::window::*;
@@ -44,10 +45,12 @@ impl WalletWindow {
 
     pub(crate) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if Self::dex_router(self.coin).is_some() {
-            return self.open_dex(window, cx);
+            // у этих сетей на вкладке два обмена: внутри сети и в другую сеть
+            self.open_dex(window, cx);
+        } else {
+            // монеты для перевода нужны заранее: форма отправки готовит их в фоне
+            self.open_send(window, cx);
         }
-        // монеты для перевода нужны заранее: форма отправки готовит их в фоне
-        self.open_send(window, cx);
         if self.swap.is_some() {
             return;
         }
@@ -121,7 +124,11 @@ impl WalletWindow {
                         if amount < q.min_in {
                             return Err(tr!(
                                 "Слишком мало: комиссии съедят всё. Нужно не меньше {amount}",
-                                amount = chains::amount(u128::from(q.min_in), from, false)
+                                amount = format!(
+                                    "{} {}",
+                                    keywarden_core::evm::units_text(u128::from(q.min_in), 8),
+                                    chains::symbol(from)
+                                )
                             ));
                         }
                         Ok((amount, to, dest, q))
@@ -150,8 +157,101 @@ impl WalletWindow {
         if chrono::Utc::now().timestamp() >= q.expiry {
             return self.swap_error(tr!("Оценка устарела: спросите курс заново").into(), cx);
         }
-        let memo = swap::memo(to, &dest, &q).text();
-        self.send_swap(q.inbound, amount, memo, window, cx);
+        let memo = swap::memo(to, &dest, &q);
+        if matches!(self.coin, Coin::Eth | Coin::Bnb) {
+            return self.evm_swap(q, amount, memo, cx);
+        }
+        self.send_swap(q.inbound, amount, memo.text(), window, cx);
+    }
+
+    /// Обмен из Ethereum и BNB: монета сети уходит вызовом роутера THORChain. Дальше всё
+    /// идёт на вкладке «Отправить», как у обычного перевода.
+    fn evm_swap(
+        &mut self,
+        q: Quote,
+        amount: u64,
+        memo: keywarden_core::swap::Memo,
+        cx: &mut Context<Self>,
+    ) {
+        use keywarden_core::evm;
+        let coin = self.coin;
+        let Some(form) = &self.evm else { return };
+        if !matches!(form.stage(), Stage::Edit) {
+            return;
+        }
+        let (from, chain_id) = (form.from.clone(), self.evm_chain());
+        self.section = 2;
+        let built = (|| {
+            let router = keywarden_core::swap::evm_router(chain_id)
+                .ok_or_else(|| tr!("такую пару здесь не поменять").to_string())?;
+            // сервер называет роутер сам: по устаревшему обмен бы не состоялся
+            let named = q.router.as_deref().and_then(|r| evm::parse_address(r).ok());
+            if named != Some(router) {
+                return Err(tr!("Контракт обмена в сети сменился: обновите Keywarden").into());
+            }
+            // THORChain считает в единицах 10^-8, сеть в 10^-18
+            let value = u128::from(amount) * 10u128.pow(10);
+            let deposit = keywarden_core::swap::Deposit {
+                vault: evm::parse_address(&q.inbound)?,
+                amount: value,
+                memo,
+                expiry: chrono::Utc::now().timestamp().max(0) as u64 + 900,
+            };
+            Ok::<_, String>(evm::Tx {
+                nonce: 0,
+                gas_price: 0,
+                gas: 0,
+                to: router,
+                value,
+                data: deposit.data(),
+                chain_id,
+            })
+        })();
+        let tx = match built {
+            Ok(tx) => tx,
+            Err(e) => return self.evm_fail(e, cx),
+        };
+        let (server, tor, epoch) = (self.evm_server(), self.tor.clone(), self.epoch);
+        self.evm_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let built = cx
+                .background_spawn(
+                    async move { crate::dex::finish(&*tor, &server, &from, tx) },
+                )
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch || this.coin != coin {
+                    return;
+                }
+                match built {
+                    Ok(tx) => this.evm_sign(tx, cx),
+                    Err(e) => this.evm_fail(e, cx),
+                }
+            });
+        }));
+    }
+
+    /// Переключатель вкладки у сетей с DEX: менять внутри сети или в другую сеть.
+    pub(crate) fn swap_mode_row(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let theme = cx.theme().clone();
+        Self::dex_router(self.coin)?;
+        Some(ui::row(
+            tr!("Как менять"),
+            hug(ui::segmented(
+                "swap-mode",
+                vec![
+                    (None, tr!("Внутри сети").to_string()),
+                    (None, tr!("В другую сеть").to_string()),
+                ],
+                usize::from(self.swap_cross),
+                cx,
+                |this, ix, _, cx| {
+                    this.swap_cross = ix == 1;
+                    cx.notify();
+                },
+            )),
+            &theme,
+        ))
     }
 
     pub(crate) fn swap_panel(&self, cx: &mut Context<Self>) -> Div {
@@ -172,6 +272,7 @@ impl WalletWindow {
                 .text_color(color)
                 .child(text)
         };
+        let panel = panel.children(self.swap_mode_row(cx));
         if self.config.testnet {
             return panel.child(note(
                 tr!("Обмен работает только в Mainnet: в Testnet менять нечего").into(),

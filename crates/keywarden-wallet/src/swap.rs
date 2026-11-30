@@ -20,6 +20,8 @@ pub const SLIP_BPS: u64 = 300;
 pub struct Quote {
     /// адрес хранилища в сети-отправителе
     pub inbound: String,
+    /// контракт-роутер, если сеть-отправитель его требует (Ethereum, BNB)
+    pub router: Option<String>,
     pub expected: u64,
     /// меньше этого отправлять нельзя: комиссии съедят всё
     pub min_in: u64,
@@ -44,6 +46,7 @@ fn parse_quote(v: &Value) -> Result<Quote, String> {
     let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
     Ok(Quote {
         inbound: v["inbound_address"].as_str().ok_or_else(bad)?.to_string(),
+        router: v["router"].as_str().map(str::to_string),
         expected: num(&v["expected_amount_out"])
             .filter(|x| *x > 0)
             .ok_or_else(bad)?,
@@ -142,6 +145,47 @@ mod live {
             );
             assert!(crate::send::recipient(&q.inbound, Coin::Btc, false).is_ok());
             assert!(memo(to, dest, &q).text().len() <= keywarden_core::swap::MAX_MEMO);
+        }
+    }
+
+    /// Живая сеть: оценка обмена из Ethereum и BNB называет тот же роутер, что вшит в
+    /// Keywarden, а сама сеть соглашается выполнить собранный вызов.
+    #[test]
+    #[ignore]
+    fn evm_swaps_go_through_the_pinned_router() {
+        use keywarden_core::evm;
+        use keywarden_core::swap::{Deposit, evm_router};
+        // чужой адрес с монетами: сеть при оценке газа подпись не сверяет
+        let from = "0xF977814e90dA44bFA03b6295A0616a897441aceC";
+        let dest = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+        for (coin, chain) in [(Coin::Eth, 1), (Coin::Bnb, 56)] {
+            let amount = 100_000_000;
+            let q = quote(&Direct, coin, Coin::Btc, amount, dest).unwrap();
+            let router = evm_router(chain).unwrap();
+            assert_eq!(
+                q.router.as_deref().and_then(|r| evm::parse_address(r).ok()),
+                Some(router)
+            );
+            let value = u128::from(amount) * 10u128.pow(10);
+            let deposit = Deposit {
+                vault: evm::parse_address(&q.inbound).unwrap(),
+                amount: value,
+                memo: memo(Coin::Btc, dest, &q),
+                expiry: chrono::Utc::now().timestamp() as u64 + 900,
+            };
+            let tx = evm::Tx {
+                nonce: 0,
+                gas_price: 0,
+                gas: 0,
+                to: router,
+                value,
+                data: deposit.data(),
+                chain_id: chain,
+            };
+            let server = chains::default_server(coin, false);
+            let tx = crate::dex::finish(&Direct, server, from, tx).unwrap();
+            println!("{coin:?}: gas {} expected {}", tx.gas, q.expected);
+            assert!(tx.gas > 21_000);
         }
     }
 }

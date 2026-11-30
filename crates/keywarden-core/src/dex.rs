@@ -20,7 +20,7 @@ pub struct Router {
     pub wrapped: [u8; 20],
 }
 
-const fn hex20(s: &str) -> [u8; 20] {
+pub(crate) const fn hex20(s: &str) -> [u8; 20] {
     let b = s.as_bytes();
     let mut out = [0u8; 20];
     let mut i = 0;
