@@ -52,6 +52,8 @@ struct Row {
 
 pub struct EntryEditor {
     id: Option<String>,
+    /// отпечаток формы сразу после открытия: с ним сравнивается, меняли ли что-нибудь
+    baseline: u64,
     kind: EntryKind,
     group: Option<String>,
     groups: Vec<GroupView>,
@@ -290,9 +292,10 @@ impl EntryEditor {
             }
         }
 
-        Self {
+        let mut this = Self {
             id: detail.map(|d| d.summary.id.clone()),
             kind,
+            baseline: 0,
             group,
             groups,
             title,
@@ -322,7 +325,9 @@ impl EntryEditor {
             error: None,
             saving: false,
             tasks: vec![],
-        }
+        };
+        this.baseline = this.fingerprint(cx);
+        this
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1220,6 +1225,43 @@ impl EntryEditor {
     }
 
     /// запрос на сохранение ушёл, ответа ещё нет
+    /// Запись, которую правят; у новой её ещё нет.
+    pub fn entry_id(&self) -> Option<&str> {
+        self.id.as_deref()
+    }
+
+    /// Отпечаток того, что форма сохранила бы сейчас. Сама правка для сравнения не годится:
+    /// нетронутая карта уже несёт в ней тип, выведенный из номера.
+    fn fingerprint(&self, cx: &App) -> u64 {
+        use std::hash::{Hash as _, Hasher as _};
+        let mut h = std::collections::hash_map::DefaultHasher::new();
+        match self.patch(cx) {
+            Ok(p) => {
+                for f in &p.set {
+                    (&f.name, f.value.expose(), f.protected).hash(&mut h);
+                }
+                (
+                    p.remove,
+                    p.tags,
+                    p.expires,
+                    p.group,
+                    p.kind.map(|k| k as u8),
+                )
+                    .hash(&mut h);
+                format!("{:?}", p.autotype).hash(&mut h);
+            }
+            // что не разбирается, то уже не как при открытии
+            Err(e) => e.hash(&mut h),
+        }
+        h.finish()
+    }
+
+    /// Есть ли в редакторе несохранённое: от этого зависит, можно ли молча уйти к другой
+    /// записи.
+    pub fn dirty(&self, cx: &App) -> bool {
+        self.fingerprint(cx) != self.baseline
+    }
+
     pub fn saving(&self) -> bool {
         self.saving
     }

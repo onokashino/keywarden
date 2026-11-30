@@ -831,5 +831,6 @@
   "Спрашивать серверы-обозреватели": "Ask explorer servers",
   "Сторонние серверы": "Third-party servers",
   "во всех кошельках: {n}": "across all wallets: {n}",
-  "открытого сервера нет": "no open server"
+  "открытого сервера нет": "no open server",
+  "Сначала сохраните или отмените правку этой записи": "Save or cancel the edit of this entry first"
 }

@@ -3029,6 +3029,33 @@ impl MainWindow {
             .map(|e| e.id.clone())
     }
 
+    /// Выбор записи нажатием в списке. Открытый редактор привязан к своей записи: если
+    /// просто сменить выделение, правка и сохранение ушли бы в прежнюю запись, хотя
+    /// выделена уже другая. Поэтому редактор без правок закрывается, а с несохранённой
+    /// правкой переход не происходит. Ответ: выбрана ли запись.
+    fn pick(&mut self, ix: usize, cx: &mut Context<Self>) -> bool {
+        if let Some(editor) = &self.editor {
+            let target = self.entries.get(ix).map(|e| e.id.as_str());
+            let editor = editor.read(cx);
+            if editor.entry_id() != target {
+                if editor.saving() {
+                    return false;
+                }
+                if editor.dirty(cx) {
+                    self.flash(
+                        tr!("Сначала сохраните или отмените правку этой записи"),
+                        true,
+                        cx,
+                    );
+                    return false;
+                }
+                self.editor = None;
+            }
+        }
+        self.select(Some(ix), cx);
+        true
+    }
+
     fn select(&mut self, ix: Option<usize>, cx: &mut Context<Self>) {
         let changed = ix.and_then(|i| self.entries.get(i)).map(|e| &e.id)
             != self.detail.as_ref().map(|d| &d.summary.id);
@@ -7147,8 +7174,7 @@ impl MainWindow {
                     .when(active, |d| d.bg(theme.list_active))
                     .when(!active, |d| d.hover(|d| d.bg(theme.secondary)))
                     .on_click(cx.listener(move |this, ev: &ClickEvent, w, cx| {
-                        this.select(Some(ix), cx);
-                        if ev.click_count() >= 2 {
+                        if this.pick(ix, cx) && ev.click_count() >= 2 {
                             this.edit_selected(w, cx);
                         }
                     }))
@@ -7390,8 +7416,9 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_active))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select(Some(ix), cx);
-                        this.copy("totp", cx);
+                        if this.pick(ix, cx) {
+                            this.copy("totp", cx);
+                        }
                     }))
                     .child(
                         h_flex()
@@ -7513,8 +7540,9 @@ impl MainWindow {
                                             )
                                             .on_click(cx.listener(move |this, _, _, cx| {
                                                 cx.stop_propagation();
-                                                this.select(Some(ix), cx);
-                                                this.copy_next_code(next.clone(), cx);
+                                                if this.pick(ix, cx) {
+                                                    this.copy_next_code(next.clone(), cx);
+                                                }
                                             })),
                                     )
                                 })
@@ -7573,8 +7601,9 @@ impl MainWindow {
                     .cursor_pointer()
                     .hover(|d| d.bg(theme.list_active))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.select(Some(ix), cx);
-                        this.copy("totp", cx);
+                        if this.pick(ix, cx) {
+                            this.copy("totp", cx);
+                        }
                     }))
                     .child(crate::brands::tile(
                         e,
