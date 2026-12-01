@@ -5,7 +5,7 @@
 use crate::chains;
 use crate::dex;
 use crate::sendui::Stage;
-use crate::shell::{coin_tile, short};
+use crate::shell::coin_tile;
 use crate::swap;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -23,6 +23,9 @@ use keywarden_kit::ui;
 
 /// Допуск курса на выбор, в сотых долях процента.
 const SLIPS: [u32; 3] = [50, 100, 300];
+
+/// Сколько своих адресов сети назначения показывать на выбор.
+const OWN_MAX: usize = 8;
 
 /// Что получить: токен или монету этой же сети (0 это монета, дальше токены по порядку)
 /// либо монету другой сети.
@@ -59,6 +62,8 @@ pub(crate) struct SwapForm {
     dest_other: bool,
     /// какой из своих адресов сети назначения
     dest_own: usize,
+    /// сколько свежих адресов показать сверх первого
+    dest_more: usize,
     dest: Entity<InputState>,
     /// номер допуска курса в `SLIPS`
     slip: usize,
@@ -143,26 +148,52 @@ impl WalletWindow {
             .collect()
     }
 
-    /// Свои адреса, куда может прийти результат.
-    fn swap_own(&self, get: Asset) -> Vec<String> {
-        match get {
-            Asset::Here(_) => self.evm.iter().map(|f| f.from.clone()).collect(),
-            Asset::There(coin) => {
-                let Some(n) = self.network(coin) else {
-                    return vec![];
-                };
-                let mut list: Vec<String> = self.receive(n).into_iter().collect();
-                if !chains::many_addresses(coin) {
-                    for a in self.listed(n).unwrap_or_default() {
-                        if !list.contains(&a) {
-                            list.push(a);
-                        }
-                    }
-                }
-                list.truncate(4);
-                list
-            }
+    /// Свои адреса, куда может прийти результат. У сетей со многими адресами это свежие,
+    /// ещё не тронутые адреса приёма (сколько сверх первого, решает `more`), у остальных
+    /// все заведённые.
+    fn swap_own(&self, get: Asset, more: usize) -> Vec<String> {
+        let coin = match get {
+            Asset::Here(_) => return self.evm.iter().map(|f| f.from.clone()).collect(),
+            Asset::There(coin) => coin,
+        };
+        let Some(n) = self.network(coin) else {
+            return vec![];
+        };
+        if let (true, Balance::Ready(f)) = (chains::many_addresses(coin), &n.balance) {
+            return f
+                .addresses
+                .iter()
+                .filter(|a| a.chain == 0 && !a.used)
+                .take(1 + more)
+                .map(|a| a.address.clone())
+                .collect();
         }
+        let mut list = self.listed(n).unwrap_or_default();
+        if list.is_empty() {
+            list.extend(self.receive(n));
+        }
+        list.truncate(OWN_MAX);
+        list
+    }
+
+    /// Ещё один свой адрес в сети назначения: из того же сида, следующий по счёту.
+    fn swap_more(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.swap else { return };
+        let Asset::There(coin) = form.get else { return };
+        if chains::many_addresses(coin) {
+            // следующий нетронутый адрес уже известен из обхода сети
+            form.dest_more = (form.dest_more + 1).min(OWN_MAX - 1);
+            form.dest_own = form.dest_more;
+        } else if let Some(id) = self.selected.clone() {
+            let mut count = 0;
+            self.config.set_coin(&id, coin.id(), |p| {
+                p.addresses = (p.addresses.max(1) + 1).min(OWN_MAX as u32);
+                count = p.addresses;
+            });
+            form.dest_own = count as usize - 1;
+            self.request_account(coin, cx);
+        }
+        self.swap_touch(cx);
     }
 
     pub(crate) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -217,6 +248,7 @@ impl WalletWindow {
             amount,
             dest_other: false,
             dest_own: 0,
+            dest_more: 0,
             dest,
             slip: if dex { 1 } else { 2 },
             quote: None,
@@ -237,7 +269,7 @@ impl WalletWindow {
         };
         if !form.dest_other {
             return self
-                .swap_own(form.get)
+                .swap_own(form.get, form.dest_more)
                 .get(form.dest_own)
                 .cloned()
                 .ok_or_else(|| {
@@ -833,6 +865,7 @@ impl WalletWindow {
                         if let Some(form) = &mut this.swap {
                             if form.get != get {
                                 form.dest_own = 0;
+                                form.dest_more = 0;
                                 // между сетями курс успевает уйти дальше: допуск шире
                                 form.slip = if dex { 1 } else { 2 };
                             }
@@ -1018,7 +1051,7 @@ impl WalletWindow {
             .into_any_element(),
         ));
         // куда: свой адрес из списка или любой другой
-        let own = self.swap_own(form.get);
+        let own = self.swap_own(form.get, form.dest_more);
         let dest_coin = match form.get {
             Asset::Here(_) => coin,
             Asset::There(c) => c,
@@ -1068,31 +1101,69 @@ impl WalletWindow {
                     .into_any_element()
             } else {
                 let chosen = form.dest_own.min(own.len() - 1);
+                // новый адрес: в другой сети, пока обход сети знает следующий нетронутый
+                let can_more = match form.get {
+                    Asset::Here(_) => false,
+                    Asset::There(c) if chains::many_addresses(c) => {
+                        own.len() == 1 + form.dest_more && own.len() < OWN_MAX
+                    }
+                    Asset::There(_) => own.len() < OWN_MAX,
+                };
                 v_flex()
-                    .gap_2()
-                    .child(h_flex().flex_wrap().gap_2().children(own.iter().enumerate().map(
-                        |(ix, address)| {
-                            chip(
-                                ("swap-own", ix).into(),
-                                coin_tile(dest_coin, 24., &theme),
-                                short(address),
-                                chosen == ix,
+                    .gap_1p5()
+                    .children(own.iter().enumerate().map(|(ix, address)| {
+                        let active = chosen == ix;
+                        h_flex()
+                            .id(("swap-own", ix))
+                            .h(px(40.))
+                            .gap_2p5()
+                            .px_2()
+                            .rounded_lg()
+                            .border_1()
+                            .cursor_pointer()
+                            .border_color(if active {
+                                theme.primary.opacity(0.6)
+                            } else {
+                                theme.border
+                            })
+                            .when(active, |d| d.bg(theme.primary.opacity(0.14)))
+                            .when(!active, |d| d.hover(|d| d.bg(theme.secondary)))
+                            .child(coin_tile(dest_coin, 24., &theme))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_sm()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .child(address.clone()),
                             )
+                            .when(active, |d| {
+                                d.child(
+                                    Icon::new(IconName::Check)
+                                        .small()
+                                        .text_color(theme.primary),
+                                )
+                            })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 if let Some(form) = &mut this.swap {
                                     form.dest_own = ix;
                                 }
                                 this.swap_touch(cx);
                             }))
-                        },
-                    )))
-                    .child(
-                        div()
-                            .text_xs()
-                            .font_family(theme.mono_font_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(own[chosen].clone()),
-                    )
+                    }))
+                    .when(can_more, |d| {
+                        d.child(
+                            h_flex().child(
+                                Button::new("swap-more")
+                                    .ghost()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(tr!("Ещё адрес"))
+                                    .on_click(cx.listener(|this, _, _, cx| this.swap_more(cx))),
+                            ),
+                        )
+                    })
                     .into_any_element()
             });
         rows.push(dest);
