@@ -961,9 +961,12 @@
   "В этой сети": "On this network",
   "Допуск курса": "Rate tolerance",
   "Куда": "Destination",
-  "Меняйте внутри сети или на монету другой сети. Что вы отдаёте, что получите и куда, перед подписью покажет Keywarden": "Swap inside the network or for the coin of another network. Keywarden shows what you give, what you get and where before signing",
+  "Что вы отдаёте, что получите и куда, перед подписью покажет Keywarden": "What you give, what you get and where it goes is shown by Keywarden before signing",
+  "Курс": "Rate",
+  "Узнаю курс": "Getting the rate",
+  "Не хватает {coin}": "Not enough {coin}",
+  "Что отдать": "What to give",
   "Монеты уйдут на этот адрес и вернуть их будет нельзя. Keywarden покажет его перед подписью": "The coins go to this address and cannot be taken back. Keywarden shows it before signing",
-  "На адрес": "To address",
   "Отдаёте": "You give",
   "Получаете": "You get",
   "Провайдер": "Provider",
@@ -971,6 +974,6 @@
   "Это не адрес сети {network}: проверьте его": "This is not a {network} address: check it",
   "если курс уйдёт дальше, обмен не состоится": "if the rate moves further, the swap does not happen",
   "на адресе {amount}": "on the address: {amount}",
-  "обмен внутри сети {network} одной транзакцией, комиссия пула 0.3% уже в оценке": "a swap inside {network} in one transaction, the 0.3% pool fee is already in the quote",
+  "внутри сети одной транзакцией, комиссия пула 0.3% уже в оценке": "inside the network in one transaction, the 0.3% pool fee is already in the quote",
   "обмен между сетями без регистрации, обычно от нескольких минут": "a swap between networks without sign-up, usually from a few minutes"
 }

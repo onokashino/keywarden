@@ -5,7 +5,7 @@
 use crate::chains;
 use crate::dex;
 use crate::sendui::Stage;
-use crate::shell::{coin_tile, hug, short};
+use crate::shell::{coin_tile, short};
 use crate::swap;
 use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -64,11 +64,23 @@ pub(crate) struct SwapForm {
     slip: usize,
     quote: Option<Result<Asked, String>>,
     busy: bool,
+    /// раскрыт список выбора: `true` у отдаваемого, `false` у получаемого
+    pick: Option<bool>,
+    /// растёт с каждой правкой формы: оценка для прежней формы не годится
+    tick: u64,
+    /// отложенный запрос курса после правки
+    soon: Option<Task<()>>,
     _subs: Vec<Subscription>,
 }
 
-/// Значок токена: кружок с первой буквой. Картинок токенов кошелёк не скачивает.
-fn token_tile(symbol: &str, size: f32, theme: &gpui_kit::component::Theme) -> Div {
+/// Значок токена: цветной кружок с первой буквой. Картинок токенов кошелёк не скачивает.
+fn token_tile(symbol: &str, size: f32) -> Div {
+    // у каждого токена свой цвет: по первой букве USDT и USDC не различить
+    let hue = symbol
+        .bytes()
+        .fold(0u32, |h, b| (h * 31 + u32::from(b)) % 360) as f32
+        / 360.0;
+    let color = hsla(hue, 0.65, 0.62, 1.0);
     div()
         .size(px(size))
         .flex_shrink_0()
@@ -77,9 +89,9 @@ fn token_tile(symbol: &str, size: f32, theme: &gpui_kit::component::Theme) -> Di
         .justify_center()
         .rounded_full()
         .border_1()
-        .border_color(theme.primary.opacity(0.4))
-        .bg(theme.primary.opacity(0.14))
-        .text_color(theme.primary)
+        .border_color(color.opacity(0.45))
+        .bg(color.opacity(0.16))
+        .text_color(color)
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
         .child(symbol.chars().next().unwrap_or('?').to_string())
@@ -161,7 +173,11 @@ impl WalletWindow {
         } else {
             self.open_send(window, cx);
         }
-        if self.swap.is_some() {
+        if let Some(form) = &self.swap {
+            // вернулись на вкладку: сумму можно печатать сразу
+            let amount = form.amount.clone();
+            amount.update(cx, |i, cx| i.focus(window, cx));
+            self.input_focused = true;
             return;
         }
         let get = if dex {
@@ -178,11 +194,7 @@ impl WalletWindow {
             cx.subscribe(&amount, |this, _, ev: &InputEvent, cx| {
                 match ev {
                     // оценка была для другой суммы
-                    InputEvent::Change => {
-                        if let Some(form) = &mut this.swap {
-                            form.quote = None;
-                        }
-                    }
+                    InputEvent::Change => this.swap_touch(cx),
                     InputEvent::PressEnter { .. } => this.swap_quote(cx),
                     _ => {}
                 }
@@ -190,11 +202,7 @@ impl WalletWindow {
             }),
             cx.subscribe(&dest, |this, _, ev: &InputEvent, cx| {
                 match ev {
-                    InputEvent::Change => {
-                        if let Some(form) = &mut this.swap {
-                            form.quote = None;
-                        }
-                    }
+                    InputEvent::Change => this.swap_touch(cx),
                     InputEvent::PressEnter { .. } => this.swap_quote(cx),
                     _ => {}
                 }
@@ -213,6 +221,9 @@ impl WalletWindow {
             slip: if dex { 1 } else { 2 },
             quote: None,
             busy: false,
+            pick: None,
+            tick: 0,
+            soon: None,
             _subs: subs,
         });
         cx.notify();
@@ -260,9 +271,32 @@ impl WalletWindow {
         cx.notify();
     }
 
+    /// Форму поправили: прежняя оценка не годится, новую спросить, когда правки утихнут.
+    fn swap_touch(&mut self, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.swap else { return };
+        form.quote = None;
+        form.busy = false;
+        form.tick += 1;
+        form.soon = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(700))
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(form) = &this.swap else { return };
+                let filled = |input: &Entity<InputState>| !input.read(cx).value().trim().is_empty();
+                // пустую форму не спрашиваем: ошибка «укажите сумму» тут ни к чему
+                if filled(&form.amount) && (!form.dest_other || filled(&form.dest)) {
+                    this.swap_quote(cx);
+                }
+            });
+        }));
+        cx.notify();
+    }
+
     fn swap_quote(&mut self, cx: &mut Context<Self>) {
         let coin = self.coin;
         let Some(form) = &self.swap else { return };
+        let tick = form.tick;
         let (give, get, bps) = (form.give, form.get, SLIPS[form.slip.min(2)]);
         let dest = match self.swap_dest(form, cx) {
             Ok(d) => d,
@@ -334,8 +368,8 @@ impl WalletWindow {
                 if let (true, Some(form)) =
                     (this.epoch == epoch && this.coin == coin, &mut this.swap)
                 {
-                    // пока шёл запрос, пару или адрес могли сменить: такая оценка не нужна
-                    if form.busy && form.give == give && form.get == get {
+                    // пока шёл запрос, форму могли поправить: такая оценка не нужна
+                    if form.busy && form.tick == tick {
                         form.busy = false;
                         form.quote = Some(quoted.map(|quoted| Asked {
                             give,
@@ -473,29 +507,52 @@ impl WalletWindow {
     pub(crate) fn swap_panel(&self, cx: &mut Context<Self>) -> Div {
         let theme = cx.theme().clone();
         let coin = self.coin;
-        let panel = ui::panel(&theme).child(ui::section(
-            tr!("Обмен"),
-            tr!("Меняйте внутри сети или на монету другой сети. Что вы отдаёте, что получите и куда, перед подписью покажет Keywarden"),
-            &theme,
-        ));
-        let note = |text: String, color: Hsla| {
+        // узкая колонка по центру: на всю ширину окна обмен расползается
+        let column = |inner: Div| {
+            div()
+                .w_full()
+                .flex()
+                .justify_center()
+                .child(inner.w_full().max_w(px(560.)))
+        };
+        let callout = |text: String, color: Hsla| {
             div()
                 .px_4()
                 .py_3()
-                .border_t_1()
-                .border_color(theme.table_row_border)
+                .rounded_lg()
+                .border_1()
+                .border_color(color.opacity(0.35))
+                .bg(color.opacity(0.08))
                 .text_sm()
                 .text_color(color)
                 .child(text)
         };
+        let head = v_flex()
+            .gap_0p5()
+            .px_1()
+            .child(
+                div()
+                    .text_lg()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(tr!("Обмен")),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!(
+                        "Что вы отдаёте, что получите и куда, перед подписью покажет Keywarden"
+                    )),
+            );
+        let page = v_flex().gap_3().child(head);
         if self.config.testnet {
-            return panel.child(note(
+            return column(page.child(callout(
                 tr!("Обмен работает только в Mainnet: в Testnet менять нечего").into(),
                 theme.muted_foreground,
-            ));
+            )));
         }
         let Some(form) = &self.swap else {
-            return panel;
+            return column(page);
         };
         let tokens = self.swap_tokens();
         let router = Self::dex_router(coin);
@@ -535,7 +592,7 @@ impl WalletWindow {
                 )
         };
         let here_tile = |at: usize| match at.checked_sub(1).and_then(|i| tokens.get(i)) {
-            Some(t) => token_tile(t.symbol, 24., &theme),
+            Some(t) => token_tile(t.symbol, 24.),
             None => coin_tile(coin, 24., &theme),
         };
         let caption = |text: String| {
@@ -545,14 +602,53 @@ impl WalletWindow {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let side = || {
-            v_flex()
-                .gap_3()
-                .p_4()
-                .rounded_lg()
+        // кнопка выбранной монеты: по щелчку раскрывает список под парой
+        let pill = |id: &'static str, tile: Div, name: String, open: bool, can: bool| {
+            h_flex()
+                .id(id)
+                .h(px(40.))
+                .flex_shrink_0()
+                .gap_2()
+                .pl_2()
+                .pr_3()
+                .rounded_full()
                 .border_1()
-                .border_color(theme.border)
-                .bg(theme.secondary.opacity(0.35))
+                .border_color(if open {
+                    theme.primary.opacity(0.6)
+                } else {
+                    theme.border
+                })
+                .bg(theme.background)
+                .child(tile)
+                .child(div().font_weight(FontWeight::SEMIBOLD).child(name))
+                .when(can, |d| {
+                    d.cursor_pointer().hover(|d| d.bg(theme.secondary)).child(
+                        Icon::new(IconName::ChevronDown)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    )
+                })
+        };
+        let toggle = |give: bool| {
+            cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(form) = &mut this.swap {
+                    form.pick = (form.pick != Some(give)).then_some(give);
+                }
+                cx.notify();
+            })
+        };
+        let side = |open: bool| {
+            v_flex()
+                .gap_2()
+                .p_4()
+                .rounded_xl()
+                .border_1()
+                .border_color(if open {
+                    theme.primary.opacity(0.5)
+                } else {
+                    theme.border
+                })
+                .bg(theme.list_even)
         };
         // сколько монеты сети на адресе: известно из обхода сети
         let balance = match self.network(coin).map(|n| &n.balance) {
@@ -570,7 +666,7 @@ impl WalletWindow {
             }
             _ => balance,
         };
-        let give_box = side()
+        let give_box = side(form.pick == Some(true))
             .child(
                 h_flex()
                     .child(caption(tr!("Отдаёте").into()))
@@ -583,21 +679,128 @@ impl WalletWindow {
                 h_flex()
                     .gap_3()
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .child(Input::new(&form.amount).large()),
+                        div().flex_1().min_w_0().child(
+                            Input::new(&form.amount)
+                                .appearance(false)
+                                .px_0()
+                                .h(px(44.))
+                                .text_size(px(28.))
+                                .font_family(theme.mono_font_family.clone()),
+                        ),
                     )
                     .child(
-                        h_flex().gap_2().child(here_tile(form.give)).child(
-                            div()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child(give_name.clone()),
-                        ),
+                        pill(
+                            "swap-give-pill",
+                            here_tile(form.give),
+                            give_name.clone(),
+                            form.pick == Some(true),
+                            !tokens.is_empty(),
+                        )
+                        .when(!tokens.is_empty(), |d| d.on_click(toggle(true))),
                     ),
-            )
-            .when(!tokens.is_empty(), |d| {
-                d.child(
+            );
+        // сумма к получению: оценка, скелет на время запроса или ноль
+        let got: AnyElement = match (&form.quote, form.busy) {
+            (_, true) => Skeleton::new()
+                .h(px(30.))
+                .w(px(180.))
+                .rounded_md()
+                .into_any_element(),
+            (Some(Ok(asked)), _) => {
+                let out = match &asked.quoted {
+                    Quoted::Dex(q, _) => evm::units_text(q.out, get_decimals),
+                    Quoted::Thor(_, q) => evm::units_text(u128::from(q.expected), 8),
+                };
+                ui::appear(
+                    div()
+                        .text_size(px(28.))
+                        .font_family(theme.mono_font_family.clone())
+                        .child(out),
+                    "swap-out",
+                )
+                .into_any_element()
+            }
+            _ => div()
+                .text_size(px(28.))
+                .font_family(theme.mono_font_family.clone())
+                .text_color(theme.muted_foreground.opacity(0.6))
+                .child("0")
+                .into_any_element(),
+        };
+        let targets = self.swap_targets();
+        let can_get = tokens.len() + targets.len() > 1;
+        let get_box = side(form.pick == Some(false))
+            .child(caption(tr!("Получаете").into()))
+            .child(
+                h_flex()
+                    .gap_3()
+                    .h(px(44.))
+                    .child(div().flex_1().min_w_0().child(got))
+                    .child(
+                        pill(
+                            "swap-get-pill",
+                            match form.get {
+                                Asset::Here(at) => here_tile(at),
+                                Asset::There(c) => coin_tile(c, 24., &theme),
+                            },
+                            get_name.clone(),
+                            form.pick == Some(false),
+                            can_get,
+                        )
+                        .when(can_get, |d| d.on_click(toggle(false))),
+                    ),
+            );
+        // стрелка между сторонами: внутри сети меняет их местами
+        let flips = matches!(form.get, Asset::Here(_));
+        let arrow = h_flex()
+            .absolute()
+            .top(px(-21.))
+            .left_0()
+            .right_0()
+            .justify_center()
+            .child(
+                div()
+                    .id("swap-flip")
+                    .size(px(36.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_4()
+                    .border_color(theme.background)
+                    .bg(theme.secondary)
+                    .child(
+                        Icon::new(if flips {
+                            IconName::ArrowUpDown
+                        } else {
+                            IconName::ArrowDown
+                        })
+                        .small()
+                        .text_color(theme.muted_foreground),
+                    )
+                    .when(flips, |d| {
+                        d.cursor_pointer()
+                            .hover(|d| d.bg(theme.primary.opacity(0.25)))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                if let Some(form) = &mut this.swap
+                                    && let Asset::Here(at) = form.get
+                                {
+                                    form.get = Asset::Here(form.give);
+                                    form.give = at;
+                                }
+                                this.swap_touch(cx);
+                            }))
+                    }),
+            );
+        let pair = v_flex()
+            .gap_1p5()
+            .child(give_box)
+            .child(div().relative().child(get_box).child(arrow));
+        // список на выбор под парой: что отдать или что получить
+        let picker = form.pick.map(|give| {
+            let list = ui::panel(&theme).p_4().gap_3();
+            let list = if give {
+                list.child(caption(tr!("Что отдать").into())).child(
                     h_flex()
                         .flex_wrap()
                         .gap_2()
@@ -616,218 +819,159 @@ impl WalletWindow {
                                         if form.get == Asset::Here(at) {
                                             form.get = Asset::Here(usize::from(at == 0));
                                         }
-                                        form.quote = None;
-                                        form.busy = false;
+                                        form.pick = None;
                                     }
-                                    cx.notify();
+                                    this.swap_touch(cx);
                                 },
                             ))
                         })),
                 )
-            });
-        // сумма к получению: оценка, скелет на время запроса или прочерк
-        let got: AnyElement = match (&form.quote, form.busy) {
-            (_, true) => Skeleton::new()
-                .h(px(28.))
-                .w(px(180.))
-                .rounded_md()
-                .into_any_element(),
-            (Some(Ok(asked)), _) => {
-                let out = match &asked.quoted {
-                    Quoted::Dex(q, _) => evm::units_text(q.out, get_decimals),
-                    Quoted::Thor(_, q) => evm::units_text(u128::from(q.expected), 8),
+            } else {
+                let pick_get = |get: Asset| {
+                    cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        let dex = matches!(get, Asset::Here(_));
+                        if let Some(form) = &mut this.swap {
+                            if form.get != get {
+                                form.dest_own = 0;
+                                // между сетями курс успевает уйти дальше: допуск шире
+                                form.slip = if dex { 1 } else { 2 };
+                            }
+                            form.get = get;
+                            if matches!(get, Asset::There(_)) {
+                                // в другую сеть меняется только монета сети
+                                form.give = 0;
+                            }
+                            form.pick = None;
+                        }
+                        this.swap_touch(cx);
+                    })
                 };
-                ui::appear(
-                    div()
-                        .text_xl()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .font_family(theme.mono_font_family.clone())
-                        .child(format!("≈ {out}")),
-                    "swap-out",
-                )
-                .into_any_element()
-            }
-            _ => div()
-                .text_xl()
-                .text_color(theme.muted_foreground)
-                .child("0")
-                .into_any_element(),
-        };
-        let pick_get = |get: Asset| {
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let dex = matches!(get, Asset::Here(_));
-                if let Some(form) = &mut this.swap {
-                    if form.get != get {
-                        form.dest_own = 0;
-                        // между сетями курс успевает уйти дальше: допуск по умолчанию шире
-                        form.slip = if dex { 1 } else { 2 };
-                    }
-                    form.get = get;
-                    if form.give != 0 && form.get == Asset::Here(form.give) {
-                        form.give = 0;
-                    }
-                    form.quote = None;
-                    form.busy = false;
-                }
-                cx.notify();
-            })
-        };
-        let targets = self.swap_targets();
-        let get_box =
-            side()
-                .child(caption(tr!("Получаете").into()))
-                .child(
-                    h_flex()
-                        .gap_3()
-                        .child(div().flex_1().min_w_0().child(got))
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(match form.get {
-                                    Asset::Here(at) => here_tile(at),
-                                    Asset::There(c) => coin_tile(c, 24., &theme),
-                                })
-                                .child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .child(get_name.clone()),
-                                ),
+                list.when(router.is_some(), |d| {
+                    d.child(caption(tr!("В этой сети").into())).child(
+                        h_flex().flex_wrap().gap_2().children(
+                            (0..=tokens.len()).filter(|at| *at != form.give).map(|at| {
+                                chip(
+                                    ("swap-get", at).into(),
+                                    here_tile(at),
+                                    self.swap_asset(at).0,
+                                    form.get == Asset::Here(at),
+                                )
+                                .on_click(pick_get(Asset::Here(at)))
+                            }),
                         ),
-                )
-                .when(router.is_some(), |d| {
-                    d.child(
-                        v_flex()
-                            .gap_1p5()
-                            .child(caption(tr!("В этой сети").into()))
-                            .child(h_flex().flex_wrap().gap_2().children(
-                                (0..=tokens.len()).filter(|at| *at != form.give).map(|at| {
-                                    chip(
-                                        ("swap-get", at).into(),
-                                        here_tile(at),
-                                        self.swap_asset(at).0,
-                                        form.get == Asset::Here(at),
-                                    )
-                                    .on_click(pick_get(Asset::Here(at)))
-                                }),
-                            )),
                     )
                 })
                 .when(!targets.is_empty(), |d| {
-                    d.child(
-                        v_flex()
-                            .gap_1p5()
-                            .child(caption(tr!("В другой сети").into()))
-                            .child(h_flex().flex_wrap().gap_2().children(targets.iter().map(
-                                |c| {
-                                    chip(
-                                        ("swap-to", *c as usize).into(),
-                                        coin_tile(*c, 24., &theme),
-                                        format!("{} · {}", chains::symbol(*c), c.label()),
-                                        form.get == Asset::There(*c),
-                                    )
-                                    .on_click(pick_get(Asset::There(*c)))
-                                },
-                            ))),
+                    d.child(caption(tr!("В другой сети").into())).child(
+                        h_flex()
+                            .flex_wrap()
+                            .gap_2()
+                            .children(targets.iter().map(|c| {
+                                chip(
+                                    ("swap-to", *c as usize).into(),
+                                    coin_tile(*c, 24., &theme),
+                                    format!("{} · {}", chains::symbol(*c), c.label()),
+                                    form.get == Asset::There(*c),
+                                )
+                                .on_click(pick_get(Asset::There(*c)))
+                            })),
                     )
-                });
-        let pair = v_flex()
-            .px_4()
-            .pb_4()
-            .gap_2()
-            .child(give_box)
-            .child(
-                h_flex().justify_center().child(
-                    div()
-                        .size(px(28.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .border_1()
-                        .border_color(theme.border)
-                        .bg(theme.background)
-                        .child(
-                            Icon::new(IconName::ArrowDown)
-                                .small()
-                                .text_color(theme.muted_foreground),
-                        ),
-                ),
-            )
-            .child(get_box);
-        // куда: свой адрес из списка или любой другой
-        let own = self.swap_own(form.get);
-        let dest_row = v_flex()
-            .gap_2()
-            .child(hug(ui::segmented(
-                "swap-dest-kind",
-                vec![
-                    (None, tr!("Свой адрес").to_string()),
-                    (None, tr!("Другой адрес").to_string()),
-                ],
-                usize::from(form.dest_other),
-                cx,
-                |this, ix, w, cx| {
-                    if let Some(form) = &mut this.swap {
-                        form.dest_other = ix == 1;
-                        form.quote = None;
-                        form.busy = false;
-                        if ix == 1 {
-                            let input = form.dest.clone();
-                            input.update(cx, |i, cx| i.focus(w, cx));
-                            this.input_focused = true;
-                        }
+                })
+            };
+            ui::appear(list, ("swap-pick", usize::from(give)))
+        });
+        // строка подробностей: подпись с пояснением слева, значение справа
+        let line = |label: String, sub: Option<String>, control: AnyElement| {
+            h_flex()
+                .gap_4()
+                .px_4()
+                .py_2p5()
+                .min_h(px(48.))
+                .child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(div().text_sm().child(label))
+                        .when_some(sub, |d, sub| {
+                            d.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(sub),
+                            )
+                        }),
+                )
+                .child(div().flex_shrink_0().child(control))
+        };
+        let mono = |text: String| {
+            div()
+                .text_sm()
+                .font_family(theme.mono_font_family.clone())
+                .child(text)
+                .into_any_element()
+        };
+        let mut rows: Vec<Div> = vec![];
+        let mut blocked = false;
+        let mut approve = false;
+        let mut notes: Vec<Div> = vec![];
+        match &form.quote {
+            Some(Ok(asked)) => {
+                let (name, decimals, _) = self.swap_asset(asked.give);
+                let (rate, floor) = match &asked.quoted {
+                    Quoted::Dex(q, _) => (
+                        rate_text(q.amount_in, decimals, q.out, get_decimals),
+                        Some(evm::units_text(dex::floor(q.out, asked.bps), get_decimals)),
+                    ),
+                    Quoted::Thor(amount, q) => (
+                        rate_text(u128::from(*amount), 8, u128::from(q.expected), 8),
+                        match asked.get {
+                            Asset::There(to) => Some(evm::units_text(
+                                u128::from(swap::memo(to, &asked.dest, q, asked.bps).limit),
+                                8,
+                            )),
+                            Asset::Here(_) => None,
+                        },
+                    ),
+                };
+                if let Some(rate) = rate {
+                    rows.push(line(
+                        tr!("Курс").into(),
+                        None,
+                        mono(format!("1 {name} ≈ {rate} {get_name}")),
+                    ));
+                }
+                if let Some(floor) = floor {
+                    rows.push(line(
+                        tr!("Не меньше").into(),
+                        Some(tr!("если курс уйдёт дальше, обмен не состоится").into()),
+                        mono(format!("{floor} {get_name}")),
+                    ));
+                }
+                match &asked.quoted {
+                    // чего не хватает, скажет сама кнопка
+                    Quoted::Dex(q, _) if q.amount_in > q.have => blocked = true,
+                    Quoted::Dex(q, _) if !q.allowed => {
+                        approve = true;
+                        notes.push(callout(
+                            tr!(
+                                "Сначала разрешение: контракт обмена сможет потратить не больше {amount}. Это отдельная транзакция с комиссией сети. Когда она попадёт в блок, спросите курс заново и обменяйте",
+                                amount = format!("{} {name}", evm::units_text(q.amount_in, decimals))
+                            ),
+                            theme.muted_foreground,
+                        ));
                     }
-                    cx.notify();
-                },
-            )))
-            .child(if form.dest_other {
-                v_flex()
-                    .gap_1p5()
-                    .child(Input::new(&form.dest))
-                    .child(div().text_xs().text_color(theme.warning).child(tr!(
-                        "Монеты уйдут на этот адрес и вернуть их будет нельзя. Keywarden покажет его перед подписью"
-                    )))
-                    .into_any_element()
-            } else if own.is_empty() {
-                div()
-                    .text_sm()
-                    .text_color(theme.muted_foreground)
-                    .child(tr!("Адрес ещё не известен: откройте эту сеть и дождитесь баланса"))
-                    .into_any_element()
-            } else {
-                h_flex()
-                    .flex_wrap()
-                    .gap_2()
-                    .children(own.iter().enumerate().map(|(ix, address)| {
-                        let active = form.dest_own.min(own.len() - 1) == ix;
-                        chip(
-                            ("swap-own", ix).into(),
-                            match form.get {
-                                Asset::Here(_) => coin_tile(coin, 24., &theme),
-                                Asset::There(c) => coin_tile(c, 24., &theme),
-                            },
-                            short(address),
-                            active,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Some(form) = &mut this.swap {
-                                form.dest_own = ix;
-                                form.quote = None;
-                                form.busy = false;
-                            }
-                            cx.notify();
-                        }))
-                    }))
-                    .into_any_element()
-            });
+                    _ => {}
+                }
+            }
+            Some(Err(e)) => notes.push(callout(e.clone(), theme.danger)),
+            None => {}
+        }
         // провайдер следует из пары: внутри сети роутер DEX, между сетями THORChain
         let (provider, about) = match (form.get, &form.quote) {
             (Asset::Here(_), _) => (
                 router.map_or("", |r| r.name).to_string(),
-                tr!(
-                    "обмен внутри сети {network} одной транзакцией, комиссия пула 0.3% уже в оценке",
-                    network = coin.label()
-                ),
+                tr!("внутри сети одной транзакцией, комиссия пула 0.3% уже в оценке").to_string(),
             ),
             (
                 Asset::There(_),
@@ -848,117 +992,157 @@ impl WalletWindow {
                 tr!("обмен между сетями без регистрации, обычно от нескольких минут").to_string(),
             ),
         };
-        let panel = panel
-            .child(pair)
-            .child(ui::row(tr!("Куда"), dest_row, &theme))
-            .child(ui::row(
-                tr!("Провайдер"),
+        rows.push(line(
+            tr!("Провайдер").into(),
+            Some(about),
+            ui::badge(provider, theme.primary).into_any_element(),
+        ));
+        rows.push(line(
+            tr!("Допуск курса").into(),
+            None,
+            ui::segmented(
+                "swap-slip",
+                SLIPS
+                    .iter()
+                    .map(|bps| (None, format!("{}%", *bps as f32 / 100.0)))
+                    .collect(),
+                form.slip.min(2),
+                cx,
+                |this, ix, _, cx| {
+                    if let Some(form) = &mut this.swap {
+                        form.slip = ix;
+                    }
+                    this.swap_touch(cx);
+                },
+            )
+            .into_any_element(),
+        ));
+        // куда: свой адрес из списка или любой другой
+        let own = self.swap_own(form.get);
+        let dest_coin = match form.get {
+            Asset::Here(_) => coin,
+            Asset::There(c) => c,
+        };
+        let dest = v_flex()
+            .px_4()
+            .py_3()
+            .gap_2p5()
+            .child(
                 h_flex()
-                    .gap_3()
-                    .child(ui::badge(provider, theme.primary))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(about),
-                    ),
-                &theme,
-            ))
-            .child(ui::row(
-                tr!("Допуск курса"),
-                h_flex()
-                    .gap_3()
+                    .gap_4()
+                    .child(div().flex_1().text_sm().child(tr!("Куда")))
                     .child(ui::segmented(
-                        "swap-slip",
-                        SLIPS
-                            .iter()
-                            .map(|bps| (None, format!("{}%", *bps as f32 / 100.0)))
-                            .collect(),
-                        form.slip.min(2),
+                        "swap-dest-kind",
+                        vec![
+                            (None, tr!("Свой адрес").to_string()),
+                            (None, tr!("Другой адрес").to_string()),
+                        ],
+                        usize::from(form.dest_other),
                         cx,
-                        |this, ix, _, cx| {
+                        |this, ix, w, cx| {
                             if let Some(form) = &mut this.swap {
-                                form.slip = ix;
-                                form.quote = None;
-                                form.busy = false;
+                                form.dest_other = ix == 1;
+                                if ix == 1 {
+                                    let input = form.dest.clone();
+                                    input.update(cx, |i, cx| i.focus(w, cx));
+                                    this.input_focused = true;
+                                }
                             }
-                            cx.notify();
+                            this.swap_touch(cx);
                         },
-                    ))
+                    )),
+            )
+            .child(if form.dest_other {
+                v_flex()
+                    .gap_1p5()
+                    .child(Input::new(&form.dest))
+                    .child(div().text_xs().text_color(theme.warning).child(tr!(
+                        "Монеты уйдут на этот адрес и вернуть их будет нельзя. Keywarden покажет его перед подписью"
+                    )))
+                    .into_any_element()
+            } else if own.is_empty() {
+                div()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child(tr!("Адрес ещё не известен: откройте эту сеть и дождитесь баланса"))
+                    .into_any_element()
+            } else {
+                let chosen = form.dest_own.min(own.len() - 1);
+                v_flex()
+                    .gap_2()
+                    .child(h_flex().flex_wrap().gap_2().children(own.iter().enumerate().map(
+                        |(ix, address)| {
+                            chip(
+                                ("swap-own", ix).into(),
+                                coin_tile(dest_coin, 24., &theme),
+                                short(address),
+                                chosen == ix,
+                            )
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                if let Some(form) = &mut this.swap {
+                                    form.dest_own = ix;
+                                }
+                                this.swap_touch(cx);
+                            }))
+                        },
+                    )))
                     .child(
                         div()
-                            .flex_1()
-                            .min_w_0()
                             .text_xs()
+                            .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
-                            .child(tr!("если курс уйдёт дальше, обмен не состоится")),
-                    ),
-                &theme,
-            ));
-        let mono = |text: String| {
-            div()
-                .text_sm()
-                .font_family(theme.mono_font_family.clone())
-                .child(text)
+                            .child(own[chosen].clone()),
+                    )
+                    .into_any_element()
+            });
+        rows.push(dest);
+        let details = ui::panel(&theme).children(rows.into_iter().enumerate().map(|(ix, row)| {
+            row.when(ix > 0, |d| {
+                d.border_t_1().border_color(theme.table_row_border)
+            })
+        }));
+        let ready = matches!(form.quote, Some(Ok(_))) && !blocked;
+        let button = Button::new("swap-go")
+            .primary()
+            .large()
+            .w_full()
+            .loading(form.busy)
+            .disabled(form.busy || blocked);
+        let button = if form.busy {
+            button.label(tr!("Узнаю курс"))
+        } else if blocked {
+            button.label(tr!("Не хватает {coin}", coin = give_name.clone()))
+        } else if ready {
+            button
+                .icon(IconName::ArrowLeftRight)
+                .label(if approve {
+                    tr!("Разрешить")
+                } else {
+                    tr!("Обменять")
+                })
+                .on_click(cx.listener(|this, _, w, cx| this.swap_go(w, cx)))
+        } else {
+            button
+                .icon(IconName::RefreshCw)
+                .label(tr!("Узнать курс"))
+                .on_click(cx.listener(|this, _, _, cx| this.swap_quote(cx)))
         };
-        let mut blocked = false;
-        let mut approve = false;
-        let panel = match &form.quote {
-            Some(Ok(asked)) => {
-                let floor = match &asked.quoted {
-                    Quoted::Dex(q, _) => {
-                        evm::units_text(dex::floor(q.out, asked.bps), get_decimals)
-                    }
-                    Quoted::Thor(_, q) => {
-                        let Asset::There(to) = asked.get else {
-                            return panel;
-                        };
-                        let limit = swap::memo(to, &asked.dest, q, asked.bps).limit;
-                        evm::units_text(u128::from(limit), 8)
-                    }
-                };
-                let panel = panel
-                    .child(ui::row(
-                        tr!("Не меньше"),
-                        mono(format!("{floor} {get_name}")),
-                        &theme,
-                    ))
-                    .child(ui::row(tr!("На адрес"), mono(asked.dest.clone()), &theme));
-                match &asked.quoted {
-                    Quoted::Dex(q, _) if q.amount_in > q.have => {
-                        blocked = true;
-                        panel.child(note(
-                            tr!("Для обмена столько на адресе нет").into(),
-                            theme.danger,
-                        ))
-                    }
-                    Quoted::Dex(q, _) if !q.allowed => {
-                        approve = true;
-                        let (name, decimals, _) = self.swap_asset(asked.give);
-                        panel.child(note(
-                            tr!(
-                                "Сначала разрешение: контракт обмена сможет потратить не больше {amount}. Это отдельная транзакция с комиссией сети. Когда она попадёт в блок, спросите курс заново и обменяйте",
-                                amount = format!("{} {name}", evm::units_text(q.amount_in, decimals))
-                            ),
-                            theme.muted_foreground,
-                        ))
-                    }
-                    _ => panel,
-                }
-            }
-            Some(Err(e)) => panel.child(note(e.clone(), theme.danger)),
-            None => panel,
-        };
-        let ready = matches!(form.quote, Some(Ok(_))) && !blocked && !form.busy;
-        panel.child(
-            ui::footer(&theme)
+        column(
+            page.child(pair)
+                .children(picker)
+                .child(details)
+                .children(
+                    notes
+                        .into_iter()
+                        .enumerate()
+                        .map(|(ix, note)| ui::appear(note, ("swap-note", ix))),
+                )
+                .child(button)
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
+                        .px_1()
                         .text_xs()
+                        .text_center()
                         .text_color(theme.muted_foreground)
                         .child(match form.get {
                             Asset::Here(_) => {
@@ -968,28 +1152,42 @@ impl WalletWindow {
                                 "Адрес хранилища сообщает сервер обмена. Начните с небольшой суммы"
                             ),
                         }),
-                )
-                .child(
-                    Button::new("swap-quote")
-                        .outline()
-                        .icon(IconName::RefreshCw)
-                        .label(tr!("Узнать курс"))
-                        .loading(form.busy)
-                        .disabled(form.busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.swap_quote(cx))),
-                )
-                .child(
-                    Button::new("swap-go")
-                        .primary()
-                        .icon(IconName::ArrowLeftRight)
-                        .label(if approve {
-                            tr!("Разрешить")
-                        } else {
-                            tr!("Обменять")
-                        })
-                        .disabled(!ready)
-                        .on_click(cx.listener(|this, _, w, cx| this.swap_go(w, cx))),
                 ),
         )
+    }
+}
+
+/// Сколько получаемого дают за одну единицу отдаваемого: шесть значащих цифр.
+fn rate_text(give: u128, give_decimals: u32, get: u128, get_decimals: u32) -> Option<String> {
+    let rate = (get as f64 / 10f64.powi(get_decimals as i32))
+        / (give as f64 / 10f64.powi(give_decimals as i32));
+    if !rate.is_finite() || rate <= 0.0 {
+        return None;
+    }
+    let digits = (5 - rate.log10().floor() as i32).clamp(0, 12) as usize;
+    let text = format!("{rate:.digits$}");
+    Some(match text.contains('.') {
+        true => text.trim_end_matches('0').trim_end_matches('.').to_string(),
+        false => text,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::rate_text;
+
+    #[test]
+    fn rate_keeps_six_digits_and_drops_zeros() {
+        let eth = 10u128.pow(18);
+        assert_eq!(
+            rate_text(eth, 18, 1_655_230_000, 6).as_deref(),
+            Some("1655.23")
+        );
+        assert_eq!(rate_text(2 * eth, 18, 3_000_000, 6).as_deref(), Some("1.5"));
+        assert_eq!(
+            rate_text(100_000_000, 8, 3012, 8).as_deref(),
+            Some("0.00003012")
+        );
+        assert_eq!(rate_text(0, 18, 5, 6), None);
     }
 }
