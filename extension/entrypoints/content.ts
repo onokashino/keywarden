@@ -36,8 +36,9 @@ export default defineContentScript({
   allFrames: true,
   runAt: 'document_idle',
   main(ctx) {
-    // во фрейме работаем, только если он и все рамки над ним с того же адреса, что вкладка:
-    // чужой iframe мог бы выманить пароль, а к чужому окну доступа нет (обращение бросает ошибку)
+    // чужой фрейм (не с адреса вкладки) мог бы выманить данные, поэтому там всё только по щелчку
+    // в меню с предупреждением: входы ищутся по адресу самого фрейма, карты спрашивает Keywarden.
+    // Заполнения при открытии, кода 2FA без спроса, личных данных, сохранения и ключей доступа там нет
     // документ в песочнице (CSP sandbox): адрес сайта, но это не сам сайт
     if (self.origin === 'null') return;
     // щелчок по нашим кнопкам считается, только если их видно: страница может сделать их прозрачными
@@ -52,10 +53,12 @@ export default defineContentScript({
       return true;
     };
     const framed = window !== window.top;
+    let foreign = false;
     try {
-      for (let w: Window = window; w !== window.top; w = w.parent) if (w.parent.location.origin !== location.origin) return;
+      for (let w: Window = window; w !== window.top; w = w.parent) if (w.parent.location.origin !== location.origin) foreign = true;
     } catch {
-      return;
+      // к чужому окну доступа нет: обращение бросает ошибку
+      foreign = true;
     }
     let inputs: HTMLInputElement[] = [];
     // поля ввода и за ними списки <select>: индексы полей ввода те же, что в inputs
@@ -153,7 +156,7 @@ export default defineContentScript({
       if (!fields.some((f) => f.visible)) return;
       const c = await ask<Classified>({ type: 'classify', fields }).catch(() => ({ forms: [], data: [] }) as Classified);
       forms = c.forms;
-      data = c.data;
+      data = foreign ? c.data.filter((d) => d.group === 'card') : c.data;
       for (const f of forms) {
         for (const i of [f.username, f.password, ...f.new_passwords, f.otp]) {
           const el = i !== null ? inputs[i] : null;
@@ -171,7 +174,7 @@ export default defineContentScript({
 
     // второй шаг входа: поле кода появилось на том же сайте сразу после заполнения логина
     async function autoOtp() {
-      if (otpDone || !prefs.autoOtp) return;
+      if (foreign || otpDone || !prefs.autoOtp) return;
       const f = forms.find((x) => x.otp !== null && x.password === null);
       const el = f && inputs[f.otp!];
       if (!el || el.value || !visible(el)) return;
@@ -379,7 +382,7 @@ export default defineContentScript({
     // сайта и сайт уже разрешён для неё в Keywarden (иначе демон откажет без вопроса)
     let loadFilled = false;
     async function fillOnLoad() {
-      if (loadFilled || !prefs.fillOnLoad) return;
+      if (foreign || loadFilled || !prefs.fillOnLoad) return;
       const f = forms.find((x) => x.password !== null);
       const secure = location.protocol === 'https:' || /^(localhost|127\.\d+\.\d+\.\d+|\[::1\])$/.test(location.hostname);
       if (!f || !secure) return;
@@ -412,6 +415,7 @@ export default defineContentScript({
     }
 
     async function onContext(msg: Extract<ContentMsg, { type: 'ctx' }>) {
+      if (foreign && msg.action !== 'card' && msg.action !== 'fill') return;
       await scan();
       const el = ctxTarget instanceof HTMLInputElement && inputs.includes(ctxTarget) ? ctxTarget : null;
       if (msg.action === 'fill') {
@@ -463,7 +467,7 @@ export default defineContentScript({
       menu = null;
     }
 
-    function showMenu(anchor: HTMLElement, title: string, items: MenuItem[], empty?: string) {
+    function showMenu(anchor: HTMLElement, title: string, items: MenuItem[], empty?: string, warn?: string) {
       closeMenu();
       const host = document.createElement('keywarden-menu');
       applyTheme(host, theme);
@@ -484,10 +488,17 @@ export default defineContentScript({
         .tx b{font-weight:500;color:var(--kw-fg, #ececef)}
         .tx small{color:var(--kw-muted, #8e8e98);font-size:11px;font-weight:400}
         .mono b{font-family:'JetBrains Mono',ui-monospace,monospace;letter-spacing:.5px}
-        .e{padding:6px 8px 8px;color:var(--kw-muted, #8e8e98);font-size:12px}</style>
+        .e{padding:6px 8px 8px;color:var(--kw-muted, #8e8e98);font-size:12px}
+        .w{margin:0 2px 6px;padding:6px 8px;border-radius:8px;background:#f59e0b24;color:#f59e0b;font-size:11.5px;line-height:1.35;overflow-wrap:anywhere}</style>
         <div class="m card anim"><div class="t"><i>${LOGO}</i><span></span></div><div class="l"></div></div>`;
       root.querySelector('.t span')!.textContent = title;
       const list = root.querySelector('.l')!;
+      if (warn) {
+        const w = document.createElement('div');
+        w.className = 'w';
+        w.textContent = warn;
+        list.before(w);
+      }
       const buttons: HTMLButtonElement[] = [];
       for (const it of items) {
         const b = document.createElement('button');
@@ -613,6 +624,7 @@ export default defineContentScript({
     async function openMenu(el: HTMLInputElement, form: LoginForm, auto: boolean) {
       const idx = inputs.indexOf(el);
       const host = location.hostname;
+      const warn = foreign ? t('menu_login_frame', host) : undefined;
       try {
         if (form.new_passwords.includes(idx)) {
           const pw = await ask<string>({ type: 'generate' });
@@ -629,7 +641,7 @@ export default defineContentScript({
                 toast(t('toast_password_inserted'));
               },
             },
-          ]);
+          ], undefined, warn);
         }
         const logins = await siteLogins();
         if (active() !== el && auto) return;
@@ -645,6 +657,7 @@ export default defineContentScript({
               pick: () => ask<string>({ type: 'totp', id: l.id }).then((c) => setValue(el, c), failed),
             })),
             t('menu_no_otp'),
+            warn,
           );
         }
         if (!logins.length && auto) return;
@@ -653,6 +666,7 @@ export default defineContentScript({
           t(logins.length > 1 ? 'menu_choose_account' : 'menu_sign_in', host),
           logins.map((l) => ({ label: l.username || l.title, sub: l.username ? l.title : l.group, pick: () => fillWith(form, l) })),
           t('menu_no_logins'),
+          warn,
         );
       } catch (e) {
         if ((e as any).code === 'locked') lockedMenu(el);
@@ -681,12 +695,14 @@ export default defineContentScript({
       try {
         const list = await ask<Login[]>({ type: 'dataList', kind: d.group });
         if (auto && (active() !== el || !list.length)) return;
-        if (!auto && list.length === 1) return void use(list[0]);
+        // в чужом фрейме без меню не заполняем: человек должен увидеть, куда уйдёт карта
+        if (!auto && list.length === 1 && !foreign) return void use(list[0]);
         showMenu(
           el,
           t(card ? 'menu_cards' : 'menu_identities'),
           list.map((l) => ({ label: l.title, sub: l.username, pick: () => use(l) })),
           t(card ? 'menu_no_cards' : 'menu_no_identities'),
+          foreign ? t('menu_card_frame', location.hostname) : undefined,
         );
       } catch (e) {
         if ((e as any).code === 'locked') lockedMenu(el);
@@ -700,7 +716,8 @@ export default defineContentScript({
       if (form.new_passwords.includes(idx) || form.otp === idx) return openMenu(el, form, false);
       try {
         const logins = await siteLogins();
-        if (logins.length === 1) return fillWith(form, logins[0]);
+        // в чужом фрейме без меню не заполняем: человек должен увидеть, куда уйдёт пароль
+        if (logins.length === 1 && !foreign) return fillWith(form, logins[0]);
       } catch (e) {
         return failed(e);
       }
@@ -768,7 +785,7 @@ export default defineContentScript({
     // --- предложение сохранить пароль ---
     function captureSubmit(form?: LoginForm) {
       const f = form ?? formFor();
-      if (!f) return;
+      if (!f || foreign) return;
       const pwIdx = f.password ?? f.new_passwords[0] ?? null;
       const password = pwIdx !== null ? inputs[pwIdx]?.value : '';
       const username = f.username !== null ? inputs[f.username].value : '';
@@ -1006,7 +1023,7 @@ export default defineContentScript({
       fallbackCodes.includes(e.code) || /NotAllowedError|SecurityError|NotSupportedError|keywarden-host|Specified native/.test(e.message ?? '');
     const reply = (id: string, data: Record<string, unknown>) => window.postMessage({ kw: 'passkey-result', id, ...data }, location.origin);
     window.addEventListener('message', async (e) => {
-      if (e.source !== window || e.data?.kw !== 'passkey-request') return;
+      if (foreign || e.source !== window || e.data?.kw !== 'passkey-request') return;
       const { id, kind, options } = e.data;
       const DEVICE = Symbol('device');
       const run = async () => {

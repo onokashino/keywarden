@@ -71,6 +71,10 @@ const pages = {
       <input id="code" name="code" autocomplete="one-time-code" inputmode="numeric" maxlength="6">
       <button type="submit">Подтвердить</button>
     </form>`,
+  '/embed': `<!doctype html><meta charset=utf-8><title>Чужой вход</title>
+    <iframe id="auth" src="http://127.0.0.1:8765/login" width="420" height="320"></iframe>`,
+  '/shop': `<!doctype html><meta charset=utf-8><title>Магазин</title>
+    <iframe id="gate" src="http://127.0.0.2:8765/pay" width="460" height="640"></iframe>`,
   '/pay': `<!doctype html><meta charset=utf-8><title>Оплата</title>
     <form action="/welcome" style="margin:40px;display:grid;gap:8px;width:300px">
       <input id="fname" name="first_name" placeholder="Имя">
@@ -286,13 +290,25 @@ const iconsIn = (f) => f.evaluate(() => [...document.querySelectorAll('keywarden
 const sameFrame = site.frames().find((f) => f.url().endsWith('/login'));
 const alienFrame = site.frames().find((f) => f.url().includes('127.0.0.2'));
 assert((await iconsIn(sameFrame)) === 2, 'во фрейме со своего адреса значки есть');
-assert((await iconsIn(alienFrame)) === 0, 'во фрейме с чужого адреса расширение не работает');
 await sameFrame.click('#user');
 await site.waitForTimeout(800);
 await site.keyboard.press('ArrowDown');
 await site.keyboard.press('Enter');
 await site.waitForTimeout(800);
 assert((await sameFrame.inputValue('#user')) === 'tester' && (await sameFrame.inputValue('#pass')) === 'S3cret-from-db', 'форма во фрейме заполнена из меню');
+
+// вход в чужом фрейме: учётки ищутся по адресу самого фрейма, сама страница (localhost) их не получает
+await site.goto('http://localhost:8765/embed');
+await site.waitForTimeout(2000);
+const loginFrame = site.frames().find((f) => f.url().includes('127.0.0.1'));
+assert((await loginFrame.inputValue('#pass')) === '', 'в чужом фрейме при открытии ничего не заполняется');
+await loginFrame.click('#user');
+await site.waitForTimeout(800);
+assert((await loginFrame.locator('keywarden-menu').count()) === 1, 'в чужом фрейме меню входа под полем');
+await site.keyboard.press('ArrowDown');
+await site.keyboard.press('Enter');
+await site.waitForTimeout(800);
+assert((await loginFrame.inputValue('#user')) === 'tester' && (await loginFrame.inputValue('#pass')) === 'S3cret-from-db', 'вход в чужом фрейме заполнен из меню');
 
 // окно Keywarden панелью на странице (значок K): iframe с popup внутри скруглённой рамки
 await site.goto('http://127.0.0.1:8765/login');
@@ -564,6 +580,26 @@ assert(
   idVals.fname === 'Ivan' && idVals.lname === 'Petrov' && idVals.mail === 'ivan@example.com' && idVals.city === 'Kazan' && idVals.country === 'RU',
   `личные данные заполнены, страна выбрана в списке: ${JSON.stringify(idVals)}`,
 );
+
+// платёжная форма в чужом фрейме: карта заполняется (с предупреждением в меню), личные данные нет
+const shop = await ctx.newPage();
+await shop.setViewportSize({ width: 1280, height: 900 });
+await shop.goto('http://127.0.0.1:8765/shop');
+await shop.waitForTimeout(2000);
+const gate = shop.frames().find((f) => f.url().includes('127.0.0.2'));
+await gate.click('#fname');
+await shop.waitForTimeout(700);
+assert((await gate.locator('keywarden-menu').count()) === 0, 'в чужом фрейме личные данные не предлагаются');
+await gate.click('#ccnum');
+await shop.waitForTimeout(700);
+assert((await gate.locator('keywarden-menu').count()) === 1, 'в чужом фрейме меню карт под полем номера');
+if (SHOTS) await shop.screenshot({ path: `${SHOTS}/ext-card-frame.png`, clip: { x: 0, y: 0, width: 520, height: 680 } });
+await shop.keyboard.press('ArrowDown');
+await shop.keyboard.press('Enter');
+await shop.waitForTimeout(1200);
+const gateVals = await gate.evaluate(() => Object.fromEntries(['ccnum', 'cvc', 'fname'].map((i) => [i, document.getElementById(i).value])));
+assert(gateVals.ccnum === '4111111111111111' && gateVals.cvc === '123' && gateVals.fname === '', `карта в чужом фрейме заполнена: ${JSON.stringify(gateVals)}`);
+await shop.close();
 
 // 10b. меню по правой кнопке мыши: вход в форме, которую Keywarden сам не распознал
 await send({ type: 'create', title: 'Odd', username: 'odd-user', password: 'Odd-pass-1', url: 'http://127.0.0.3:8765' });

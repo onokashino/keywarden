@@ -29,7 +29,7 @@
     "message": "keywarden-host not found"
   },
   "err_frames": {
-    "message": "Filling in frames is disabled"
+    "message": "Frames allow only sign-in and cards"
   },
   "err_no_tab": {
     "message": "No active tab"
@@ -588,6 +588,12 @@
   },
   "toast_no_identity_fields": {
     "message": "No fields for personal details found on this page"
+  },
+  "menu_login_frame": {
+    "message": "This form comes from $1, not the site itself. The password goes there"
+  },
+  "menu_card_frame": {
+    "message": "This form comes from $1, not the site itself. The card goes there"
   },
   "menu_cards": {
     "message": "Cards"

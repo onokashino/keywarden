@@ -162,13 +162,14 @@ export default defineBackground(() => {
   const frameOf = (sender: Browser.runtime.MessageSender) => (fromExtension(sender) ? 0 : (sender.frameId ?? 0));
 
   // адрес берём у браузера (sender / вкладка), а не из сообщения страницы
-  async function pageUrl(sender: Browser.runtime.MessageSender, tabId?: number): Promise<string> {
+  // `anyFrame`: заполнение по щелчку идёт и в чужой фрейм; тогда сайтом считается адрес самого фрейма
+  async function pageUrl(sender: Browser.runtime.MessageSender, tabId?: number, anyFrame = false): Promise<string> {
     if (!fromExtension(sender) && sender.tab && sender.url) {
       // документ в песочнице (заголовок CSP sandbox, чужие загрузки на том же адресе) сайтом не считается
       const origin = (sender as { origin?: string }).origin;
       if (origin && origin !== new URL(sender.url).origin) throw new DaemonError('frame', t('err_frames'));
       // фрейм допускаем только с того же адреса, что сама вкладка (страница проверяет ещё и рамки между ними)
-      if (sender.frameId !== 0 && (!sender.tab.url || new URL(sender.url).origin !== new URL(sender.tab.url).origin)) throw new DaemonError('frame', t('err_frames'));
+      if (!anyFrame && sender.frameId !== 0 && (!sender.tab.url || new URL(sender.url).origin !== new URL(sender.tab.url).origin)) throw new DaemonError('frame', t('err_frames'));
       return sender.url;
     }
     const tab = tabId !== undefined ? await browser.tabs.get(tabId) : (await browser.tabs.query({ active: true, currentWindow: true }))[0];
@@ -261,14 +262,14 @@ export default defineBackground(() => {
         return { forms: JSON.parse(classifyFields(json)), data: JSON.parse(classifyData(json)) };
       }
       case 'logins': {
-        const url = await pageUrl(sender, msg.tabId);
+        const url = await pageUrl(sender, msg.tabId, true);
         const r = await call({ action: 'get_logins', url });
         return withLastFirst(url, r.logins as Login[]);
       }
       case 'fill': {
         // вкладка выбирается один раз: пока висит вопрос в Keywarden, активной могла стать другая
         const tabId = await tabOf(sender, msg.tabId);
-        const url = await pageUrl(sender, tabId);
+        const url = await pageUrl(sender, tabId, true);
         // подписи соседних полей формы: демон вернёт свои поля записи с такими именами
         const extra = Array.isArray(msg.extra) ? msg.extra.filter((x) => typeof x === 'string').slice(0, 40).map((x) => x.slice(0, 80)) : [];
         const r = await call({ action: 'fill', id: msg.id, url, quiet: !!msg.quiet && !fromExtension(sender), extra });
@@ -287,7 +288,7 @@ export default defineBackground(() => {
         return (await call({ action: 'data_list', kind: msg.kind })).logins as Login[];
       case 'dataFill': {
         if (fromExtension(sender)) throw new DaemonError('denied', t('err_page_only'));
-        return (await call({ action: 'data_fill', id: msg.id, url: await pageUrl(sender) })).fields as Record<string, string>;
+        return (await call({ action: 'data_fill', id: msg.id, url: await pageUrl(sender, undefined, true) })).fields as Record<string, string>;
       }
       case 'copyOtp': {
         // только вкладка, которая минуту назад заполнила именно эту запись
@@ -299,7 +300,7 @@ export default defineBackground(() => {
       }
       case 'totp': {
         const tabId = await tabOf(sender, msg.tabId);
-        const url = await pageUrl(sender, tabId);
+        const url = await pageUrl(sender, tabId, true);
         const r = await call({ action: 'totp', id: msg.id, url });
         if (fromExtension(sender)) {
           await stillAt(tabId, url);
@@ -507,8 +508,12 @@ export default defineBackground(() => {
     const url = tab?.url;
     if (tabId === undefined || !url) return;
     const tell = (m: ContentMsg) => browser.tabs.sendMessage(tabId, m, { frameId: 0 }).catch(() => null);
-    // во фреймах не работаем, как и остальное заполнение
-    if (info.frameId) return void tell({ type: 'notify', text: t('err_frames') });
+    if (info.frameId) {
+      // во фрейме по правой кнопке только вход и карта: остальное там выключено
+      const action = info.menuItemId === 'kw-card' ? 'card' : info.menuItemId === 'kw-fill' ? 'fill' : null;
+      if (!action) return void tell({ type: 'notify', text: t('err_frames') });
+      return void browser.tabs.sendMessage(tabId, { type: 'ctx', action }, { frameId: info.frameId }).catch(() => null);
+    }
     try {
       const id = String(info.menuItemId);
       if (id === 'kw-fill') return void tell({ type: 'ctx', action: 'fill' });
