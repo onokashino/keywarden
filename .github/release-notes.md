@@ -26,25 +26,17 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.4.0
+## New in 0.5.0
 
 **Keywarden Wallet (preview)**
 
-- Swap inside a network: Uniswap V2 on Ethereum and PancakeSwap V2 on BNB Chain. The rate comes from the router contract itself, a token approval is given for the exact amount only, and the swap carries a floor 1% below the quote. Keywarden reads the whole call and shows what you give, the least you get and where it arrives; other contract calls stay refused.
-- Swap between networks through THORChain from Bitcoin, Litecoin, Dogecoin, Ethereum and BNB Chain to any of the seven networks. The wallet writes the memo itself, Keywarden parses it and shows what comes back and to which of your addresses.
-- Solana staking: stake with a validator, stop and withdraw, with a list of validators, their commission and stake. The stake account is derived from your own address, so Keywarden can check it is yours before signing.
-- TRON: vote for network representatives and claim the reward.
-- Sign a message with a wallet address and verify a signature, in every network.
-- Watch-only wallets by account key or addresses, and wallets from a private key of a single address (Ethereum, BNB, TRON, Solana).
-- Value in ordinary money (USD, EUR, RUB), an overview of all wallets, search with Ctrl+K, saved payment requests, history export to CSV.
-- A journal page (Ctrl+L) with every request the wallet makes and how long it took. Addresses and transaction numbers are shortened, secrets never get there.
-- A server picker: public servers that need no key, with response time measured over the same route the wallet uses, fastest first.
-- Interface: a new unlock screen, placeholders while the network answers, page transitions, its own app icon.
-- Still a preview: none of the new operations has been broadcast with real coins by us yet. Start in Testnet (Ctrl+T) and with small amounts.
+- The swap screen is one compact form: a large amount, asset buttons that open a list of tokens of this network and coins of other networks, and an arrow that flips the pair. The rate is asked automatically after you edit the form.
+- Details in one card: the rate per unit, the least you get, the provider with its fee and time, and the rate tolerance of 0.5%, 1% or 3%.
+- Where to receive: any of your own addresses in the destination network, shown in full, with a button for the next address of the same seed, or any other address. For another address Keywarden shows a warning with the full address before signing instead of refusing.
 
-**Installer**
+**Browser extension**
 
-- Arrow-key menus, and the optional parts as one checklist shown on a first install.
+- Payment and sign-in forms inside a frame from another address (for example a card form of a payment service) are now filled too. Only after a click in the menu, which names the address of the frame; logins are matched against the frame's own address, and card data is confirmed in Keywarden for that address. Fill on page load, silent 2FA codes, personal details, saving and passkeys stay off in such frames.
 
 ## Verify
 
