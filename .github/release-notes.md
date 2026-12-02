@@ -26,17 +26,15 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.5.0
+## New in 0.6.0
 
-**Keywarden Wallet (preview)**
+**Hide from screen recording**
 
-- The swap screen is one compact form: a large amount, asset buttons that open a list of tokens of this network and coins of other networks, and an arrow that flips the pair. The rate is asked automatically after you edit the form.
-- Details in one card: the rate per unit, the least you get, the provider with its fee and time, and the rate tolerance of 0.5%, 1% or 3%.
-- Where to receive: any of your own addresses in the destination network, shown in full, with a button for the next address of the same seed, or any other address. For another address Keywarden shows a warning with the full address before signing instead of refusing.
-
-**Browser extension**
-
-- Payment and sign-in forms inside a frame from another address (for example a card form of a payment service) are now filled too. Only after a click in the menu, which names the address of the frame; logins are matched against the frame's own address, and card data is confirmed in Keywarden for that address. Fill on page load, silent 2FA codes, personal details, saving and passkeys stay off in such frames.
+- Keywarden and Keywarden Wallet can keep their windows out of screen recordings, screen sharing and screenshots. Each app has its own switch in Settings ("Screen recording").
+- Windows: the windows disappear from any capture. On by default.
+- macOS: the system flag is set, but recorders built on the newer capture API (macOS 15 and later) still see the window. On by default.
+- Linux with niri: the switch writes a rule into a separate file next to your niri config and adds one `include` line; recordings show a black rectangle instead of the window. If niri does not accept the rule, the config is put back as it was. Off until you turn it on.
+- Other Linux desktops have no way to do this, the switch is disabled there.
 
 ## Verify
 
