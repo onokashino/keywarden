@@ -70,25 +70,30 @@ fn main() {
         main_window::bind_keys(cx);
         settings_page::bind_keys(cx);
         editor::bind_keys(cx);
+        let hidden = keywarden_core::capture::enabled("keywarden");
         if let Some(prompt) = confirm {
-            cx.open_window(confirm::window_options(cx), |_, cx| {
+            cx.open_window(confirm::window_options(cx), |window, cx| {
+                ui::hide_from_capture(window, hidden);
                 cx.new(|cx| confirm::ConfirmView::new(prompt, cx))
             })
             .expect("не удалось открыть окно подтверждения");
         } else if let Some(reason) = unlock_reason {
             cx.open_window(launcher::unlock_window_options(cx), |window, cx| {
+                ui::hide_from_capture(window, hidden);
                 cx.new(|cx| launcher::Launcher::unlock_only(reason, window, cx))
             })
             .expect("не удалось открыть окно разблокировки");
         } else if launcher_mode {
             // без Root из gpui-kit: он заливает окно фоном темы, а у лаунчера прозрачные края с тенью
             cx.open_window(launcher::window_options(cx), |window, cx| {
+                ui::hide_from_capture(window, hidden);
                 cx.new(|cx| launcher::Launcher::new(window, cx))
             })
             .expect("не удалось открыть лаунчер");
         } else {
             let opts = main_window::window_options(cx);
             open_window(opts, cx, |window, cx| {
+                ui::hide_from_capture(window, hidden);
                 cx.new(|cx| main_window::MainWindow::new(window, cx))
             })
             .expect("не удалось открыть окно");

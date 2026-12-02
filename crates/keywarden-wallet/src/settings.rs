@@ -6,7 +6,7 @@ use crate::window::*;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
@@ -521,7 +521,34 @@ impl WalletWindow {
                     .label(tr!("Скрывать балансы на экране"))
                     .on_change(cx.listener(|this, _: &bool, _, cx| this.toggle_balances(cx))),
                 &theme,
-            ));
+            ))
+            .child({
+                use keywarden_core::capture;
+                let hidden = match self.capture.get() {
+                    Some(hidden) => hidden,
+                    None => {
+                        let hidden = capture::enabled("keywarden-wallet");
+                        self.capture.set(Some(hidden));
+                        hidden
+                    }
+                };
+                ui::row(
+                    tr!("Запись экрана"),
+                    Switch::new("capture")
+                        .checked(hidden)
+                        .disabled(capture::support() == capture::Support::None)
+                        .label(capture::hint())
+                        .on_change(cx.listener(|this, on: &bool, window, cx| {
+                            match capture::set("keywarden-wallet", *on) {
+                                Ok(()) => ui::hide_from_capture(window, *on),
+                                Err(e) => this.flash(tr!("Не удалось: {e}", e = e), cx),
+                            }
+                            this.capture.set(None);
+                            cx.notify();
+                        })),
+                    &theme,
+                )
+            });
         const ROTATE: [u64; 4] = [0, 10, 30, 60];
         const REFRESH: [u64; 3] = [0, 5, 15];
         let minutes = |m: &u64| {

@@ -42,7 +42,7 @@ mod unlock;
 mod window;
 
 use gpui_kit::*;
-use keywarden_kit::{assets, theme};
+use keywarden_kit::{assets, theme, ui};
 
 fn main() {
     keywarden_core::platform::no_core_dumps();
@@ -89,7 +89,8 @@ fn main() {
         gpui_kit::component::set_locale(keywarden_core::i18n::current());
         theme::init(cx);
         window::bind_keys(cx);
-        let main = open_window(shell::options(cx), cx, |_, cx| {
+        let main = open_window(shell::options(cx), cx, |window, cx| {
+            ui::hide_from_capture(window, keywarden_core::capture::enabled("keywarden-wallet"));
             cx.new(window::WalletWindow::new)
         })
         .expect("не удалось открыть окно");

@@ -3,6 +3,7 @@
 pub mod autostart;
 pub mod autotype;
 pub mod bitwarden;
+pub mod capture;
 pub mod card;
 pub mod dex;
 pub mod evm;

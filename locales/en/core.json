@@ -244,5 +244,12 @@
   "срок обмена вышел или слишком далёк": "the swap deadline has passed or is too far away",
   "сумма вывода больше нуля": "the withdrawal amount must be above zero",
   "сумма стейка меньше залога счёта": "the stake amount is below the account deposit",
-  "счёта стейка с таким номером нет": "there is no stake account with this number"
+  "счёта стейка с таким номером нет": "there is no stake account with this number",
+  "niri не принял правило, конфиг оставлен как был": "niri rejected the rule, the config is left as it was",
+  "В этом окружении приложение не может скрыть свои окна": "In this environment the app cannot hide its windows",
+  "Добавляет правило в конфиг niri: в записи на месте окон чёрный прямоугольник": "Adds a rule to the niri config: recordings show a black rectangle instead of the windows",
+  "Окон не видно в записи, демонстрации экрана и на снимках": "The windows do not show in recordings, screen sharing and screenshots",
+  "Работает не во всех программах записи: новые окно всё равно видят": "Does not work in every recorder: newer ones still see the window",
+  "в этом окружении скрыть окна нельзя": "windows cannot be hidden in this environment",
+  "конфиг niri не найден": "niri config not found"
 }

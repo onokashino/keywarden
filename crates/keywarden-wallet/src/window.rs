@@ -205,6 +205,8 @@ pub struct WalletWindow {
     pub(crate) copied: Option<String>,
     /// короткое сообщение внизу окна и его номер (по нему оно само гаснет)
     pub(crate) toast: Option<(String, u64)>,
+    /// окно скрыто от записи экрана; None: ещё не спрашивали
+    pub(crate) capture: std::cell::Cell<Option<bool>>,
     pub(crate) page: Page,
     /// форма разблокировки: живёт, пока база закрыта
     pub(crate) unlock: Option<UnlockForm>,
@@ -291,6 +293,7 @@ impl WalletWindow {
             ask: None,
             copied: None,
             toast: None,
+            capture: Default::default(),
             page: Page::Wallet,
             unlock: None,
             config: Config::load(),

@@ -975,5 +975,6 @@
   "если курс уйдёт дальше, обмен не состоится": "if the rate moves further, the swap does not happen",
   "на адресе {amount}": "on the address: {amount}",
   "внутри сети одной транзакцией, комиссия пула 0.3% уже в оценке": "inside the network in one transaction, the 0.3% pool fee is already in the quote",
-  "обмен между сетями без регистрации, обычно от нескольких минут": "a swap between networks without sign-up, usually from a few minutes"
+  "обмен между сетями без регистрации, обычно от нескольких минут": "a swap between networks without sign-up, usually from a few minutes",
+  "Запись экрана": "Screen recording"
 }

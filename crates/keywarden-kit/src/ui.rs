@@ -623,6 +623,30 @@ pub fn overlay_options(namespace: &'static str, w: f32, h: f32, cx: &App) -> Win
     }
 }
 
+/// Убрать окно из записи экрана или вернуть. Только там, где это делает сама система
+/// (Windows, macOS); в Linux окна скрывает композитор по правилу, см. `keywarden_core::capture`.
+pub fn hide_from_capture(window: &Window, on: bool) {
+    #[cfg(any(windows, target_os = "macos"))]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        let Ok(handle) = HasWindowHandle::window_handle(window) else {
+            return;
+        };
+        match handle.as_raw() {
+            #[cfg(windows)]
+            RawWindowHandle::Win32(h) => keywarden_core::capture::hide_hwnd(h.hwnd.get(), on),
+            // SAFETY: описатель только что получен у живого окна, вызов идёт из потока окна
+            #[cfg(target_os = "macos")]
+            RawWindowHandle::AppKit(h) => unsafe {
+                keywarden_core::capture::hide_ns_view(h.ns_view.as_ptr(), on)
+            },
+            _ => {}
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let _ = (window, on);
+}
+
 /// Есть ли layer-shell: Wayland, но не GNOME (Mutter его не поддерживает).
 #[cfg(target_os = "linux")]
 fn layer_shell_available() -> bool {

@@ -13,5 +13,7 @@ dirs = "6"
 url = "2"
 flate2 = "1"
 tracing = "0.1"
+# описатель окна для системного вызова «не показывать в записи экрана»
+raw-window-handle = "0.6"
 # иконки вшиваются и в debug-сборке, иначе rust-embed ищет их в CARGO_HOME во время работы
 rust-embed = { version = "8", features = ["debug-embed"] }

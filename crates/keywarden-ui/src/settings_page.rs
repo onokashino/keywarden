@@ -63,6 +63,8 @@ pub struct SettingsPage {
     ssh_setup: Option<keywarden_core::ssh_setup::Status>,
     /// запуск демона при входе в систему (читается из системы, а не из настроек)
     autostart: Option<bool>,
+    /// окна скрыты от записи экрана; None: ещё не спрашивали
+    capture: Option<bool>,
     /// приватные ключи в ~/.ssh (None: ещё не спрашивали) и «удалить после переноса»
     ssh_local: Option<Vec<keywarden_core::ipc::LocalSshKey>>,
     ssh_local_loading: bool,
@@ -186,6 +188,7 @@ impl SettingsPage {
             confirm_restore: None,
             ssh_setup: None,
             autostart: None,
+            capture: None,
             ssh_local: None,
             ssh_local_loading: false,
             ssh_config_hosts: None,
@@ -2447,6 +2450,26 @@ impl SettingsPage {
                         switch("tray", p.tray, tr!("Видно, открыта ли база; меню: открыть, поиск, блокировка, выход"), |p, v| p.tray = v, cx),
                         &theme,
                     ))
+                })
+                .child({
+                    use keywarden_core::capture;
+                    let hidden = *self.capture.get_or_insert_with(|| capture::enabled("keywarden"));
+                    row(
+                        tr!("Запись экрана"),
+                        Switch::new("capture")
+                            .checked(hidden)
+                            .disabled(capture::support() == capture::Support::None)
+                            .label(capture::hint())
+                            .on_change(cx.listener(|this, on: &bool, window, cx| {
+                                match capture::set("keywarden", *on) {
+                                    Ok(()) => crate::ui::hide_from_capture(window, *on),
+                                    Err(e) => this.say(tr!("Не удалось: {e}", e = e), true, cx),
+                                }
+                                this.capture = None;
+                                cx.notify();
+                            })),
+                        &theme,
+                    )
                 })
             })
             .child(
