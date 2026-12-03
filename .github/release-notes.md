@@ -26,15 +26,18 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.6.0
+## New in 0.6.1
 
-**Hide from screen recording**
+**Swaps from TRON (Keywarden Wallet)**
 
-- Keywarden and Keywarden Wallet can keep their windows out of screen recordings, screen sharing and screenshots. Each app has its own switch in Settings ("Screen recording").
-- Windows: the windows disappear from any capture. On by default.
-- macOS: the system flag is set, but recorders built on the newer capture API (macOS 15 and later) still see the window. On by default.
-- Linux with niri: the switch writes a rule into a separate file next to your niri config and adds one `include` line; recordings show a black rectangle instead of the window. If niri does not accept the rule, the config is put back as it was. Off until you turn it on.
-- Other Linux desktops have no way to do this, the switch is disabled there.
+- Inside TRON: TRX, USDT, USDC and the TRC-20 tokens you added are swapped through SunSwap. The wallet asks SunSwap V2 and the V3 pools at once and takes the better rate.
+- To other networks: TRX and USDT go through THORChain, the same way as from Bitcoin, Ethereum and BNB.
+- Before signing, Keywarden reads the transaction itself and shows what you give, the least you get, the receiving address, the contract and the fee limit. A token allowance is given to one SunSwap router and for the exact amount only.
+- A swap inside TRON costs about 16 TRX in network fees when you have no staked energy; a token needs a separate allowance transaction first.
+
+**Creating a wallet**
+
+- The wallet no longer asks you to retype three words of the new phrase: the phrase is saved in Keywarden anyway.
 
 ## Verify
 
