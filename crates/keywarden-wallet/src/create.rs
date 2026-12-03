@@ -29,8 +29,6 @@ enum Step {
     Form,
     /// фраза на экране: записать на бумагу
     Write,
-    /// проверка, что записали: три слова по номерам
-    Check,
 }
 
 pub(crate) struct Create {
@@ -41,7 +39,6 @@ pub(crate) struct Create {
     phrase: Entity<TextareaState>,
     count: usize,
     words: Vec<String>,
-    checks: Vec<(usize, Entity<InputState>)>,
     error: Option<String>,
     busy: bool,
     _subs: Vec<Subscription>,
@@ -82,7 +79,6 @@ impl WalletWindow {
             phrase,
             count: 12,
             words: vec![],
-            checks: vec![],
             error: None,
             busy: false,
             _subs: subs,
@@ -91,15 +87,15 @@ impl WalletWindow {
     }
 
     /// Enter вне поля ввода: следующий шаг мастера или подтверждение показа фразы.
-    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm(&mut self, cx: &mut Context<Self>) {
         match self.page {
-            Page::Create(_) => self.create_next(window, cx),
+            Page::Create(_) => self.create_next(cx),
             Page::Seed(_) => self.seed_auth(cx),
             _ => {}
         }
     }
 
-    fn create_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn create_next(&mut self, cx: &mut Context<Self>) {
         let Page::Create(c) = &mut self.page else {
             return;
         };
@@ -118,45 +114,9 @@ impl WalletWindow {
                 Err(e) => c.error = Some(e),
             },
             (Mode::New, Step::Write) => {
-                // три разных слова по возрастанию номеров
-                let mut picked: Vec<usize> = vec![];
-                while picked.len() < 3 {
-                    let i = rand::random::<u32>() as usize % c.words.len();
-                    if !picked.contains(&i) {
-                        picked.push(i);
-                    }
-                }
-                picked.sort_unstable();
-                c.checks = picked
-                    .into_iter()
-                    .map(|i| {
-                        let input = cx.new(|cx| {
-                            InputState::new(window, cx).placeholder(tr!("Слово №{n}", n = i + 1))
-                        });
-                        (i, input)
-                    })
-                    .collect();
-                if let Some((_, first)) = c.checks.first() {
-                    first.update(cx, |i, cx| i.focus(window, cx));
-                }
-                self.input_focused = true;
-                c.step = Step::Check;
-            }
-            (Mode::New, Step::Check) => {
-                let wrong = c
-                    .checks
-                    .iter()
-                    .any(|(i, input)| input.read(cx).value().trim().to_lowercase() != c.words[*i]);
-                if wrong {
-                    c.error = Some(
-                        tr!("Слова не совпали. Сверьтесь с записанной фразой или вернитесь к ней")
-                            .into(),
-                    );
-                } else {
-                    let phrase = c.words.join(" ");
-                    self.save_wallet(phrase, cx);
-                    return;
-                }
+                let phrase = c.words.join(" ");
+                self.save_wallet(phrase, cx);
+                return;
             }
             (Mode::Watch, _) => {
                 let text = c.phrase.read(cx).value().to_string();
@@ -268,7 +228,6 @@ impl WalletWindow {
         match c.step {
             Step::Form => return self.back(cx),
             Step::Write => c.step = Step::Form,
-            Step::Check => c.step = Step::Write,
         }
         cx.notify();
     }
@@ -319,7 +278,7 @@ impl WalletWindow {
             ),
             (Mode::New, Step::Write) => (
                 tr!("Запишите фразу"),
-                tr!("На бумагу, по порядку. Кто знает эти слова, тот владеет деньгами"),
+                tr!("Фраза сохранится в Keywarden. Копия на бумаге спасёт деньги, если база потеряется"),
                 v_flex().child(
                     div()
                         .p_4()
@@ -327,27 +286,6 @@ impl WalletWindow {
                         .border_color(theme.table_row_border)
                         .child(ui::word_grid(&c.words, |_| false, &theme)),
                 ),
-            ),
-            (Mode::New, Step::Check) => (
-                tr!("Проверка записи"),
-                tr!("Введите три слова из записанной фразы"),
-                v_flex().children(c.checks.iter().map(|(i, input)| {
-                    h_flex()
-                        .gap_4()
-                        .px_4()
-                        .min_h(px(52.))
-                        .py_2()
-                        .border_t_1()
-                        .border_color(theme.table_row_border)
-                        .child(
-                            div()
-                                .w(px(180.))
-                                .flex_shrink_0()
-                                .text_sm()
-                                .child(tr!("Слово №{n}", n = i + 1)),
-                        )
-                        .child(div().flex_1().min_w_0().child(Input::new(input)))
-                })),
             ),
             (Mode::Watch, _) => (
                 tr!("Кошелёк для наблюдения"),
@@ -406,8 +344,7 @@ impl WalletWindow {
         };
         let next = match (c.mode, c.step) {
             (Mode::New, Step::Form) => tr!("Создать фразу"),
-            (Mode::New, Step::Write) => tr!("Я записал"),
-            (Mode::New, Step::Check) => tr!("Сохранить кошелёк"),
+            (Mode::New, Step::Write) => tr!("Сохранить кошелёк"),
             (Mode::Import, _) => tr!("Импортировать"),
             (Mode::Watch, _) => tr!("Наблюдать"),
         };
@@ -435,7 +372,7 @@ impl WalletWindow {
                             .label(next)
                             .loading(c.busy)
                             .disabled(c.busy)
-                            .on_click(cx.listener(|this, _, w, cx| this.create_next(w, cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.create_next(cx))),
                     ),
             );
         v_flex()

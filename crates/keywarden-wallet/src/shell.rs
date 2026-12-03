@@ -297,7 +297,7 @@ impl Render for WalletWindow {
             .on_action(cx.listener(|this, _: &NewWallet, w, cx| this.open_create(Mode::New, w, cx)))
             .on_action(cx.listener(|this, _: &ToggleBalances, _, cx| this.toggle_balances(cx)))
             .on_action(cx.listener(|this, _: &ShowSeed, w, cx| this.open_seed(w, cx)))
-            .on_action(cx.listener(|this, _: &Confirm, w, cx| this.confirm(w, cx)))
+            .on_action(cx.listener(|this, _: &Confirm, _, cx| this.confirm(cx)))
             .on_action(cx.listener(|this, _: &OpenAsset, w, cx| {
                 // Enter в поле ввода принадлежит полю: иначе страница прыгала бы на первую вкладку
                 if this.focus.is_focused(w) {
