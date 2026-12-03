@@ -15,6 +15,7 @@ use gpui_kit::*;
 use gpui_kit_assets::IconName;
 use keywarden_core::ipc::{KeySpec, Request, Response};
 use keywarden_core::secret::Secret;
+use keywarden_core::swap::Memo;
 use keywarden_core::tr;
 use keywarden_core::wallet_derive::Coin;
 use keywarden_core::{sol, tron};
@@ -237,6 +238,24 @@ pub(crate) fn tron_token_raw(
         return Err(tr!("сервер собрал не тот перевод: отправка остановлена").into());
     }
     Ok(hex.to_lowercase())
+}
+
+/// Вписать пометку обмена в перевод, собранный узлом. Данные транзакции кошелёк пишет сам:
+/// так же, как их потом разберёт Keywarden.
+pub(crate) fn with_memo(hex: &str, memo: Memo, token: bool) -> Result<String, String> {
+    let raw = data_encoding::HEXLOWER
+        .decode(hex.as_bytes())
+        .map_err(|e| e.to_string())?;
+    let raw = if token {
+        let mut t = tron::TokenTransfer::parse(&raw)?;
+        t.memo = Some(memo);
+        t.raw()
+    } else {
+        let mut t = tron::Transfer::parse(&raw)?;
+        t.memo = Some(memo);
+        t.raw()
+    };
+    Ok(data_encoding::HEXLOWER.encode(&raw))
 }
 
 /// Перевод SOL или токена (`token`: его адрес и число знаков): сообщение для подписи (hex).
@@ -559,6 +578,134 @@ impl WalletWindow {
                     // потолок с запасом: расход энергии может немного вырасти к моменту отправки
                     let limit = (energy * r.energy_price * 6 / 5).max(1_000_000);
                     tron_token_raw(&*tor, &server, &from, &to, t.contract, value, limit)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match message {
+                    Ok(m) => this.acct_sign(m, cx),
+                    Err(e) => this.acct_fail(e, cx),
+                }
+            });
+        }));
+    }
+
+    /// Обмен из TRON через THORChain: перевод TRX или USDT (`token`) на адрес хранилища с
+    /// пометкой, что и куда вернуть. `units`: сумма в минимальных единицах, у обоих 10^-6.
+    pub(crate) fn tron_swap(
+        &mut self,
+        inbound: String,
+        units: u64,
+        memo: Memo,
+        token: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &mut self.acct else { return };
+        if !matches!(form.stage, Stage::Edit) {
+            return;
+        }
+        form.staking = false;
+        let from = form.from.clone();
+        let usdt = keywarden_core::swap::TRON_USDT;
+        let have = form
+            .tokens
+            .iter()
+            .find(|(t, _)| t.contract == usdt)
+            .map(|(_, have)| *have);
+        let balance = match &form.balance {
+            Some(Ok(b)) => u64::try_from(*b).unwrap_or(u64::MAX),
+            _ => 0,
+        };
+        let (server, tor, epoch) = (self.acct_server(), self.tor.clone(), self.epoch);
+        let test = self.config.testnet;
+        self.section = 2;
+        self.acct_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let message = cx
+                .background_spawn(async move {
+                    let r = tronres::load(&*tor, &server, &from)?;
+                    if !token {
+                        // запас с верхом: пометка платная, а место в блоке с ней дороже
+                        let fee = r.memo_fee + TRON_RESERVE;
+                        if units == 0 || units.saturating_add(fee) > balance {
+                            return Err(tr!("не хватает средств вместе с комиссией").to_string());
+                        }
+                        let raw = tron_raw(&*tor, &server, &from, &inbound, units)?;
+                        return with_memo(&raw, memo, false);
+                    }
+                    if have.is_some_and(|have| u128::from(units) > have) {
+                        return Err(tr!("столько этого токена на адресе нет").into());
+                    }
+                    let parameter = format!("{}{units:064x}", abi_address(&inbound)?);
+                    let energy = tronres::token_energy(&*tor, &server, &from, usdt, &parameter)?;
+                    let burn = r.burn_for_token(energy) + r.memo_fee;
+                    if burn > balance {
+                        return Err(tr!(
+                            "не хватает TRX на комиссию: нужно около {fee}",
+                            fee = chains::amount(u128::from(burn), Coin::Tron, test)
+                        ));
+                    }
+                    let limit = (energy * r.energy_price * 6 / 5).max(1_000_000);
+                    let amount = u128::from(units);
+                    let raw = tron_token_raw(&*tor, &server, &from, &inbound, usdt, amount, limit)?;
+                    with_memo(&raw, memo, true)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                if this.epoch != epoch {
+                    return;
+                }
+                match message {
+                    Ok(m) => this.acct_sign(m, cx),
+                    Err(e) => this.acct_fail(e, cx),
+                }
+            });
+        }));
+    }
+
+    /// Обмен внутри TRON на SunSwap по оценке: разрешение роутеру, если его ещё нет, иначе
+    /// сам обмен. `to`: кому придёт результат; `bps`: допуск курса.
+    pub(crate) fn tron_dex(
+        &mut self,
+        q: crate::dex::Quote,
+        to: [u8; 20],
+        bps: u32,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(form) = &mut self.acct else { return };
+        if !matches!(form.stage, Stage::Edit) {
+            return;
+        }
+        form.staking = false;
+        let from = form.from.clone();
+        let (server, tor, epoch) = (self.acct_server(), self.tor.clone(), self.epoch);
+        self.section = 2;
+        if q.amount_in > q.have {
+            return self.acct_fail(tr!("Для обмена столько на адресе нет").into(), cx);
+        }
+        self.acct_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
+        self.tasks.push(cx.spawn(async move |this, cx| {
+            let message = cx
+                .background_spawn(async move {
+                    let now = chrono::Utc::now().timestamp().max(0) as u64;
+                    let (contract, value, data) = crate::sun::call(&q, to, bps, now);
+                    // сколько TRX на адресе и чем он заплатит за выполнение
+                    let r = tronres::load(&*tor, &server, &from)?;
+                    let balance = crate::sun::balance(&*tor, &server, &from)?;
+                    let energy =
+                        crate::sun::energy(&*tor, &server, &from, &contract, value, &data)?;
+                    let burn = r.burn_for_token(energy);
+                    if burn.saturating_add(value) > balance {
+                        return Err(tr!(
+                            "не хватает TRX на комиссию: нужно около {fee}",
+                            fee = chains::amount(u128::from(burn), Coin::Tron, false)
+                        ));
+                    }
+                    // потолок с запасом: расход энергии может немного вырасти к моменту отправки
+                    let limit = (energy * r.energy_price * 6 / 5).max(1_000_000);
+                    crate::sun::raw(&*tor, &server, &from, &contract, value, &data, limit)
                 })
                 .await;
             let _ = this.update(cx, |this, cx| {

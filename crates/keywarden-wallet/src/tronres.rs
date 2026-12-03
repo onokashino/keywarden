@@ -41,6 +41,8 @@ pub struct Resources {
     /// сколько sun сеть сжигает за единицу энергии и за байт пропускной способности
     pub energy_price: u64,
     pub bandwidth_price: u64,
+    /// сколько sun сеть берёт за пометку в транзакции (с ней идёт обмен)
+    pub memo_fee: u64,
 }
 
 impl Resources {
@@ -62,6 +64,7 @@ impl Resources {
             ),
             energy_price: 420,
             bandwidth_price: 1_000,
+            memo_fee: 1_000_000,
             ..Default::default()
         };
         for f in account["frozenV2"].as_array().into_iter().flatten() {
@@ -84,6 +87,7 @@ impl Resources {
             match (p["key"].as_str(), p["value"].as_u64()) {
                 (Some("getEnergyFee"), Some(v)) => r.energy_price = v,
                 (Some("getTransactionFee"), Some(v)) => r.bandwidth_price = v,
+                (Some("getMemoFee"), Some(v)) => r.memo_fee = v,
                 _ => {}
             }
         }

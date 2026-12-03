@@ -1,9 +1,13 @@
 //! Перевод TRX: данные транзакции (protobuf), их разбор и подпись.
 //!
-//! Понимаются две операции: перевод монеты сети (TransferContract) и перевод токена TRC-20
-//! (вызов `transfer(адрес, количество)` контракта токена). Прочие вызовы контрактов не
-//! подписываются: показать человеку, что они делают, здесь нельзя.
+//! Понимаются перевод монеты сети (TransferContract), перевод токена TRC-20 (вызов
+//! `transfer(адрес, количество)` контракта токена) и обмен на SunSwap (`sun`). Прочие вызовы
+//! контрактов не подписываются: показать человеку, что они делают, здесь нельзя.
+//!
+//! Перевод с пометкой обмена в данных транзакции это обмен через THORChain: так его читают
+//! ноды THORChain (bifrost, `tron_block_scanner.go`).
 
+use crate::swap::{Memo, TRON_USDT};
 use sha2::Digest as _;
 
 /// Что переводится: с какого адреса, на какой, сколько sun (1 TRX = 10^6).
@@ -13,6 +17,8 @@ pub struct Transfer {
     pub from: [u8; 21],
     pub to: [u8; 21],
     pub amount: u64,
+    /// пометка обмена: тогда `to` это хранилище THORChain
+    pub memo: Option<Memo>,
     /// привязка к недавнему блоку: два байта его номера и восемь байт его хеша
     pub ref_block_bytes: [u8; 2],
     pub ref_block_hash: [u8; 8],
@@ -75,6 +81,19 @@ fn field<'a>(data: &mut &'a [u8]) -> Option<(u32, u64, &'a [u8])> {
     }
 }
 
+/// Поле №10 данных транзакции: пометка обмена текстом.
+fn memo_field(memo: &Option<Memo>, out: &mut Vec<u8>) {
+    if let Some(memo) = memo {
+        bytes_field(10, memo.text().as_bytes(), out);
+    }
+}
+
+fn parse_memo(body: &[u8]) -> Result<Option<Memo>, String> {
+    let text = std::str::from_utf8(body)
+        .map_err(|_| crate::tr!("пометка обмена не разобрана").to_string())?;
+    Memo::parse(text).map(Some)
+}
+
 /// Вложенное сообщение из поля №2: так устроены и Contract (в нём Any), и Any (в нём сама
 /// операция).
 fn inner(mut data: &[u8]) -> Option<&[u8]> {
@@ -124,6 +143,7 @@ impl Transfer {
         bytes_field(1, &self.ref_block_bytes, &mut raw);
         bytes_field(4, &self.ref_block_hash, &mut raw);
         int_field(8, self.expiration, &mut raw);
+        memo_field(&self.memo, &mut raw);
         bytes_field(11, &contract, &mut raw);
         int_field(14, self.timestamp, &mut raw);
         raw
@@ -137,6 +157,7 @@ impl Transfer {
             from: [0; 21],
             to: [0; 21],
             amount: 0,
+            memo: None,
             ref_block_bytes: [0; 2],
             ref_block_hash: [0; 8],
             expiration: 0,
@@ -149,6 +170,7 @@ impl Transfer {
                 1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
                 4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
                 8 => t.expiration = v,
+                10 => t.memo = parse_memo(body)?,
                 14 => t.timestamp = v,
                 11 => {
                     // Contract -> Any -> TransferContract
@@ -197,6 +219,8 @@ pub struct TokenTransfer {
     pub amount: u128,
     /// сколько sun сеть может списать за выполнение, не больше
     pub fee_limit: u64,
+    /// пометка обмена: тогда `to` это хранилище THORChain
+    pub memo: Option<Memo>,
     pub ref_block_bytes: [u8; 2],
     pub ref_block_hash: [u8; 8],
     pub expiration: u64,
@@ -226,6 +250,7 @@ impl TokenTransfer {
         bytes_field(1, &self.ref_block_bytes, &mut raw);
         bytes_field(4, &self.ref_block_hash, &mut raw);
         int_field(8, self.expiration, &mut raw);
+        memo_field(&self.memo, &mut raw);
         bytes_field(11, &contract, &mut raw);
         int_field(14, self.timestamp, &mut raw);
         int_field(18, self.fee_limit, &mut raw);
@@ -242,6 +267,7 @@ impl TokenTransfer {
             to: [0x41; 21],
             amount: 0,
             fee_limit: 0,
+            memo: None,
             ref_block_bytes: [0; 2],
             ref_block_hash: [0; 8],
             expiration: 0,
@@ -254,6 +280,7 @@ impl TokenTransfer {
                 1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
                 4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
                 8 => t.expiration = v,
+                10 => t.memo = parse_memo(body)?,
                 14 => t.timestamp = v,
                 18 => t.fee_limit = v,
                 11 => {
@@ -285,11 +312,109 @@ impl TokenTransfer {
             )
             .into());
         }
+        // другие токены THORChain не замечает: перевод на хранилище просто пропал бы
+        if t.memo.is_some() && address_text(&t.contract) != TRON_USDT {
+            return Err(crate::tr!("этот токен через THORChain не меняется").into());
+        }
         Ok(t)
     }
 
     pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
         sign_raw(&self.raw(), &self.from, secret)
+    }
+}
+
+/// Вызов контракта: адрес, приложенные TRX и данные. Что вызов делает, разбирает `sun`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Trigger {
+    pub from: [u8; 21],
+    pub contract: [u8; 21],
+    /// сколько sun уходит контракту вместе с вызовом
+    pub value: u64,
+    pub data: Vec<u8>,
+    /// сколько sun сеть может списать за выполнение, не больше
+    pub fee_limit: u64,
+    pub ref_block_bytes: [u8; 2],
+    pub ref_block_hash: [u8; 8],
+    pub expiration: u64,
+    pub timestamp: u64,
+}
+
+impl Trigger {
+    pub fn raw(&self) -> Vec<u8> {
+        let mut trigger = vec![];
+        bytes_field(1, &self.from, &mut trigger);
+        bytes_field(2, &self.contract, &mut trigger);
+        // ноль это значение по умолчанию: в данных его нет
+        if self.value > 0 {
+            int_field(3, self.value, &mut trigger);
+        }
+        bytes_field(4, &self.data, &mut trigger);
+        let mut any = vec![];
+        bytes_field(1, TRIGGER_URL.as_bytes(), &mut any);
+        bytes_field(2, &trigger, &mut any);
+        let mut contract = vec![];
+        int_field(1, 31, &mut contract); // вид операции: TriggerSmartContract
+        bytes_field(2, &any, &mut contract);
+        let mut raw = vec![];
+        bytes_field(1, &self.ref_block_bytes, &mut raw);
+        bytes_field(4, &self.ref_block_hash, &mut raw);
+        int_field(8, self.expiration, &mut raw);
+        bytes_field(11, &contract, &mut raw);
+        int_field(14, self.timestamp, &mut raw);
+        int_field(18, self.fee_limit, &mut raw);
+        raw
+    }
+
+    /// Разобрать данные, присланные кошельком. Принимается только то, что собрал бы `raw`.
+    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+        let bad = || crate::tr!("транзакция не разобрана").to_string();
+        let mut t = Self {
+            from: [0; 21],
+            contract: [0; 21],
+            value: 0,
+            data: vec![],
+            fee_limit: 0,
+            ref_block_bytes: [0; 2],
+            ref_block_hash: [0; 8],
+            expiration: 0,
+            timestamp: 0,
+        };
+        let mut data = raw;
+        while !data.is_empty() {
+            let (n, v, body) = field(&mut data).ok_or_else(bad)?;
+            match n {
+                1 => t.ref_block_bytes = body.try_into().map_err(|_| bad())?,
+                4 => t.ref_block_hash = body.try_into().map_err(|_| bad())?,
+                8 => t.expiration = v,
+                14 => t.timestamp = v,
+                18 => t.fee_limit = v,
+                11 => {
+                    let mut trigger = inner(body).and_then(inner).ok_or_else(bad)?;
+                    while !trigger.is_empty() {
+                        let (n, v, body) = field(&mut trigger).ok_or_else(bad)?;
+                        match n {
+                            1 => t.from = body.try_into().map_err(|_| bad())?,
+                            2 => t.contract = body.try_into().map_err(|_| bad())?,
+                            3 => t.value = v,
+                            4 => t.data = body.to_vec(),
+                            _ => return Err(bad()),
+                        }
+                    }
+                }
+                _ => return Err(bad()),
+            }
+        }
+        if t.raw() != raw {
+            return Err(bad());
+        }
+        Ok(t)
+    }
+
+    /// Обмен на SunSwap или разрешение для него, если вызов именно такой.
+    pub fn review(&self, now: u64) -> Result<crate::sun::Call, String> {
+        let contract = self.contract[1..].try_into().expect("20 байт");
+        crate::sun::review(contract, u128::from(self.value), &self.data, now)
     }
 }
 
@@ -535,17 +660,19 @@ impl Vote {
 }
 
 /// Что просят подписать: перевод монеты сети, перевод токена, операцию с заморозкой,
-/// голосование или сбор награды.
+/// голосование, сбор награды или обмен на SunSwap.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Action {
     Trx(Transfer),
     Token(TokenTransfer),
     Stake(Stake),
     Vote(Vote),
+    Swap(Trigger, crate::sun::Call),
 }
 
 impl Action {
-    pub fn parse(raw: &[u8]) -> Result<Self, String> {
+    /// `now`: текущее время, секунды Unix (у обмена есть срок).
+    pub fn parse(raw: &[u8], now: u64) -> Result<Self, String> {
         if let Ok(t) = Transfer::parse(raw) {
             return Ok(Self::Trx(t));
         }
@@ -555,7 +682,16 @@ impl Action {
         if let Ok(t) = Vote::parse(raw) {
             return Ok(Self::Vote(t));
         }
-        TokenTransfer::parse(raw).map(Self::Token)
+        let token = match TokenTransfer::parse(raw) {
+            Ok(t) => return Ok(Self::Token(t)),
+            Err(e) => e,
+        };
+        // не перевод токена, а другой вызов контракта: годится только обмен
+        let Ok(trigger) = Trigger::parse(raw) else {
+            return Err(token);
+        };
+        let call = trigger.review(now)?;
+        Ok(Self::Swap(trigger, call))
     }
 
     pub fn from(&self) -> &[u8; 21] {
@@ -564,6 +700,7 @@ impl Action {
             Self::Token(t) => &t.from,
             Self::Stake(t) => &t.from,
             Self::Vote(t) => &t.from,
+            Self::Swap(t, _) => &t.from,
         }
     }
 
@@ -573,6 +710,7 @@ impl Action {
             Self::Token(t) => t.sign(secret),
             Self::Stake(t) => sign_raw(&t.raw(), &t.from, secret),
             Self::Vote(t) => sign_raw(&t.raw(), &t.from, secret),
+            Self::Swap(t, _) => sign_raw(&t.raw(), &t.from, secret),
         }
     }
 }
@@ -647,13 +785,19 @@ mod tests {
             timestamp: 1_700_000_000_000,
         };
         let raw = vote.raw();
-        assert_eq!(Action::parse(&raw).unwrap(), Action::Vote(vote.clone()));
+        assert_eq!(
+            Action::parse(&raw, NOW).unwrap(),
+            Action::Vote(vote.clone())
+        );
         let claim = Vote {
             votes: vec![],
             ..vote.clone()
         };
         assert!(claim.is_claim());
-        assert_eq!(Action::parse(&claim.raw()).unwrap(), Action::Vote(claim));
+        assert_eq!(
+            Action::parse(&claim.raw(), NOW).unwrap(),
+            Action::Vote(claim)
+        );
         // голос с нулём голосов и лишние байты не проходят
         let zero = Vote {
             votes: vec![([0x42; 21], 0)],
@@ -667,11 +811,14 @@ mod tests {
 
     use super::*;
 
+    const NOW: u64 = 1_800_000_000;
+
     fn transfer() -> Transfer {
         Transfer {
             from: address_of(&[3; 32]).unwrap(),
             to: parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7").unwrap(),
             amount: 1_500_000,
+            memo: None,
             ref_block_bytes: [0x12, 0x34],
             ref_block_hash: [9; 8],
             expiration: 1_800_000_060_000,
@@ -735,6 +882,7 @@ mod tests {
             to: parse_address("TLa2f6VPqDgRE67v1736s7bJ8Ray5wYjU7").unwrap(),
             amount: 12_500_000,
             fee_limit: 30_000_000,
+            memo: None,
             ref_block_bytes: [0x12, 0x34],
             ref_block_hash: [9; 8],
             expiration: 1_800_000_060_000,
@@ -747,9 +895,9 @@ mod tests {
         let t = token();
         let raw = t.raw();
         assert_eq!(TokenTransfer::parse(&raw).unwrap(), t);
-        assert_eq!(Action::parse(&raw).unwrap(), Action::Token(t.clone()));
+        assert_eq!(Action::parse(&raw, NOW).unwrap(), Action::Token(t.clone()));
         assert_eq!(
-            Action::parse(&transfer().raw()).unwrap(),
+            Action::parse(&transfer().raw(), NOW).unwrap(),
             Action::Trx(transfer())
         );
         let known = token_by_contract(false, &t.contract).unwrap();
@@ -769,9 +917,89 @@ mod tests {
             .unwrap();
         let mut approve = raw.clone();
         approve[at..at + 4].copy_from_slice(&[0x09, 0x5e, 0xa7, 0xb3]);
-        assert!(Action::parse(&approve).is_err());
+        assert!(Action::parse(&approve, NOW).is_err());
         // обрезанные данные
-        assert!(Action::parse(&raw[..raw.len() - 2]).is_err());
+        assert!(Action::parse(&raw[..raw.len() - 2], NOW).is_err());
+    }
+
+    #[test]
+    fn swap_memo_rides_in_the_transaction_data_and_only_usdt_may_carry_it() {
+        let memo = Memo {
+            coin: crate::wallet_derive::Coin::Btc,
+            dest: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu".into(),
+            limit: 150_000,
+        };
+        let t = Transfer {
+            memo: Some(memo.clone()),
+            ..transfer()
+        };
+        let raw = t.raw();
+        assert_eq!(Action::parse(&raw, NOW).unwrap(), Action::Trx(t));
+        // пометка лежит текстом в поле №10, как её читают ноды THORChain
+        let text = memo.text();
+        let mut field = vec![0x52, text.len() as u8];
+        field.extend_from_slice(text.as_bytes());
+        assert!(raw.windows(field.len()).any(|w| w == field));
+        // чужой текст в этом поле не подписывается
+        let at = raw.windows(2).position(|w| w == b"=:").unwrap();
+        let mut other = raw.clone();
+        other[at] = b'+';
+        assert!(Action::parse(&other, NOW).is_err());
+
+        let usdt = TokenTransfer {
+            memo: Some(memo.clone()),
+            ..token()
+        };
+        assert_eq!(
+            Action::parse(&usdt.raw(), NOW).unwrap(),
+            Action::Token(usdt.clone())
+        );
+        let usdc = TokenTransfer {
+            contract: parse_address("TEkxiTehnzSmSe2XqrBj4w32RUN966rdz8").unwrap(),
+            ..usdt
+        };
+        assert!(Action::parse(&usdc.raw(), NOW).is_err());
+    }
+
+    #[test]
+    fn contract_calls_are_signed_only_as_sunswap_swaps() {
+        use crate::sun;
+        let usdt = parse_address(TRON_USDT).unwrap();
+        let me = address_of(&[3; 32]).unwrap();
+        let swap = sun::Single {
+            token_in: sun::WTRX,
+            token_out: usdt[1..].try_into().unwrap(),
+            fee: 500,
+            to: me[1..].try_into().unwrap(),
+            deadline: NOW + 1200,
+            amount_in: 100_000_000,
+            min_out: 28_000_000,
+            unwrap: false,
+        };
+        let mut router = [0x41; 21];
+        router[1..].copy_from_slice(&sun::V3.address);
+        let t = Trigger {
+            from: me,
+            contract: router,
+            value: 100_000_000,
+            data: swap.data(),
+            fee_limit: 30_000_000,
+            ref_block_bytes: [0x12, 0x34],
+            ref_block_hash: [9; 8],
+            expiration: 1_800_000_060_000,
+            timestamp: 1_800_000_000_000,
+        };
+        let parsed = Action::parse(&t.raw(), NOW).unwrap();
+        assert_eq!(parsed, Action::Swap(t.clone(), sun::Call::Single(swap)));
+        assert!(parsed.sign(&[3; 32]).is_ok() && parsed.sign(&[4; 32]).is_err());
+        // тот же вызов в адрес другого контракта и вызов без приложенных TRX не подписываются
+        let elsewhere = Trigger {
+            contract: usdt,
+            ..t.clone()
+        };
+        assert!(Action::parse(&elsewhere.raw(), NOW).is_err());
+        let unpaid = Trigger { value: 0, ..t };
+        assert!(Action::parse(&unpaid.raw(), NOW).is_err());
     }
 
     #[test]
@@ -798,7 +1026,10 @@ mod tests {
                     t.amount = 0;
                     t.energy = false;
                 }
-                assert_eq!(Action::parse(&t.raw()).unwrap(), Action::Stake(t.clone()));
+                assert_eq!(
+                    Action::parse(&t.raw(), NOW).unwrap(),
+                    Action::Stake(t.clone())
+                );
                 assert!(Action::Stake(t).sign(&[3; 32]).is_ok());
             }
         }

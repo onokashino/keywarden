@@ -30,6 +30,10 @@ pub struct Quote {
     pub allowed: bool,
     /// сколько отдаваемого есть на адресе
     pub have: u128,
+    /// через какой роутер идёт обмен
+    pub router: Router,
+    /// комиссия пула, если роутер выбирает пул по ней (SunSwap V3)
+    pub fee: Option<u32>,
 }
 
 /// Путь обмена. `None` вместо токена это монета сети; монета меняется через обёрнутую.
@@ -124,6 +128,8 @@ pub fn quote(
         out,
         allowed,
         have,
+        router: *r,
+        fee: None,
     })
 }
 
@@ -225,6 +231,8 @@ mod tests {
             out: 2_000_000_000_000_000,
             allowed,
             have: 5_000_000,
+            router: ROUTERS[0],
+            fee: None,
         }
     }
 

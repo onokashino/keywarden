@@ -240,6 +240,8 @@
   "Всего спишется до {spend}": "Total leaving the wallet: up to {spend}",
   "перевод с адреса, которого нет в этом кошельке": "a transfer from an address that is not in this wallet",
   "Комиссию сеть спишет сама: обычно до 1.1 {unit}": "The network takes the fee itself: usually up to 1.1 {unit}",
+  "Комиссию сеть спишет сама: обычно до 2.1 {unit}": "The network takes the fee itself: usually up to 2.1 {unit}",
+  "Обмен работает только в Mainnet": "Swaps work on Mainnet only",
   "энергии": "energy",
   "пропускной способности": "bandwidth",
   "Заморозить {amount} ради {resource}": "Freeze {amount} for {resource}",

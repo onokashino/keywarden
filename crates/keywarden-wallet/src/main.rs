@@ -32,6 +32,7 @@ mod sidebar;
 mod signui;
 mod solstake;
 mod storage;
+mod sun;
 mod swap;
 mod swapui;
 mod tokens;

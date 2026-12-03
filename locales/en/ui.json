@@ -969,7 +969,12 @@
   "Это не адрес сети {network}: проверьте его": "This is not a {network} address: check it",
   "если курс уйдёт дальше, обмен не состоится": "if the rate moves further, the swap does not happen",
   "на адресе {amount}": "on the address: {amount}",
-  "внутри сети одной транзакцией, комиссия пула 0.3% уже в оценке": "inside the network in one transaction, the 0.3% pool fee is already in the quote",
+  "внутри сети одной транзакцией, комиссия пула {percent}% уже в оценке": "one transaction inside the network, the {percent}% pool fee is already in the estimate",
+  "внутри сети одной транзакцией, комиссия пула уже в оценке": "one transaction inside the network, the pool fee is already in the estimate",
+  "В другую сеть из токенов TRON меняется только USDT": "Of TRON tokens, only USDT can be swapped to another network",
+  "Контракту обмена уже разрешена меньшая сумма: {amount} USDT. Обменяйте её, тогда можно будет разрешить новую": "The swap contract is already allowed a smaller amount: {amount} USDT. Swap that first, then a new amount can be allowed",
+  "Курс не получен: возможно, такой пары нет или сумма слишком мала": "No rate: the pair may not exist or the amount is too small",
+  "Сеть не выполнит этот обмен: спросите курс заново": "The network would not execute this swap: ask for the rate again",
   "обмен между сетями без регистрации, обычно от нескольких минут": "a swap between networks without sign-up, usually from a few minutes",
   "Запись экрана": "Screen recording"
 }

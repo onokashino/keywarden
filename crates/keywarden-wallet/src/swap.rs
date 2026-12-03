@@ -53,17 +53,17 @@ fn parse_quote(v: &Value) -> Result<Quote, String> {
     })
 }
 
-/// Спросить оценку: сколько `to` выйдет за `amount` монеты `from` с доставкой на `dest`.
+/// Спросить оценку: сколько `to` выйдет за `amount` отдаваемого `from` (имя в THORChain)
+/// с доставкой на `dest`.
 pub fn quote(
     net: &dyn Net,
-    from: Coin,
+    from: &str,
     to: Coin,
     amount: u64,
     dest: &str,
 ) -> Result<Quote, String> {
     let url = format!(
-        "{NODE}/thorchain/quote/swap?from_asset={}&to_asset={}&amount={amount}&destination={dest}",
-        asset(from),
+        "{NODE}/thorchain/quote/swap?from_asset={from}&to_asset={}&amount={amount}&destination={dest}",
         asset(to)
     );
     // свой адрес в запросе есть, но цепочка Tor своя: с другими запросами он не связан
@@ -137,7 +137,7 @@ mod live {
             (Coin::Sol, "HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk"),
             (Coin::Tron, "TNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF"),
         ] {
-            let q = quote(&Direct, Coin::Btc, to, 1_000_000, dest).unwrap();
+            let q = quote(&Direct, asset(Coin::Btc), to, 1_000_000, dest).unwrap();
             println!(
                 "{} expected {} min_in {} fee_bps {} secs {}",
                 to.id(),
@@ -149,6 +149,55 @@ mod live {
             assert!(crate::send::recipient(&q.inbound, Coin::Btc, false).is_ok());
             assert!(memo(to, dest, &q, 300).text().len() <= keywarden_core::swap::MAX_MEMO);
         }
+    }
+
+    /// Живой шлюз: TRX и USDT из TRON меняются, а хранилище это адрес TRON.
+    #[test]
+    #[ignore]
+    fn tron_coin_and_usdt_get_a_quote() {
+        use keywarden_core::swap::source;
+        let dest = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
+        for token in [false, true] {
+            let from = source(Coin::Tron, token);
+            let q = quote(&Direct, &from, Coin::Btc, 100_000_000_000, dest).unwrap();
+            println!("{from}: expected {} min_in {}", q.expected, q.min_in);
+            assert!(q.router.is_none());
+            assert!(keywarden_core::tron::parse_address(&q.inbound).is_ok());
+        }
+    }
+
+    /// Живая сеть: перевод, собранный узлом TRON, с вписанной пометкой остаётся тем, что
+    /// Keywarden разберёт как обмен. Отправитель чужой: узел подпись не спрашивает.
+    #[test]
+    #[ignore]
+    fn tron_node_transfers_take_the_memo() {
+        use crate::acctui::{tron_raw, tron_token_raw, with_memo};
+        use keywarden_core::swap::TRON_USDT;
+        use keywarden_core::tron::Action;
+        let server = chains::default_server(Coin::Tron, false);
+        let (from, to) = (
+            "TFcGRibu5hZYa3ma17SD7ZVvGnB5XSXJ9t",
+            "TNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF",
+        );
+        let memo = Memo {
+            coin: Coin::Btc,
+            dest: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu".into(),
+            limit: 150_000,
+        };
+        let parsed = |hex: String| {
+            Action::parse(&data_encoding::HEXLOWER.decode(hex.as_bytes()).unwrap(), 0).unwrap()
+        };
+        let raw = tron_raw(&Direct, server, from, to, 5_000_000).unwrap();
+        let Action::Trx(t) = parsed(with_memo(&raw, memo.clone(), false).unwrap()) else {
+            panic!()
+        };
+        assert_eq!((t.amount, t.memo), (5_000_000, Some(memo.clone())));
+        let raw =
+            tron_token_raw(&Direct, server, from, to, TRON_USDT, 5_000_000, 30_000_000).unwrap();
+        let Action::Token(t) = parsed(with_memo(&raw, memo.clone(), true).unwrap()) else {
+            panic!()
+        };
+        assert_eq!((t.amount, t.memo), (5_000_000, Some(memo)));
     }
 
     /// Живая сеть: оценка обмена из Ethereum и BNB называет тот же роутер, что вшит в
@@ -163,7 +212,7 @@ mod live {
         let dest = "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu";
         for (coin, chain) in [(Coin::Eth, 1), (Coin::Bnb, 56)] {
             let amount = 100_000_000;
-            let q = quote(&Direct, coin, Coin::Btc, amount, dest).unwrap();
+            let q = quote(&Direct, asset(coin), Coin::Btc, amount, dest).unwrap();
             let router = evm_router(chain).unwrap();
             assert_eq!(
                 q.router.as_deref().and_then(|r| evm::parse_address(r).ok()),

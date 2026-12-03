@@ -1,5 +1,7 @@
 //! Вкладка «Обмен»: что отдать, что получить и куда. Получить можно токен этой же сети
 //! (через роутер DEX) или монету другой сети (через THORChain); провайдер следует из пары.
+//! В TRON внутри сети меняет SunSwap (V2 или V3, чей курс лучше), а в другие сети через
+//! THORChain уходят TRX и USDT.
 //! Адрес получения свой или любой другой. Что подписать, показывает Keywarden.
 
 use crate::chains;
@@ -111,14 +113,24 @@ impl WalletWindow {
     }
 
     /// Номер вкладки «Обмен»: у сетей, где обмен умеет показать Keywarden (Bitcoin,
-    /// Litecoin, Dogecoin через THORChain; Ethereum и BNB ещё и внутри сети).
+    /// Litecoin, Dogecoin и TRON через THORChain; Ethereum и BNB ещё и внутри сети).
     pub(crate) fn swap_tab(coin: Coin) -> Option<usize> {
-        (chains::many_addresses(coin) || Self::dex_router(coin).is_some())
+        (chains::many_addresses(coin) || coin == Coin::Tron || Self::dex_router(coin).is_some())
             .then(|| Self::sign_tab(coin) + 1)
     }
 
     /// Токены этой сети, которые можно менять: известные и добавленные человеком.
     fn swap_tokens(&self) -> Vec<Token> {
+        if self.coin == Coin::Tron {
+            return crate::tokens::tron_list(false, &self.saved_tokens())
+                .into_iter()
+                .map(|t| Token {
+                    symbol: t.symbol,
+                    decimals: t.decimals,
+                    contract: t.contract,
+                })
+                .collect();
+        }
         if Self::dex_router(self.coin).is_none() {
             return vec![];
         }
@@ -134,10 +146,29 @@ impl WalletWindow {
             Some(t) => (
                 t.symbol.to_string(),
                 t.decimals,
-                evm::parse_address(t.contract).ok(),
+                if self.coin == Coin::Tron {
+                    Self::tron20(t.contract).ok()
+                } else {
+                    evm::parse_address(t.contract).ok()
+                },
             ),
-            None => (chains::symbol(self.coin).to_string(), 18, None),
+            None => (
+                chains::symbol(self.coin).to_string(),
+                if self.coin == Coin::Tron { 6 } else { 18 },
+                None,
+            ),
         }
+    }
+
+    /// Адрес TRON без служебного байта: в таком виде его знают вызовы контрактов.
+    fn tron20(address: &str) -> Result<[u8; 20], String> {
+        let full = keywarden_core::tron::parse_address(address)?;
+        Ok(full[1..].try_into().expect("20 байт"))
+    }
+
+    /// Есть ли у сети обмен внутри неё самой.
+    fn swaps_here(coin: Coin) -> bool {
+        coin == Coin::Tron || Self::dex_router(coin).is_some()
     }
 
     /// Сети, на монету которых можно поменять: все показанные, кроме открытой.
@@ -153,6 +184,9 @@ impl WalletWindow {
     /// все заведённые.
     fn swap_own(&self, get: Asset, more: usize) -> Vec<String> {
         let coin = match get {
+            Asset::Here(_) if self.coin == Coin::Tron => {
+                return self.acct.iter().map(|f| f.from.clone()).collect();
+            }
             Asset::Here(_) => return self.evm.iter().map(|f| f.from.clone()).collect(),
             Asset::There(coin) => coin,
         };
@@ -197,9 +231,11 @@ impl WalletWindow {
     }
 
     pub(crate) fn open_swap(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let dex = Self::dex_router(self.coin).is_some();
+        let dex = Self::swaps_here(self.coin);
         // подпись и отправка идут через форму перевода: она знает адрес и готовит монеты
-        if dex {
+        if self.coin == Coin::Tron {
+            self.open_acct(window, cx);
+        } else if dex {
             self.open_evm(window, cx);
         } else {
             self.open_send(window, cx);
@@ -281,6 +317,7 @@ impl WalletWindow {
         }
         let text = form.dest.read(cx).value().trim().to_string();
         let fits = match form.get {
+            Asset::Here(_) if self.coin == Coin::Tron => Self::tron20(&text).is_ok(),
             Asset::Here(_) => evm::parse_address(&text).is_ok(),
             Asset::There(coin) => {
                 keywarden_core::wallet::address_networks(&text).contains(&coin.id())
@@ -338,6 +375,25 @@ impl WalletWindow {
         let (tor, epoch) = (self.tor.clone(), self.epoch);
         type Job = Box<dyn FnOnce() -> Result<Quoted, String> + Send>;
         let job: Job = match get {
+            Asset::Here(to) if coin == Coin::Tron => {
+                let Some(acct) = &self.acct else { return };
+                let (_, decimals, give_token) = self.swap_asset(give);
+                let (_, _, get_token) = self.swap_asset(to);
+                let amount = match evm::parse_units(&text, decimals) {
+                    Ok(a) if a > 0 => a,
+                    Ok(_) => return self.swap_error(tr!("Укажите сумму больше нуля").into(), cx),
+                    Err(e) => return self.swap_error(e, cx),
+                };
+                let recipient = match Self::tron20(&dest) {
+                    Ok(a) => a,
+                    Err(e) => return self.swap_error(e, cx),
+                };
+                let (from, server) = (acct.from.clone(), self.acct_server());
+                Box::new(move || {
+                    crate::sun::quote(&*tor, &server, &from, (give_token, get_token), amount)
+                        .map(|q| Quoted::Dex(q, recipient))
+                })
+            }
             Asset::Here(to) => {
                 let (Some(r), Some(evm_form)) = (Self::dex_router(coin), &self.evm) else {
                     return;
@@ -360,7 +416,17 @@ impl WalletWindow {
                 })
             }
             Asset::There(to) => {
-                if give != 0 {
+                let usdt = keywarden_core::swap::TRON_USDT;
+                let token = give
+                    .checked_sub(1)
+                    .and_then(|i| self.swap_tokens().get(i).copied());
+                if coin == Coin::Tron && token.is_some_and(|t| t.contract != usdt) {
+                    return self.swap_error(
+                        tr!("В другую сеть из токенов TRON меняется только USDT").into(),
+                        cx,
+                    );
+                }
+                if give != 0 && coin != Coin::Tron {
                     return self.swap_error(
                         tr!(
                             "В другую сеть меняется только монета сети: отдайте {coin}",
@@ -370,20 +436,20 @@ impl WalletWindow {
                     );
                 }
                 let amount = match crate::send::parse_amount(&text) {
+                    // у TRX и USDT шесть знаков: мельче сеть не переведёт
+                    Ok(a) if coin == Coin::Tron => a - a % 100,
                     Ok(a) => a,
                     Err(e) => return self.swap_error(e, cx),
                 };
                 let asked = dest.clone();
+                let from = keywarden_core::swap::source(coin, give != 0);
+                let name = self.swap_asset(give).0;
                 Box::new(move || {
-                    let q = swap::quote(&*tor, coin, to, amount, &asked)?;
+                    let q = swap::quote(&*tor, &from, to, amount, &asked)?;
                     if amount < q.min_in {
                         return Err(tr!(
                             "Слишком мало: комиссии съедят всё. Нужно не меньше {amount}",
-                            amount = format!(
-                                "{} {}",
-                                evm::units_text(u128::from(q.min_in), 8),
-                                chains::symbol(coin)
-                            )
+                            amount = format!("{} {name}", evm::units_text(u128::from(q.min_in), 8))
                         ));
                     }
                     Ok(Quoted::Thor(amount, q))
@@ -426,6 +492,7 @@ impl WalletWindow {
             return;
         };
         match asked.quoted {
+            Quoted::Dex(q, to) if coin == Coin::Tron => self.tron_dex(q, to, asked.bps, cx),
             Quoted::Dex(q, to) => {
                 let (Some(r), Some(evm_form)) = (Self::dex_router(coin), &self.evm) else {
                     return;
@@ -467,6 +534,10 @@ impl WalletWindow {
                 let memo = swap::memo(to, &asked.dest, &q, asked.bps);
                 if matches!(coin, Coin::Eth | Coin::Bnb) {
                     return self.evm_swap(q, amount, memo, cx);
+                }
+                if coin == Coin::Tron {
+                    // THORChain считает в единицах 10^-8, сеть в 10^-6
+                    return self.tron_swap(q.inbound, amount / 100, memo, asked.give != 0, cx);
                 }
                 self.send_swap(q.inbound, amount, memo.text(), window, cx);
             }
@@ -587,7 +658,7 @@ impl WalletWindow {
             return column(page);
         };
         let tokens = self.swap_tokens();
-        let router = Self::dex_router(coin);
+        let here = Self::swaps_here(coin);
         let (give_name, _, _) = self.swap_asset(form.give);
         let (get_name, get_decimals) = match form.get {
             Asset::Here(at) => {
@@ -870,7 +941,7 @@ impl WalletWindow {
                                 form.slip = if dex { 1 } else { 2 };
                             }
                             form.get = get;
-                            if matches!(get, Asset::There(_)) {
+                            if matches!(get, Asset::There(_)) && coin != Coin::Tron {
                                 // в другую сеть меняется только монета сети
                                 form.give = 0;
                             }
@@ -879,7 +950,7 @@ impl WalletWindow {
                         this.swap_touch(cx);
                     })
                 };
-                list.when(router.is_some(), |d| {
+                list.when(here, |d| {
                     d.child(caption(tr!("В этой сети").into())).child(
                         h_flex().flex_wrap().gap_2().children(
                             (0..=tokens.len()).filter(|at| *at != form.give).map(|at| {
@@ -1002,9 +1073,25 @@ impl WalletWindow {
         }
         // провайдер следует из пары: внутри сети роутер DEX, между сетями THORChain
         let (provider, about) = match (form.get, &form.quote) {
+            (
+                Asset::Here(_),
+                Some(Ok(Asked {
+                    quoted: Quoted::Dex(q, _),
+                    ..
+                })),
+            ) => (
+                q.router.name.to_string(),
+                tr!(
+                    "внутри сети одной транзакцией, комиссия пула {percent}% уже в оценке",
+                    // у V2 комиссия одна на все пулы, у V3 своя у каждого, в миллионных долях
+                    percent = q.fee.map_or(0.3, |fee| f64::from(fee) / 10_000.0)
+                ),
+            ),
             (Asset::Here(_), _) => (
-                router.map_or("", |r| r.name).to_string(),
-                tr!("внутри сети одной транзакцией, комиссия пула 0.3% уже в оценке").to_string(),
+                Self::dex_router(coin)
+                    .map_or("SunSwap", |r| r.name)
+                    .to_string(),
+                tr!("внутри сети одной транзакцией, комиссия пула уже в оценке").to_string(),
             ),
             (
                 Asset::There(_),

@@ -246,6 +246,31 @@ pub enum Call {
     Approve(Router, Approval),
 }
 
+/// Годится ли разобранный обмен для подписи: есть нижняя граница, срок близкий, а монета
+/// сети входит и выходит только через обёрнутую монету роутера (`wrapped`).
+pub(crate) fn check(swap: &Swap, wrapped: &[u8; 20], now: u64) -> Result<(), String> {
+    if swap.min_out == 0 || swap.amount_in == 0 {
+        return Err(crate::tr!("обмен без нижней границы не подписывается").into());
+    }
+    // срок: уже вышедший бесполезен, слишком далёкий даёт держать обмен в запасе
+    if swap.deadline <= now || swap.deadline > now + 3600 {
+        return Err(crate::tr!("срок обмена вышел или слишком далёк").into());
+    }
+    let (first, last) = (swap.path[0], swap.path[swap.path.len() - 1]);
+    let fits = match swap.kind {
+        Kind::CoinForTokens => first == *wrapped && last != *wrapped,
+        Kind::TokensForCoin => last == *wrapped && first != *wrapped,
+        Kind::TokensForTokens => first != last,
+    };
+    if !fits {
+        return Err(crate::tr!(
+            "вызов контракта обмена не разобран: такие транзакции не подписываются"
+        )
+        .into());
+    }
+    Ok(())
+}
+
 /// Разобрать транзакцию как обмен или разрешение для обмена. Получатель результата может быть любым: кто его получит, обязан показать вызывающий. `now`: текущее время, секунды Unix.
 pub fn review(tx: &Tx, now: u64) -> Result<Option<Call>, String> {
     if let Some(r) = router(tx.chain_id, &tx.to) {
@@ -255,26 +280,7 @@ pub fn review(tx: &Tx, now: u64) -> Result<Option<Call>, String> {
             )
             .into());
         };
-        if swap.min_out == 0 || swap.amount_in == 0 {
-            return Err(crate::tr!("обмен без нижней границы не подписывается").into());
-        }
-        // срок: уже вышедший бесполезен, слишком далёкий даёт держать обмен в запасе
-        if swap.deadline <= now || swap.deadline > now + 3600 {
-            return Err(crate::tr!("срок обмена вышел или слишком далёк").into());
-        }
-        // монета сети входит и выходит только через обёрнутую монету этого роутера
-        let (first, last) = (swap.path[0], swap.path[swap.path.len() - 1]);
-        let fits = match swap.kind {
-            Kind::CoinForTokens => first == r.wrapped && last != r.wrapped,
-            Kind::TokensForCoin => last == r.wrapped && first != r.wrapped,
-            Kind::TokensForTokens => first != last,
-        };
-        if !fits {
-            return Err(crate::tr!(
-                "вызов контракта обмена не разобран: такие транзакции не подписываются"
-            )
-            .into());
-        }
+        check(&swap, &r.wrapped, now)?;
         return Ok(Some(Call::Swap(r, swap)));
     }
     if tx.value == 0

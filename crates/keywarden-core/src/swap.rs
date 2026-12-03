@@ -32,6 +32,18 @@ pub fn asset(coin: Coin) -> &'static str {
     }
 }
 
+/// USDT в TRON: единственный токен этой сети, который принимает THORChain.
+pub const TRON_USDT: &str = "TR7NHqjeKQxGTCi8q8ZY4pL8otSzgjLj6t";
+
+/// Имя отдаваемого в THORChain: монета сети или (`token`) USDT в TRON.
+pub fn source(coin: Coin, token: bool) -> String {
+    if token {
+        format!("TRON.USDT-{}", TRON_USDT.to_uppercase())
+    } else {
+        asset(coin).to_string()
+    }
+}
+
 impl Memo {
     /// Текст пометки. Имя монеты пишется полностью: сокращения THORChain здесь не нужны.
     pub fn text(&self) -> String {
