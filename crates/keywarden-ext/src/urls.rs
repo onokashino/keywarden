@@ -119,6 +119,11 @@ pub fn registrable(host: &str) -> Option<String> {
     psl::domain_str(host).map(str::to_string)
 }
 
+/// Один ли это сайт: совпадает зарегистрированный домен ("www.example.com" и "login.example.com").
+pub fn same_site(a: &str, b: &str) -> bool {
+    registrable(a).is_some_and(|r| registrable(b).as_deref() == Some(r.as_str()))
+}
+
 /// Сайт для разрешений: хост ("accounts.google.com"), с портом, если он не обычный
 /// ("localhost:3000"). Запись без порта подходит к любому порту, но разрешение даётся
 /// на каждый отдельно: соседняя служба на том же хосте не получит пароль молча.

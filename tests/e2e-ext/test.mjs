@@ -97,6 +97,22 @@ const pages = {
       <input id="p2" name="password2" type="password" autocomplete="new-password" placeholder="Ещё раз">
       <button type="submit">Создать</button>
     </form>`,
+  '/spa-signup': `<!doctype html><meta charset=utf-8><title>Регистрация без перезагрузки</title>
+    <form action="#" style="margin:40px;display:grid;gap:8px;width:300px">
+      <label>Email <input name="email" type="email" id="signup-email"></label>
+      <label>Username <input name="username" type="text" id="signup-username"></label>
+      <div id="show-password" role="button" tabindex="-1">eye</div>
+      <label>Password <input name="password" type="password" id="signup-password"></label>
+      <p id="err"></p>
+      <button type="submit">Start</button>
+    </form><script>
+      const f = document.forms[0];
+      f.addEventListener('submit', (e) => {
+        e.preventDefault();
+        if (f.password.value.length < 12) return void (document.getElementById('err').textContent = 'weak password');
+        setTimeout(() => (document.body.innerHTML = '<h1 id="done">Account created</h1>'), 300);
+      });
+    </script>`,
   '/odd': `<!doctype html><meta charset=utf-8><title>Странная форма</title>
     <div style="margin:40px;display:grid;gap:8px;width:300px">
       <input id="a" name="field_a" placeholder="Кто вы">
@@ -655,6 +671,40 @@ await reg.mouse.click(1220, 182); // «Сохранить»
 await reg.waitForTimeout(1200);
 const regLogins = await send({ type: 'logins', tabId: regTab });
 assert(regLogins.ok && regLogins.value.some((l) => l.username === 'newbie@mail'), `сохранено с исправленным логином: ${JSON.stringify(regLogins)}`);
+
+// 10e. регистрация без перезагрузки страницы: сайт отклонил первый пароль, человек взял сгенерированный,
+// сохранить предлагают именно его и сразу
+const spa = await ctx.newPage();
+await spa.setViewportSize({ width: 1280, height: 720 });
+await spa.goto('http://127.0.0.3:8765/spa-signup');
+await spa.waitForTimeout(1500);
+await spa.fill('#signup-email', 'pilot@example.com');
+await spa.fill('#signup-username', 'pilot');
+await spa.click('#signup-password');
+await spa.keyboard.type('weak');
+await spa.waitForTimeout(600);
+await spa.click('h1, body', { position: { x: 600, y: 20 } });
+await spa.click('button[type=submit]');
+await spa.waitForTimeout(1200);
+const spaTab = await popup.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url.includes('spa-signup')).id);
+const spaPending = async () => (await send({ type: 'pendingSave', tabId: spaTab })).value;
+assert((await spaPending())?.password === 'weak', 'сайт отклонил пароль: предложение пока с ним');
+await spa.fill('#signup-password', '');
+await spa.click('#signup-password');
+await spa.waitForTimeout(900);
+const box = await spa.locator('#signup-password').boundingBox();
+await spa.mouse.click(box.x + 60, box.y + box.height + 45);
+await spa.waitForTimeout(900);
+const spaPw = await spa.inputValue('#signup-password');
+const spaOffer = await spaPending();
+assert(spaPw.length >= 12 && spaOffer?.password === spaPw && (await spa.locator('keywarden-save').count()) === 1, `сгенерированный пароль сразу предложен к сохранению вместо отклонённого: ${JSON.stringify(spaOffer)}`);
+await spa.mouse.click(1220, 182); // «Сохранить»
+await spa.waitForTimeout(1200);
+await spa.click('button[type=submit]');
+await spa.waitForSelector('#done');
+await spa.waitForTimeout(1500);
+assert((await spaPending()) === null && (await spa.locator('keywarden-save').count()) === 0, 'после регистрации тем же паролем лишнего окна нет');
+await spa.close();
 
 // 10a. вход в два шага: логин на первой странице, пароль на второй, сохранить предлагают оба
 const two = await ctx.newPage();

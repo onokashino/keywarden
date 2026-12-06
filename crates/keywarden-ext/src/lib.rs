@@ -15,6 +15,12 @@ pub fn url_matches_js(page_url: &str, entry_url: &str) -> bool {
     urls::url_matches(page_url, entry_url)
 }
 
+/// Принадлежат ли два хоста одному сайту (одному зарегистрированному домену).
+#[wasm_bindgen(js_name = sameSite)]
+pub fn same_site_js(a: &str, b: &str) -> bool {
+    urls::same_site(a, b)
+}
+
 /// Классификация полей страницы: JSON `[FieldInfo]` → JSON `[LoginForm]`.
 #[wasm_bindgen(js_name = classifyFields)]
 pub fn classify_fields_js(fields_json: &str) -> String {

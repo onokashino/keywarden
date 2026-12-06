@@ -1,7 +1,7 @@
 // Тонкая обёртка: вся логика (шифрование канала, классификация полей) в Rust/WASM
 // (crates/keywarden-ext), решения о выдаче паролей принимает демон.
 // WASM загружается только здесь, не в content script, и не выставляется сайтам.
-import initWasm, { classifyData, classifyFields, generateKeypair, open, seal } from '../wasm/keywarden_ext';
+import initWasm, { classifyData, classifyFields, generateKeypair, open, sameSite, seal } from '../wasm/keywarden_ext';
 import type { ContentMsg, FieldInfo, Login, Msg, PendingSave, Reply, Status } from '../utils/messages';
 import { loadPrefs, neverSave, savePrefs } from '../utils/prefs';
 import { t } from '../utils/i18n';
@@ -404,8 +404,10 @@ export default defineBackground(() => {
       case 'pendingSave': {
         const tab = await tabOf(sender, msg.tabId);
         const p = pending.get(tab);
-        // предложение живёт 5 минут и только на том же сайте
-        if (!p || Date.now() - p.at > 5 * 60_000 || new URL(await pageUrl(sender, msg.tabId)).hostname !== p.site) return null;
+        // предложение живёт 5 минут и только на том же сайте; после регистрации сайт часто уводит на соседний поддомен
+        if (!p || Date.now() - p.at > 5 * 60_000) return null;
+        await ready;
+        if (!sameSite(new URL(await pageUrl(sender, msg.tabId)).hostname, p.site)) return null;
         if (p.state === 'locked') {
           // после разблокировки узнаём, новая это учётка или уже сохранённая
           const r = await call({ action: 'check_save', url: p.url, username: p.username, password: p.password }).catch(() => null);

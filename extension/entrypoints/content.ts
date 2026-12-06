@@ -436,6 +436,7 @@ export default defineContentScript({
         if (!targets.length) return toast(t('toast_no_new_password_field'));
         targets.forEach((x) => setValue(x, msg.password));
         generated = msg.password;
+        offerGenerated(targets[0]);
         return toast(t('toast_password_inserted'));
       }
       const group = msg.action;
@@ -638,6 +639,7 @@ export default defineContentScript({
               pick: () => {
                 for (const i of form.new_passwords) setValue(inputs[i], pw);
                 generated = pw;
+                offerGenerated(el);
                 toast(t('toast_password_inserted'));
               },
             },
@@ -794,15 +796,27 @@ export default defineContentScript({
         if (username) ask({ type: 'submitted', username, password: '' }).catch(() => {});
         return;
       }
+      offer(username, password);
+    }
+
+    function offer(username: string, password: string) {
       ask({ type: 'submitted', username, password })
         .then((r) => {
           if (!r) return;
-          // форму отправили повторно (сайт отклонил первый пароль): окно с прежними данными заменяем
+          // окно с прежними данными заменяем: сайт отклонил первый пароль или человек взял сгенерированный
           document.querySelector('keywarden-save')?.remove();
           // окно сохранения рисует сама вкладка: во фрейме ему может не хватить места
           if (!framed) showSave();
         })
         .catch(() => {});
+    }
+
+    // новый пароль предлагаем сохранить сразу, как он попал в поле: окно от прошлой отправки показывало бы
+    // отклонённый сайтом пароль, а после регистрации страница может уйти туда, где окна уже не будет
+    function offerGenerated(el: HTMLInputElement) {
+      const f = formFor(el) ?? adhocForm(el);
+      if (!f || foreign) return;
+      offer(f.username !== null ? inputs[f.username].value : '', el.value);
     }
 
     async function showSave() {
