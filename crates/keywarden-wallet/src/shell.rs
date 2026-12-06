@@ -175,7 +175,7 @@ impl Render for WalletWindow {
         let theme = cx.theme().clone();
         window.set_rem_size(theme.font_size);
         #[cfg(debug_assertions)]
-        let started = std::time::Instant::now();
+        let _timer = keywarden_kit::FrameTimer::new("кошелёк");
         let on_wallet = matches!(self.page, Page::Wallet);
         // сводке, как и странице сети, нужна вся ширина
         let wide = on_wallet || matches!(self.page, Page::Overview | Page::Journal);
@@ -279,10 +279,6 @@ impl Render for WalletWindow {
                     .into_any_element()
             }
         };
-        #[cfg(debug_assertions)]
-        if started.elapsed() > std::time::Duration::from_millis(30) {
-            tracing::warn!("сборка кадра заняла {:?}", started.elapsed());
-        }
         div()
             .key_context(if on_wallet { CONTEXT } else { "WalletForm" })
             .track_focus(&self.focus)

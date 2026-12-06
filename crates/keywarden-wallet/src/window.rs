@@ -121,6 +121,8 @@ pub(crate) struct Network {
     pub progress: Arc<chains::Progress>,
     /// операции кошелька в этой сети; загружаются, когда открывают историю
     pub history: Option<Result<Vec<crate::history::Entry>, String>>,
+    /// связи адресов по этой истории: считаются один раз при загрузке, а не на каждый кадр
+    pub links: crate::history::Links,
     /// то же у сетей со счетами: изменения баланса адресов
     pub activity: Option<Result<Vec<crate::activity::Move>, String>>,
     /// токены адреса; загружаются, когда открывают вкладку
@@ -141,6 +143,9 @@ pub(crate) enum Page {
     Journal,
     Transfer(TransferForm),
 }
+
+/// По стольку строк истории показывается за раз.
+pub(crate) const ROWS_STEP: usize = 100;
 
 pub struct WalletWindow {
     pub(crate) state: State,
@@ -166,6 +171,8 @@ pub struct WalletWindow {
     pub(crate) tab: u32,
     /// адрес приёма, выбранный человеком вместо первого свободного
     pub(crate) receive_at: Option<u32>,
+    /// сколько строк истории показано: длинный список целиком тормозил бы каждый кадр
+    pub(crate) rows_shown: usize,
     /// цвет и значок каждого кошелька (из его записи) и открыт ли их выбор
     pub(crate) looks: std::collections::HashMap<String, crate::sidebar::Look>,
     pub(crate) look_edit: bool,
@@ -269,6 +276,7 @@ impl WalletWindow {
             acct: None,
             tab: 0,
             receive_at: None,
+            rows_shown: ROWS_STEP,
             looks: Default::default(),
             look_edit: false,
             show_empty: false,
@@ -588,6 +596,7 @@ impl WalletWindow {
                 balance: Balance::Waiting,
                 progress: Arc::default(),
                 history: None,
+                links: Default::default(),
                 activity: None,
                 tokens: None,
                 generation: 0,
@@ -951,6 +960,7 @@ impl WalletWindow {
         cx: &mut Context<Self>,
     ) {
         self.section = section;
+        self.rows_shown = ROWS_STEP;
         // точки групп связей в таблице адресов берутся из истории
         if section == 1 && self.has_history(self.coin) {
             self.open_history(cx);

@@ -501,6 +501,8 @@ pub struct MainWindow {
     list_scroll: ScrollHandle,
     status: Option<(SharedString, bool)>,
     status_at: Option<Instant>,
+    /// номер уведомления: по нему анимация появления играет один раз на каждое
+    status_seq: u64,
     revealed_at: Option<Instant>,
     /// повторное подтверждение для кошельков: когда прошло (демон держит его 2 минуты)
     elevated_at: Option<Instant>,
@@ -700,6 +702,7 @@ impl MainWindow {
             list_scroll: ScrollHandle::new(),
             status: None,
             status_at: None,
+            status_seq: 0,
             revealed_at: None,
             elevated_at: None,
             pin_set: false,
@@ -2883,6 +2886,7 @@ impl MainWindow {
     fn flash(&mut self, text: impl Into<SharedString>, error: bool, cx: &mut Context<Self>) {
         self.status = Some((text.into(), error));
         self.status_at = Some(Instant::now());
+        self.status_seq += 1;
         cx.notify();
     }
 
@@ -3061,7 +3065,13 @@ impl MainWindow {
             != self.detail.as_ref().map(|d| &d.summary.id);
         self.selected = ix;
         if let Some(i) = ix {
-            self.list_scroll.scroll_to_item(i);
+            let (at, height) = (
+                self.list_scroll.offset(),
+                f32::from(self.list_scroll.bounds().size.height),
+            );
+            if let Some(top) = reveal_offset(i, -f32::from(at.y), height) {
+                self.list_scroll.set_offset(point(at.x, px(-top)));
+            }
         }
         if changed {
             self.revealed = None;
@@ -7100,7 +7110,34 @@ impl MainWindow {
             .map(|(_, gap)| gap);
         self.entry_gaps.observe(slot);
         let dragged = src.map(|i| self.entries[i].clone());
-        for (ix, e) in self.entries.iter().enumerate() {
+        // строк бывают сотни, а кадр собирается на каждое движение мыши: рисуем только видимые.
+        // Пока запись тащат, рисуем все: щель под неё меняет высоту списка
+        let shown = if cx.has_active_drag() {
+            0..self.entries.len()
+        } else {
+            visible_rows(
+                -f32::from(self.list_scroll.offset().y),
+                f32::from(self.list_scroll.bounds().size.height),
+                self.entries.len(),
+            )
+        };
+        // пустое место вместо строк выше и ниже; шаг между детьми списка уже входит в ROW_STEP
+        let spacer = |rows: usize| {
+            div()
+                .flex_shrink_0()
+                .h(px(rows as f32 * ROW_STEP - (ROW_STEP - ROW_H)))
+                .into_any_element()
+        };
+        if shown.start > 0 {
+            rows.push(spacer(shown.start));
+        }
+        for (ix, e) in self
+            .entries
+            .iter()
+            .enumerate()
+            .skip(shown.start)
+            .take(shown.len())
+        {
             if let (Some(g), Some(opening)) = (&dragged, self.entry_gaps.at(&ix)) {
                 rows.push(self.render_ghost(g, ix, opening, &theme, cx));
             }
@@ -7165,6 +7202,8 @@ impl MainWindow {
                         |d, n| d.child(landed_flash(n, theme.primary)),
                     )
                     .relative()
+                    .h(px(ROW_H))
+                    .flex_shrink_0()
                     .gap_3()
                     .mx_2()
                     .px_3()
@@ -7242,6 +7281,9 @@ impl MainWindow {
             );
         }
         let end = self.entries.len();
+        if shown.end < end {
+            rows.push(spacer(end - shown.end));
+        }
         if let (Some(g), Some(opening)) = (&dragged, self.entry_gaps.at(&end)) {
             rows.push(self.render_ghost(g, end, opening, &theme, cx));
         }
@@ -8430,10 +8472,12 @@ fn countdown_bar(c: &Code, theme: &gpui_kit::component::Theme) -> AnyElement {
                 .rounded_full()
                 .bg(color)
                 .w(relative(from))
+                // раз в секунду короткий шаг: плавный ход весь период заставлял бы
+                // перерисовывать окно на каждом кадре экрана
                 .with_animation(
                     ElementId::Name(format!("cd-{}-{}", c.code, c.remaining).into()),
-                    Animation::new(Duration::from_secs(1)),
-                    move |el, t| el.w(relative((from - t / period).max(0.))),
+                    Animation::new(Duration::from_millis(200)).with_easing(ease_out_quint()),
+                    move |el, t| el.w(relative((from + (1. - t) / period).min(1.))),
                 ),
         )
         .into_any_element()
@@ -8472,6 +8516,33 @@ fn section_head(
 
 /// Высота карточки кода: одинаковая с заглушкой, чтобы при загрузке ничего не прыгало.
 const CODE_CARD_H: f32 = 112.;
+/// Высота строки списка записей и шаг между строками: по ним список рисует только видимое.
+const ROW_H: f32 = 55.;
+const ROW_STEP: f32 = ROW_H + 2.;
+/// Отступ списка сверху и снизу (`py_2`).
+const LIST_PAD: f32 = 8.;
+
+/// Какие строки рисовать: видимые и запас сверху и снизу. `top`: на сколько список прокручен,
+/// `height`: высота видимой части (ноль, пока окно ни разу не нарисовано).
+fn visible_rows(top: f32, height: f32, total: usize) -> std::ops::Range<usize> {
+    const SPARE: usize = 6;
+    let height = if height > 0. { height } else { 2000. };
+    let first = ((top - LIST_PAD) / ROW_STEP).floor().max(0.) as usize;
+    let last = ((top + height - LIST_PAD) / ROW_STEP).ceil().max(0.) as usize;
+    first.saturating_sub(SPARE).min(total)..(last + SPARE).min(total)
+}
+
+/// Куда прокрутить список, чтобы строка `ix` оказалась на виду. `None`: она уже видна.
+fn reveal_offset(ix: usize, top: f32, height: f32) -> Option<f32> {
+    let row = LIST_PAD + ix as f32 * ROW_STEP;
+    if row < top {
+        Some((row - LIST_PAD).max(0.))
+    } else if height > 0. && row + ROW_H > top + height {
+        Some(row + ROW_H + LIST_PAD - height)
+    } else {
+        None
+    }
+}
 
 fn code_placeholder(theme: &gpui_kit::component::Theme) -> impl IntoElement {
     v_flex()
@@ -8838,6 +8909,8 @@ impl OtpView {
 impl Render for MainWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        #[cfg(debug_assertions)]
+        let _timer = keywarden_kit::FrameTimer::new("основное окно");
         let ready = self.mode == Mode::Ready;
         // после блокировки событием демона фокус никуда не попадает: ставим его в поле ключа
         // фокус мог остаться и на поле поиска, которого на экране уже нет: клавиши уходили в никуда
@@ -8901,7 +8974,7 @@ impl Render for MainWindow {
         };
         // уведомление в углу; ошибки разблокировки показываются в самой форме
         let toast = self.status.clone().filter(|_| ready).map(|(msg, err)| {
-            let n = self.status_at.map(|t| t.elapsed().as_nanos()).unwrap_or(0);
+            let n = self.status_seq;
             h_flex()
                 .absolute()
                 .bottom(px(20.))
@@ -9277,6 +9350,31 @@ fn new_vault_path() -> PathBuf {
 
 #[cfg(test)]
 mod sequence_tests {
+    use super::{LIST_PAD, ROW_H, ROW_STEP, reveal_offset, visible_rows};
+
+    #[test]
+    fn list_draws_only_rows_near_the_viewport() {
+        // сверху: первые строки и запас снизу
+        assert_eq!(visible_rows(0., 570., 500), 0..16);
+        // середина: запас с обеих сторон, все видимые внутри
+        let mid = visible_rows(5700., 570., 500);
+        assert!(mid.start <= 99 && mid.end >= 110 && mid.len() < 30);
+        // короткий список и прокрутка за конец не выходят за число строк
+        assert_eq!(visible_rows(0., 570., 3), 0..3);
+        assert_eq!(visible_rows(90_000., 570., 500), 500..500);
+        // окно ещё не нарисовано: берём с запасом, а не ноль строк
+        assert!(visible_rows(0., 0., 500).len() > 30);
+    }
+
+    #[test]
+    fn selection_scrolls_into_view_only_when_hidden() {
+        assert_eq!(reveal_offset(3, 0., 570.), None);
+        // строка выше видимой части встаёт к верху, ниже: к низу
+        assert_eq!(reveal_offset(2, 400., 570.), Some(2. * ROW_STEP));
+        let down = reveal_offset(20, 0., 570.).unwrap();
+        assert!((down - (LIST_PAD + 20. * ROW_STEP + ROW_H + LIST_PAD - 570.)).abs() < 0.01);
+        assert_eq!(reveal_offset(0, 30., 570.), Some(0.));
+    }
     #[test]
     fn code_countdown_follows_the_clock() {
         let mut c = super::Code {
