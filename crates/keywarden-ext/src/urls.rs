@@ -94,12 +94,14 @@ pub fn url_matches(page_url: &str, entry_url: &str) -> bool {
     if p == e {
         return port_ok(&page, &entry);
     }
+    // "www." в записи значит сам сайт: вход часто живёт на соседнем поддомене (login.example.com)
+    let e = e.strip_prefix("www.").unwrap_or(e);
     // запись на публичный суффикс ("co.uk", "github.io") ни к чему не подходит: у него нет eTLD+1
     let Some(entry_reg) = registrable(e) else {
         return false;
     };
     // страница должна быть тем же хостом или его поддоменом
-    p.strip_suffix(e).is_some_and(|rest| rest.ends_with('.'))
+    (p == e || p.strip_suffix(e).is_some_and(|rest| rest.ends_with('.')))
         && registrable(p) == Some(entry_reg)
         && port_ok(&page, &entry)
 }
@@ -145,6 +147,22 @@ fn parse(s: &str) -> Option<Url> {
 #[cfg(test)]
 mod tests {
     use super::url_matches as m;
+
+    #[test]
+    fn www_entry_covers_the_whole_site() {
+        assert!(m(
+            "https://login.example.com/logon",
+            "https://www.example.com/signup"
+        ));
+        assert!(m("https://example.com/", "https://www.example.com"));
+        assert!(
+            !m("https://www.example.com/", "https://login.example.com"),
+            "обратное неверно"
+        );
+        assert!(!m("https://login.example.org/", "https://www.example.com"));
+        assert!(!m("https://evil.co.uk/", "https://www.co.uk"));
+        assert!(!m("https://other.github.io/", "https://www.github.io"));
+    }
 
     #[test]
     fn domains() {
