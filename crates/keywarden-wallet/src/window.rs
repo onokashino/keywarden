@@ -126,7 +126,7 @@ pub(crate) struct Network {
     /// то же у сетей со счетами: изменения баланса адресов
     pub activity: Option<Result<Vec<crate::activity::Move>, String>>,
     /// токены адреса; загружаются, когда открывают вкладку
-    pub tokens: Option<Result<Vec<crate::tokens::Row>, String>>,
+    pub tokens: Option<Result<crate::tokens::Held, String>>,
     /// номер запроса по этой сети: ответ на прошлые настройки сети отбрасывается
     pub generation: u64,
 }
@@ -964,6 +964,13 @@ impl WalletWindow {
         // точки групп связей в таблице адресов берутся из истории
         if section == 1 && self.has_history(self.coin) {
             self.open_history(cx);
+        }
+        // в списке адресов у каждого видны и его токены
+        if section == 1
+            && Self::tokens_tab(self.coin).is_some()
+            && self.network(self.coin).is_some_and(|n| n.tokens.is_none())
+        {
+            self.load_tokens(cx);
         }
         if Some(section) == Self::swap_tab(self.coin) {
             self.open_swap(window, cx);

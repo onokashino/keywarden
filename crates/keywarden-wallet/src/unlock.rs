@@ -24,6 +24,8 @@ pub(crate) struct UnlockForm {
     password: bool,
     error: Option<String>,
     busy: bool,
+    /// окно формы: подсказку в поле можно сменить только с ним
+    window: AnyWindowHandle,
     _sub: Subscription,
 }
 
@@ -50,7 +52,11 @@ impl WalletWindow {
         if self.unlock.is_some() {
             return;
         }
-        let input = cx.new(|cx| InputState::new(window, cx).masked(true));
+        let input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .masked(true)
+                .placeholder(tr!("Мастер-пароль"))
+        });
         let sub = cx.subscribe_in(&input, window, |this, _, ev: &InputEvent, _, cx| {
             if let InputEvent::PressEnter { .. } = ev {
                 this.unlock_submit(cx);
@@ -66,15 +72,35 @@ impl WalletWindow {
             password: false,
             error: None,
             busy: false,
+            window: window.window_handle(),
             _sub: sub,
         });
         self.tasks
             .push(client::call(cx, Request::Status, |this, res, cx| {
                 if let (Ok(Response::Status(s)), Some(form)) = (res, &mut this.unlock) {
                     form.status = Some(s);
+                    this.unlock_hint(cx);
                     cx.notify();
                 }
             }));
+    }
+
+    /// Подсказка в поле говорит, что вводить: PIN или мастер-пароль.
+    fn unlock_hint(&self, cx: &mut Context<Self>) {
+        let Some(form) = &self.unlock else {
+            return;
+        };
+        let (input, window) = (form.input.clone(), form.window);
+        let hint = if form.pin() {
+            "PIN"
+        } else {
+            tr!("Мастер-пароль")
+        };
+        cx.defer(move |cx| {
+            let _ = window.update(cx, |_, window, cx| {
+                input.update(cx, |s, cx| s.set_placeholder(hint, window, cx))
+            });
+        });
     }
 
     fn unlock_submit(&mut self, cx: &mut Context<Self>) {
@@ -139,6 +165,7 @@ impl WalletWindow {
                         .push(client::call(cx, Request::Status, |this, res, cx| {
                             if let (Ok(Response::Status(s)), Some(form)) = (res, &mut this.unlock) {
                                 form.status = Some(s);
+                                this.unlock_hint(cx);
                                 cx.notify();
                             }
                         }));
@@ -176,16 +203,14 @@ impl WalletWindow {
             .border_color(theme.border)
             .bg(theme.background)
             .shadow_lg()
-            // шапка по центру: значок, что это и какая база
+            // шапка как в окне Keywarden: значок слева, рядом что это и какая база
             .child(
-                v_flex()
-                    .items_center()
+                h_flex()
                     .gap_3()
-                    .child(ui::icon_tile(IconName::Wallet, 56., &theme))
+                    .child(ui::icon_tile(IconName::Wallet, 44., &theme))
                     .child(
                         v_flex()
-                            .items_center()
-                            .gap_1()
+                            .min_w_0()
                             .child(
                                 div()
                                     .text_lg()
@@ -193,14 +218,12 @@ impl WalletWindow {
                                     .child(if creating {
                                         tr!("Своё хранилище кошелька")
                                     } else {
-                                        tr!("База заблокирована")
+                                        tr!("Разблокировать хранилище")
                                     }),
                             )
                             .child(
                                 div()
-                                    .max_w_full()
                                     .truncate()
-                                    .text_center()
                                     .text_sm()
                                     .text_color(theme.muted_foreground)
                                     .child(if creating {
@@ -226,6 +249,7 @@ impl WalletWindow {
                         if let Some(form) = &mut this.unlock {
                             form.password = ix == 1;
                             form.error = None;
+                            this.unlock_hint(cx);
                             cx.notify();
                         }
                     },
@@ -234,14 +258,7 @@ impl WalletWindow {
             .child(
                 v_flex()
                     .gap_2()
-                    .child(ui::field_label(
-                        if form.pin() {
-                            "PIN"
-                        } else {
-                            tr!("Мастер-пароль")
-                        },
-                        &theme,
-                    ))
+                    // подпись не нужна: что вводить, сказано в самом поле
                     .child(
                         Input::new(&form.input)
                             .large()
@@ -299,11 +316,10 @@ impl WalletWindow {
                             .primary()
                             .large()
                             .w_full()
-                            .icon(IconName::LockOpen)
                             .label(if creating {
                                 tr!("Создать хранилище")
                             } else {
-                                tr!("Разблокировать")
+                                tr!("Открыть")
                             })
                             .loading(form.busy)
                             .disabled(form.busy)

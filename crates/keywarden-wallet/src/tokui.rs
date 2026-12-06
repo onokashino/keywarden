@@ -75,9 +75,8 @@ impl WalletWindow {
 
     pub(crate) fn load_tokens(&mut self, cx: &mut Context<Self>) {
         let coin = self.coin;
-        let index = self.receive_at.unwrap_or(0) as usize;
         let Some(n) = self.network(coin) else { return };
-        let Some(address) = self.listed(n).and_then(|l| l.get(index).cloned()) else {
+        let Some(addresses) = self.listed(n).filter(|l| !l.is_empty()) else {
             return;
         };
         let (generation, test, saved) = (n.generation, self.config.testnet, self.saved_tokens());
@@ -86,12 +85,12 @@ impl WalletWindow {
         self.tasks.push(cx.spawn(async move |this, cx| {
             let loaded = cx
                 .background_spawn(async move {
-                    tokens::load(
+                    tokens::load_all(
                         &*tor,
                         coin,
                         test,
                         &server,
-                        &address,
+                        &addresses,
                         &saved,
                         finder.as_deref(),
                     )
@@ -172,7 +171,7 @@ impl WalletWindow {
                 }
                 let listed = matches!(
                     (&found, this.network(coin).and_then(|n| n.tokens.as_ref())),
-                    (Ok(t), Some(Ok(rows))) if rows.iter().any(|r| {
+                    (Ok(t), Some(Ok(parts))) if parts.iter().flat_map(|(_, rows)| rows).any(|r| {
                         r.contract == t.contract && matches!(r.origin, Origin::Known | Origin::Added)
                     })
                 );
@@ -220,18 +219,22 @@ impl WalletWindow {
                 .text_color(color)
                 .child(text)
         };
-        let panel = match &n.tokens {
-            None => panel.child(ui::loading(tr!("Спрашиваю сеть о токенах"), 4, &theme)),
-            Some(Err(e)) => panel.child(note(e.clone(), theme.danger)),
-            Some(Ok(rows)) if rows.is_empty() => panel.child(note(
+        let total = n
+            .tokens
+            .as_ref()
+            .map(|t| t.as_ref().map(|p| tokens::total(p)));
+        let panel = match (&n.tokens, total) {
+            (Some(Ok(parts)), Some(Ok(rows))) if !rows.is_empty() => panel.children(
+                rows.iter()
+                    .enumerate()
+                    .map(|(ix, r)| self.token_row(ix, r, parts, coin, cx)),
+            ),
+            (Some(Ok(_)), _) => panel.child(note(
                 tr!("Токенов на адресе нет").into(),
                 theme.muted_foreground,
             )),
-            Some(Ok(rows)) => panel.children(
-                rows.iter()
-                    .enumerate()
-                    .map(|(ix, r)| self.token_row(ix, r, coin, cx)),
-            ),
+            (Some(Err(e)), _) => panel.child(note(e.clone(), theme.danger)),
+            (None, _) => panel.child(ui::loading(tr!("Спрашиваю сеть о токенах"), 4, &theme)),
         };
         if coin == Coin::Sol {
             return panel;
@@ -261,13 +264,61 @@ impl WalletWindow {
             })
     }
 
-    fn token_row(&self, ix: usize, r: &Row, coin: Coin, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// Строка токена с суммой по счёту; под ней адреса, на которых он лежит, если их несколько.
+    fn token_row(
+        &self,
+        ix: usize,
+        r: &Row,
+        parts: &[(String, Vec<Row>)],
+        coin: Coin,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = cx.theme().clone();
-        let amount = if self.config.hide_balances {
-            format!("•••• {}", r.symbol)
-        } else {
-            crate::activity::amount(r.units, r.decimals, &r.symbol)
+        let text = |units: u128| {
+            if self.config.hide_balances {
+                format!("•••• {}", r.symbol)
+            } else {
+                crate::activity::amount(units, r.decimals, &r.symbol)
+            }
         };
+        let amount = text(r.units);
+        let held: Vec<(&String, u128)> = parts
+            .iter()
+            .filter(|_| parts.len() > 1)
+            .filter_map(|(address, rows)| {
+                let units = rows.iter().find(|x| x.contract == r.contract)?.units;
+                (units > 0).then_some((address, units))
+            })
+            .collect();
+        let split = held.into_iter().map(|(address, units)| {
+            h_flex()
+                .h(px(30.))
+                .flex_shrink_0()
+                .gap_3()
+                .pl(px(138.))
+                .pr_4()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child(
+                    div()
+                        .w(px(190.))
+                        .flex_shrink_0()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(short(address)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .truncate()
+                        .child(self.label(coin, address).unwrap_or_default().to_string()),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(text(units)),
+                )
+        });
         let (badge, color) = match r.origin {
             Origin::Known => (tr!("известный"), theme.muted_foreground),
             Origin::Added => (tr!("добавлен вами"), theme.primary),
@@ -281,14 +332,12 @@ impl WalletWindow {
             decimals: r.decimals,
         };
         let contract = r.contract.clone();
-        h_flex()
+        let head = h_flex()
             .id(("token", ix))
             .h(px(48.))
             .flex_shrink_0()
             .gap_3()
             .px_4()
-            .border_t_1()
-            .border_color(theme.table_row_border)
             .child(
                 div()
                     .w(px(110.))
@@ -347,6 +396,11 @@ impl WalletWindow {
                             cx.listener(move |this, _, _, cx| this.drop_token(&contract, cx)),
                         ),
                 )
-            })
+            });
+        div()
+            .border_t_1()
+            .border_color(theme.table_row_border)
+            .child(head)
+            .children(split)
     }
 }

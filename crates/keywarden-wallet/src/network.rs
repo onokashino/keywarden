@@ -11,7 +11,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
 use keywarden_core::tr;
-use keywarden_core::wallet_derive::{Coin, Script};
+use keywarden_core::wallet_derive::{Coin, Script, default_path};
 use keywarden_kit::ui;
 
 /// Сторона пустого места под значок в середине кода, в клетках (нечётная, чтобы стоять ровно
@@ -607,6 +607,7 @@ impl WalletWindow {
         a: &Address,
         receive: Option<&str>,
         group: Option<Hsla>,
+        (path, tokens): (Option<String>, Option<String>),
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let theme = cx.theme().clone();
@@ -697,6 +698,16 @@ impl WalletWindow {
                             .font_family(theme.mono_font_family.clone())
                             .child(short(&a.address)),
                     )
+                    .when_some(path, |d, path| {
+                        d.child(
+                            div()
+                                .flex_shrink_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground.opacity(0.7))
+                                .font_family(theme.mono_font_family.clone())
+                                .child(path),
+                        )
+                    })
                     // только что скопирован: галочка рядом с адресом, гаснет вместе с сообщением
                     .when(copied, |d| {
                         d.child(
@@ -749,6 +760,15 @@ impl WalletWindow {
                     ),
             )
             .child(badge)
+            .when_some(tokens, |d, tokens| {
+                d.child(
+                    div()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .font_family(theme.mono_font_family.clone())
+                        .child(tokens),
+                )
+            })
             .child(
                 div()
                     .w(px(150.))
@@ -871,13 +891,29 @@ impl WalletWindow {
                         cx.notify();
                     }))
             }));
+        // токены адреса одной строкой; неизвестные (их рассылают как мусор) сюда не идут
+        let held = |a: &Address| {
+            let rows = match &n.tokens {
+                Some(Ok(parts)) => &parts.iter().find(|(address, _)| *address == a.address)?.1,
+                _ => return None,
+            };
+            let texts: Vec<String> = rows
+                .iter()
+                .filter(|r| r.units > 0 && r.origin != crate::tokens::Origin::Unknown)
+                .map(|r| match self.config.hide_balances {
+                    true => format!("•••• {}", r.symbol),
+                    false => crate::activity::amount(r.units, r.decimals, &r.symbol),
+                })
+                .collect();
+            (!texts.is_empty()).then(|| texts.join(" · "))
+        };
         // «Все»: использованные и три ближайших свободных адреса приёма
         let mut free = 0;
         let rows: Vec<&Address> = found
             .addresses
             .iter()
             .filter(|a| match filter {
-                1 => a.units > 0,
+                1 => a.units > 0 || held(a).is_some(),
                 2 => a.chain == 0 && !a.used,
                 3 => a.chain == 1 && a.used,
                 _ => {
@@ -906,7 +942,7 @@ impl WalletWindow {
             theme.chart_5,
         ];
         let groups = match &n.history {
-            Some(Ok(h)) => crate::history::links(h).groups,
+            Some(Ok(_)) => n.links.groups.clone(),
             _ => vec![],
         };
         let group = |a: &Address| {
@@ -928,9 +964,30 @@ impl WalletWindow {
                     .child(tr!("Под фильтр ничего не подходит")),
             );
         }
+        // у ключа и наблюдения пути нет; у Solana номер адреса это номер счёта
+        let base = match &n.account {
+            Some(Ok(a)) if !a.key && !a.watch => Some(a.path.clone()),
+            _ => None,
+        };
+        let path = |a: &Address| {
+            let base = base.as_ref()?;
+            Some(match n.coin {
+                Coin::Sol => default_path(Coin::Sol, chains::script(Coin::Sol, ""), a.index, 0),
+                _ => format!("m/{base}/{}/{}", a.chain, a.index),
+            })
+        };
         panel.children(
             rows.into_iter()
-                .map(|a| self.address_row(n.coin, a, receive.as_deref(), group(a), cx))
+                .map(|a| {
+                    self.address_row(
+                        n.coin,
+                        a,
+                        receive.as_deref(),
+                        group(a),
+                        (path(a), held(a)),
+                        cx,
+                    )
+                })
                 .collect::<Vec<_>>(),
         )
     }

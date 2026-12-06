@@ -41,6 +41,9 @@ pub struct Row {
     pub origin: Origin,
 }
 
+/// Токены по адресам счёта: адрес и что на нём лежит.
+pub type Held = Vec<(String, Vec<Row>)>;
+
 /// Сколько найденных токенов расспрашивать о названии: каждый это два запроса.
 const FOUND_LIMIT: usize = 8;
 
@@ -422,9 +425,69 @@ pub fn load(
     Ok(rows)
 }
 
+/// Токены каждого адреса счёта. Адреса спрашиваются разом: через Tor по очереди долго.
+pub fn load_all(
+    net: &dyn Net,
+    coin: Coin,
+    test: bool,
+    server: &str,
+    addresses: &[String],
+    saved: &[Saved],
+    finder: Option<&str>,
+) -> Result<Held, String> {
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = addresses
+            .iter()
+            .map(|a| scope.spawn(move || load(net, coin, test, server, a, saved, finder)))
+            .collect();
+        addresses
+            .iter()
+            .zip(jobs)
+            .map(|(a, job)| Ok((a.clone(), job.join().map_err(|_| bad())??)))
+            .collect()
+    })
+}
+
+/// Сумма по адресам: один токен одной строкой, порядок как у первого адреса.
+pub fn total(parts: &[(String, Vec<Row>)]) -> Vec<Row> {
+    let mut rows: Vec<Row> = vec![];
+    for row in parts.iter().flat_map(|(_, rows)| rows) {
+        match rows.iter_mut().find(|r| r.contract == row.contract) {
+            Some(r) => r.units += row.units,
+            None => rows.push(row.clone()),
+        }
+    }
+    rows
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn totals_add_up_one_token_across_addresses() {
+        let row = |contract: &str, units| Row {
+            symbol: contract.to_uppercase(),
+            decimals: 6,
+            contract: contract.into(),
+            units,
+            origin: Origin::Known,
+        };
+        let parts = vec![
+            ("a".to_string(), vec![row("usdt", 100), row("usdc", 0)]),
+            (
+                "b".to_string(),
+                vec![row("usdt", 25), row("usdc", 0), row("junk", 7)],
+            ),
+        ];
+        let sum = total(&parts);
+        assert_eq!(
+            sum.iter()
+                .map(|r| (&r.contract[..], r.units))
+                .collect::<Vec<_>>(),
+            [("usdt", 125), ("usdc", 0), ("junk", 7)]
+        );
+    }
 
     #[test]
     fn contract_names_are_cleaned_and_cut() {
