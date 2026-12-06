@@ -26,19 +26,13 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.6.2
+## New in 0.6.3
 
-**Faster interface**
+**Browser extension**
 
-- The entry list stays smooth with large vaults: it now draws only the rows on screen, so hovering and scrolling a vault with thousands of entries no longer drops frames.
-- The app no longer keeps a processor core busy while an entry with a 2FA code is open or while a "copied" notice is shown.
-- Keywarden Wallet: the history, address and links tabs open and scroll faster. Long histories show 100 operations at a time with a "Show more" row.
-
-**Addresses and tokens (Keywarden Wallet)**
-
-- Every address in the address list shows its derivation path, so you can find the same address in another wallet.
-- Tokens are counted across all addresses of the wallet: the tokens tab shows the total and how much sits on each address, and the address list shows the tokens next to each address.
-- The wallet's unlock screen looks the same as in the main app.
+- A generated password is offered for saving as soon as it is put into the field. Before, the save window could still show the password the site had just rejected, and saving it stored the wrong one.
+- The save offer survives a move to another subdomain of the same site after sign-up.
+- An entry saved on `www.example.com` is now offered on the other subdomains of that site, for example `login.example.com`.
 
 ## Verify
 
