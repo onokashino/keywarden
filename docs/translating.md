@@ -8,6 +8,7 @@ There are two parts to translate:
 | Part | Files | Source to translate from |
 | --- | --- | --- |
 | App (window, launcher, `kw`, daemon messages) | `locales/<code>/*.json` | `locales/en/*.json` |
+| Qt windows (the new interface) | `qt/locales/<code>.json` | `qt/locales/en.json` |
 | Browser extension | `extension/public/_locales/<code>/messages.json` | `extension/public/_locales/en/messages.json` |
 
 ## The easy way: in the browser

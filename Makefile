@@ -13,7 +13,7 @@ DOCKER  = docker run --rm --label $(LABEL) --memory $(MEM) --memory-swap $(MEM) 
 CARGO   = $(DOCKER) --name keywarden-$@ -e PATH=/opt/cargo/bin:/usr/bin $(IMAGE) cargo
 NODE    = $(DOCKER) --name keywarden-$@ -v $(CACHE)/npm:/npm -e npm_config_cache=/npm -e HOME=/tmp -w /app/extension node:24
 
-.PHONY: image check test clippy build wasm ext ext-firefox clean e2e e2e-remote e2e-crash ui-shots e2e-ext e2e-ssh e2e-secrets check-cross e2e-wine site-shots ui-ssh i18n-new i18n-status
+.PHONY: image check test clippy build qt e2e-qt wasm ext ext-firefox clean e2e e2e-remote e2e-crash ui-shots e2e-ext e2e-ssh e2e-secrets check-cross e2e-wine site-shots ui-ssh i18n-new i18n-status
 
 # translation: scaffold a new language (make i18n-new CODE=de NAME=Deutsch) and show progress
 i18n-new:
@@ -41,6 +41,18 @@ check: ; $(CARGO) check --workspace --all-targets
 test:  ; $(CARGO) test --workspace
 clippy:; $(CARGO) clippy --workspace --all-targets -- -D warnings
 build: ; $(CARGO) build --workspace --release
+
+# Qt windows (qt/): release build and tests; 4 jobs keep the QML compiler inside the memory limit
+qt:
+	$(DOCKER) --name keywarden-$@ $(IMAGE) sh -c '\
+	  cmake -S qt -B target/qt-docker -G Ninja -DCMAKE_BUILD_TYPE=Release && \
+	  cmake --build target/qt-docker -j4 && ctest --test-dir target/qt-docker --output-on-failure'
+
+# Qt windows against a real daemon with a throwaway vault
+e2e-qt: qt
+	$(CARGO) build -p keywarden-daemon -p keywarden-cli
+	$(DOCKER) --name keywarden-e2e-qt $(IMAGE) sh scripts/e2e-qt.sh
+
 
 # Rust -> WASM -> extension/wasm (imported by background.ts)
 wasm:
@@ -78,7 +90,7 @@ check-cross:
 	  for t in x86_64-pc-windows-gnu aarch64-apple-darwin; do \
 	    cargo clippy -q --target $$t -p keywarden-core -p keywarden-daemon -p keywarden-cli \
 	      -p keywarden-host --all-targets -- -D warnings || exit 1; done; \
-	  cargo clippy -q --target x86_64-pc-windows-gnu -p keywarden-ui -p keywarden-wallet --all-targets -- -D warnings'
+	  cargo clippy -q --target x86_64-pc-windows-gnu -p keywarden-ui -p keywarden-wallet -p keywarden-wallet-core --all-targets -- -D warnings'
 
 # daemon and kw for Windows under Wine: named pipe, unlock, write, lock
 e2e-wine:

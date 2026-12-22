@@ -67,6 +67,22 @@ mkdir -p "$BIN" "$CONF/systemd/user" "$HOME/.local/share/applications" "$CONF/ke
 install -m 0755 "$R/keywardend" "$R/kw" "$R/keywarden-ui" "$R/keywarden-host" "$BIN/"
 install -m 0644 dist/systemd/keywardend.service dist/systemd/keywardend@.service "$CONF/systemd/user/"
 install -m 0644 dist/keywarden.desktop "$HOME/.local/share/applications/"
+# the Qt windows are optional: built by `make qt`, the service prefers them when they are installed
+QT=${QT:-target/qt/keywarden-qt}
+[ -x "$R/keywarden-qt" ] && QT=$R/keywarden-qt
+if [ -x "$QT" ]; then
+  install -m 0755 "$QT" "$BIN/"
+  # a bundle made by scripts/bundle-qt.sh carries its own Qt in keywarden-qt.d next to the launcher
+  if [ -d "$QT.d" ]; then
+    rm -rf "$BIN/keywarden-qt.d"
+    cp -r "$QT.d" "$BIN/keywarden-qt.d"
+  fi
+  # the wallet window (keywarden-qt --wallet) starts this service and looks for it next to itself
+  if [ -x "$R/keywarden-walletd" ]; then
+    install -m 0755 "$R/keywarden-walletd" "$BIN/"
+    [ -d "$BIN/keywarden-qt.d" ] && ln -sf ../keywarden-walletd "$BIN/keywarden-qt.d/keywarden-walletd"
+  fi
+fi
 # the wallet is a separate app; archives older than it do not have the binary
 if [ -x "$R/keywarden-wallet" ]; then
   install -m 0755 "$R/keywarden-wallet" "$BIN/"

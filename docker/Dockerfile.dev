@@ -29,3 +29,7 @@ RUN rustup target add x86_64-pc-windows-msvc x86_64-pc-windows-gnu aarch64-apple
 # zig as the macOS C compiler (builds C dependencies like ring without Xcode)
 RUN pacman -Syu --noconfirm --needed zig && pacman -Scc --noconfirm
 COPY bin/zigcc-macos /usr/local/bin/zigcc-macos
+
+# Qt windows (qt/): Qt 6 with QML, SVG and layer-shell, built with CMake and Ninja
+RUN pacman -Syu --noconfirm --needed qt6-base qt6-declarative qt6-svg layer-shell-qt cmake ninja python \
+    && pacman -Scc --noconfirm
