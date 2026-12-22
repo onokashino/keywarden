@@ -427,7 +427,7 @@
   "Правка записи": "Edit entry",
   "Прежний перевод с этого адреса ещё ждёт в очереди сети. Его можно ускорить, заплатив больше, или отменить.": "An earlier transfer from this address is still waiting in the network queue. Speed it up by paying more, or cancel it.",
   "Приватность": "Privacy",
-  "Приложение кошелька не найдено": "The wallet app was not found",
+  "Окно кошелька не открылось": "The wallet window did not open",
   "Принять удаления": "Accept the deletions",
   "Приоритет перевода": "Transfer priority",
   "Причина со слов программы, Keywarden её не проверял": "Reason as stated by the program, not verified by Keywarden",

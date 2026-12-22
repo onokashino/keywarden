@@ -2,8 +2,7 @@
 # Run through the Makefile with a memory limit.
 FROM archlinux:latest
 
-# GPUI system libraries + keepassxc-cli + wl-clipboard and headless sway (clipboard tests) + openssh (agent tests)
-# + software Vulkan (lavapipe), grim and fonts: the UI runs in headless sway and is screenshotted
+# keepassxc-cli + wl-clipboard and headless sway (clipboard tests) + openssh (agent tests)
 # + chromium and node: extension e2e (playwright-core, headless Chromium with real native messaging)
 RUN pacman -Syu --noconfirm --needed \
       base-devel rustup clang pkgconf fontconfig wayland libxkbcommon libxkbcommon-x11 \

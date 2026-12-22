@@ -16,8 +16,8 @@ make e2e-crash    # kill -9 during writes, clipboard (headless sway), local API,
 make e2e-ssh      # SSH agent
 make e2e-ext      # browser extension in headless Chromium, including passkeys
 make e2e-secrets  # Secret Service against secret-tool
-make ui-shots     # launcher and main window in headless sway, screenshots in target/shots
-make ui-ssh       # SSH in the window: unlock on demand, connect from the launcher, settings
+make qt           # the windows (qt/): release build, model tests, translations
+make e2e-qt       # the windows' logic against a real daemon
 make check-cross  # clippy for Windows and macOS from Linux
 make e2e-wine     # Windows daemon and kw under Wine
 make ext ext-firefox   # extension builds in extension/.output
@@ -49,5 +49,4 @@ Then it starts `extension-stores.yml`, which submits the extension to the browse
 
 The site lives in `site/` (plain HTML, English at the root, Russian in `site/ru/`) and is
 deployed to GitHub Pages by `.github/workflows/pages.yml` on every push to `main` that
-touches it. Preview locally: `python3 -m http.server -d site 8000`. Screenshots come from a
-showcase vault in both languages: `make site-shots` (scenario `scripts/ui-showcase.scenario`).
+touches it. Preview locally: `python3 -m http.server -d site 8000`.

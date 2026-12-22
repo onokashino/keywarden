@@ -1306,9 +1306,9 @@ fn run(cli: Cli) -> Result<()> {
                     ));
                     let ui = std::env::current_exe()
                         .ok()
-                        .and_then(|p| p.parent().map(|d| d.join("keywarden-ui")))
+                        .and_then(|p| p.parent().map(|d| d.join("keywarden-qt")))
                         .filter(|p| p.exists())
-                        .unwrap_or_else(|| "keywarden-ui".into());
+                        .unwrap_or_else(|| "keywarden-qt".into());
                     std::process::Command::new(ui)
                         .args(["--launcher", "--autotype"])
                         .spawn()

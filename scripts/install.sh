@@ -60,35 +60,24 @@ skip() { printf '  %s·%s %s%s%s\n' "$D" "$N" "$D" "$*" "$N"; }
 warn() { printf '  %s!%s %s\n' "$Y" "$N" "$*"; }
 home() { printf '%s' "$1" | sed "s|^$HOME|~|"; }
 
-for b in keywardend kw keywarden-ui keywarden-host; do
-  [ -x "$R/$b" ] || { echo "missing $R/$b, run make build first" >&2; exit 1; }
+QT=$R/keywarden-qt
+# from a source checkout the windows are built separately (make qt), a release archive has them next to the script
+[ -x "$QT" ] || QT=${QT_BUILD:-target/qt-docker}/keywarden-qt
+for b in "$R/keywardend" "$R/kw" "$R/keywarden-host" "$R/keywarden-walletd" "$QT"; do
+  [ -x "$b" ] || { echo "missing $b, run make build and make qt first" >&2; exit 1; }
 done
 mkdir -p "$BIN" "$CONF/systemd/user" "$HOME/.local/share/applications" "$CONF/keywarden/themes"
-install -m 0755 "$R/keywardend" "$R/kw" "$R/keywarden-ui" "$R/keywarden-host" "$BIN/"
+install -m 0755 "$R/keywardend" "$R/kw" "$R/keywarden-host" "$R/keywarden-walletd" "$QT" "$BIN/"
+# a bundle made by scripts/bundle-qt.sh carries its own Qt in keywarden-qt.d next to the launcher
+if [ -d "$QT.d" ]; then
+  rm -rf "$BIN/keywarden-qt.d"
+  cp -r "$QT.d" "$BIN/keywarden-qt.d"
+fi
+# windows of earlier releases: one program has replaced both
+rm -f "$BIN/keywarden-ui" "$BIN/keywarden-wallet"
 install -m 0644 dist/systemd/keywardend.service dist/systemd/keywardend@.service "$CONF/systemd/user/"
-install -m 0644 dist/keywarden.desktop "$HOME/.local/share/applications/"
-# the Qt windows are optional: built by `make qt`, the service prefers them when they are installed
-QT=${QT:-target/qt/keywarden-qt}
-[ -x "$R/keywarden-qt" ] && QT=$R/keywarden-qt
-if [ -x "$QT" ]; then
-  install -m 0755 "$QT" "$BIN/"
-  # a bundle made by scripts/bundle-qt.sh carries its own Qt in keywarden-qt.d next to the launcher
-  if [ -d "$QT.d" ]; then
-    rm -rf "$BIN/keywarden-qt.d"
-    cp -r "$QT.d" "$BIN/keywarden-qt.d"
-  fi
-  # the wallet window (keywarden-qt --wallet) starts this service and looks for it next to itself
-  if [ -x "$R/keywarden-walletd" ]; then
-    install -m 0755 "$R/keywarden-walletd" "$BIN/"
-    [ -d "$BIN/keywarden-qt.d" ] && ln -sf ../keywarden-walletd "$BIN/keywarden-qt.d/keywarden-walletd"
-  fi
-fi
-# the wallet is a separate app; archives older than it do not have the binary
-if [ -x "$R/keywarden-wallet" ]; then
-  install -m 0755 "$R/keywarden-wallet" "$BIN/"
-  install -m 0644 dist/keywarden-wallet.desktop "$HOME/.local/share/applications/"
-  install -Dm644 dist/icons/keywarden-wallet.svg "$HOME/.local/share/icons/hicolor/scalable/apps/keywarden-wallet.svg"
-fi
+install -m 0644 dist/keywarden.desktop dist/keywarden-wallet.desktop "$HOME/.local/share/applications/"
+install -Dm644 dist/icons/keywarden-wallet.svg "$HOME/.local/share/icons/hicolor/scalable/apps/keywarden-wallet.svg"
 install -Dm644 dist/icons/keywarden.svg "$HOME/.local/share/icons/hicolor/scalable/apps/keywarden.svg"
 # a cache older than the theme folder is ignored; without this a stale one hides the new icon
 touch "$HOME/.local/share/icons/hicolor"
@@ -186,11 +175,11 @@ fi
 # open the app: on the first start it walks through creating or opening a vault
 if [ -z "${KEYWARDEN_NO_LAUNCH:-}" ] && { [ -n "${WAYLAND_DISPLAY:-}" ] || [ -n "${DISPLAY:-}" ]; }; then
   if command -v setsid >/dev/null 2>&1; then
-    setsid -f "$BIN/keywarden-ui" >/dev/null 2>&1 </dev/null || true
+    setsid -f "$BIN/keywarden-qt" >/dev/null 2>&1 </dev/null || true
   else
-    nohup "$BIN/keywarden-ui" >/dev/null 2>&1 </dev/null &
+    nohup "$BIN/keywarden-qt" >/dev/null 2>&1 </dev/null &
   fi
   ok "$(m 'opening Keywarden')"
 else
-  skip "$(m 'start the app: %s' keywarden-ui)"
+  skip "$(m 'start the app: %s' keywarden-qt)"
 fi

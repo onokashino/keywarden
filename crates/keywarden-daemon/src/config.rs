@@ -19,7 +19,7 @@ pub struct Config {
     pub backups_keep: usize,
     /// по умолчанию `$XDG_STATE_HOME/keywarden/backups`
     pub backups_dir: Option<PathBuf>,
-    /// окно подтверждения (браузер, SSH); по умолчанию `keywarden-ui --confirm`.
+    /// окно подтверждения (браузер, SSH); по умолчанию `keywarden-qt --confirm`.
     /// Код выхода: 11 разрешить всегда, 10 только сейчас, иначе отказ.
     pub confirm_command: Option<Vec<String>>,
     /// Secret Service (org.freedesktop.secrets): Keywarden как системная связка ключей

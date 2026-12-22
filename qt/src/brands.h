@@ -6,7 +6,7 @@
 #include <QString>
 
 /// Логотипы сервисов (Simple Icons, CC0; товарные знаки принадлежат владельцам).
-/// Всё офлайн: таблица вшита в программу (crates/keywarden-kit/assets/brands.tsv.gz).
+/// Всё офлайн: таблица вшита в программу (qt/assets/brands.tsv.gz).
 class Brands {
 public:
     struct Brand {

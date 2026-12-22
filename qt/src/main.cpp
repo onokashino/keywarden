@@ -73,7 +73,9 @@ int main(int argc, char *argv[])
     app.setApplicationName("Keywarden");
     // настройки окна (например, анимации) лежат в ~/.config/keywarden/Keywarden.conf
     app.setOrganizationName("keywarden");
-    app.setDesktopFileName("keywarden");
+    // у окна кошелька свой значок и своя запись в меню программ
+    const bool walletWindow = QCoreApplication::arguments().contains("--wallet");
+    app.setDesktopFileName(walletWindow ? "keywarden-wallet" : "keywarden");
     // свой вид элементов, а не тема рабочего стола: окно должно выглядеть одинаково везде
     QQuickStyle::setStyle("Basic");
 

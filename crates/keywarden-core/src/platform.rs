@@ -289,7 +289,7 @@ pub fn capabilities() -> Vec<(&'static str, String)> {
         ));
         v.push((
             crate::tr!("Лаунчер"),
-            crate::tr!("ярлык «keywarden-ui --launcher»: Свойства, поле «Быстрый вызов», например Ctrl+Alt+K")
+            crate::tr!("ярлык «keywarden-qt --launcher»: Свойства, поле «Быстрый вызов», например Ctrl+Alt+K")
                 .to_string(),
         ));
         v.push((
@@ -307,7 +307,7 @@ pub fn capabilities() -> Vec<(&'static str, String)> {
         ));
         v.push((
             crate::tr!("Лаунчер"),
-            crate::tr!("«Быстрые команды»: команда «Запустить shell-скрипт» keywarden-ui --launcher и сочетание клавиш")
+            crate::tr!("«Быстрые команды»: команда «Запустить shell-скрипт» keywarden-qt --launcher и сочетание клавиш")
                 .to_string(),
         ));
         v.push((
@@ -342,9 +342,9 @@ pub fn capabilities() -> Vec<(&'static str, String)> {
         v.push((
             crate::tr!("Лаунчер"),
             if niri {
-                crate::tr!("горячая клавиша в конфиге niri: spawn \"keywarden-ui\" \"--launcher\"").to_string()
+                crate::tr!("горячая клавиша в конфиге niri: spawn \"keywarden-qt\" \"--launcher\"").to_string()
             } else {
-                crate::tr!("свою горячую клавишу на команду keywarden-ui --launcher задайте в настройках клавиатуры")
+                crate::tr!("свою горячую клавишу на команду keywarden-qt --launcher задайте в настройках клавиатуры")
                     .to_string()
             },
         ));

@@ -852,7 +852,7 @@ fn pal() -> &'static Palette {
     })
 }
 
-/// Палитра из файла темы окна (формат gpui-kit): тема с именем `name`.
+/// Палитра из файла темы окна (JSON из каталога тем): тема с именем `name`.
 fn palette_from(text: &str, name: &str) -> Option<Palette> {
     let json: serde_json::Value = serde_json::from_str(text).ok()?;
     let colors = json

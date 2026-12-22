@@ -86,7 +86,7 @@ pub async fn run(d: Arc<Daemon>) {
                 Action::Launcher => {
                     let mut cmd = std::process::Command::new(crate::confirm::ui_binary());
                     if let Err(e) = crate::confirm::spawn_detached(cmd.arg("--launcher")) {
-                        tracing::warn!("keywarden-ui не запустился: {e}");
+                        tracing::warn!("окно Keywarden не запустилось: {e}");
                     }
                 }
                 Action::Lock => d.lock("значок в трее").await,
@@ -105,7 +105,7 @@ fn spawn_ui(args: &[&str]) -> Option<Child> {
     match cmd.spawn() {
         Ok(c) => Some(c),
         Err(e) => {
-            tracing::warn!("keywarden-ui не запустился: {e}");
+            tracing::warn!("окно Keywarden не запустилось: {e}");
             None
         }
     }

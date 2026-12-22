@@ -4,7 +4,7 @@
 
 binds {
     // launcher: search and copy a password over any window
-    Mod+Shift+P hotkey-overlay-title="Keywarden: passwords" { spawn "keywarden-ui" "--launcher"; }
+    Mod+Shift+P hotkey-overlay-title="Keywarden: passwords" { spawn "keywarden-qt" "--launcher"; }
     // autotype into the active window: username, Tab, password, Enter (or the entry's sequence)
     Mod+Shift+A hotkey-overlay-title="Keywarden: autotype" { spawn "kw" "autotype"; }
     // lock the vault

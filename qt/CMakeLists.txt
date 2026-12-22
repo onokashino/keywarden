@@ -37,8 +37,8 @@ qt_add_resources(keywarden-qt icons PREFIX / FILES ${ICONS})
 # таблица логотипов общая со старым интерфейсом; в ресурсы идёт распакованной, rcc сожмёт сам
 set(BRANDS ${CMAKE_CURRENT_BINARY_DIR}/brands.tsv)
 add_custom_command(OUTPUT ${BRANDS}
-  COMMAND gzip -dc ${CMAKE_CURRENT_SOURCE_DIR}/../crates/keywarden-kit/assets/brands.tsv.gz > ${BRANDS}
-  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/../crates/keywarden-kit/assets/brands.tsv.gz VERBATIM)
+  COMMAND gzip -dc ${CMAKE_CURRENT_SOURCE_DIR}/assets/brands.tsv.gz > ${BRANDS}
+  DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets/brands.tsv.gz VERBATIM)
 set_source_files_properties(${BRANDS} PROPERTIES QT_RESOURCE_ALIAS brands.tsv)
 qt_add_resources(keywarden-qt brands PREFIX / FILES ${BRANDS})
 

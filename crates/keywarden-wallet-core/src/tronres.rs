@@ -431,7 +431,6 @@ mod tests {
 
 #[cfg(test)]
 mod voting_tests {
-    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
     use super::voting_from;
     use serde_json::json;
 
@@ -464,7 +463,6 @@ mod voting_tests {
 
 #[cfg(test)]
 mod live {
-    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
     use super::{vote_raw, voting};
     use crate::chains::Net;
 

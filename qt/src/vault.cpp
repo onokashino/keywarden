@@ -899,10 +899,9 @@ void Vault::exportTwoFas(const QUrl &file)
 
 void Vault::openWallet()
 {
-    // кошелёк лежит рядом с окном; не нашёлся там: из PATH
-    const QString beside = QCoreApplication::applicationDirPath() + "/keywarden-wallet";
-    if (!QProcess::startDetached(QFile::exists(beside) ? beside : "keywarden-wallet", {}))
-        say(tr("Приложение кошелька не найдено"));
+    // кошелёк: эта же программа в другом режиме
+    if (!QProcess::startDetached(QCoreApplication::applicationFilePath(), {"--wallet"}))
+        say(tr("Окно кошелька не открылось"));
 }
 
 void Vault::setPin(const QString &pin, const QString &password)

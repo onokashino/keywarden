@@ -1,6 +1,5 @@
 # Every push and PR: format, clippy and tests on three systems, extension build.
-# The GPUI interface builds only on its own system: DirectX and Metal shaders are
-# compiled by Windows and Xcode tools, hence the OS matrix.
+# The service and kw are built and tested on all three; the windows (Qt) on Linux only.
 name: ci
 
 on:
@@ -62,12 +61,30 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --exclude keywarden-ext --all-targets
       - name: tests
-        run: cargo test --workspace --exclude keywarden-ext --exclude keywarden-ui --exclude keywarden-kit --exclude keywarden-wallet
+        run: cargo test --workspace --exclude keywarden-ext
       - name: build
-        run: cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui -p keywarden-wallet
+        run: cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-wallet-core
       - name: binaries start
         shell: bash
         run: target/release/kw --help >/dev/null
+
+  # the windows and the release archive, built the way release.yml builds them
+  windows:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - run: docker build -t keywarden-release -f docker/Dockerfile.release docker
+      - name: release folder
+        run: |
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD":/app -w /app \
+            keywarden-release sh scripts/release-linux.sh out
+      - name: the window starts without Qt in the system
+        run: |
+          # what any desktop has and the archive therefore does not carry
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends libxkbcommon0 libgl1 libegl1 libopengl0 libfontconfig1
+          # 2: the window started and rejected the bad request
+          code=0; QT_QPA_PLATFORM=offscreen out/keywarden-qt --confirm bad || code=$?
+          [ "$code" -eq 2 ]
 
   extension:
     runs-on: ubuntu-24.04

@@ -286,7 +286,6 @@ pub fn sol_simulate(
 
 #[cfg(test)]
 mod live {
-    // не `use super::*`: вместе с ним приходит #[test] из gpui и подменяет обычный
     use super::sol_simulate;
     use crate::chains::Net;
 

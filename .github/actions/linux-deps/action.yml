@@ -1,5 +1,5 @@
 name: linux-deps
-description: System libraries for building GPUI on Ubuntu
+description: System libraries the Rust programs link against on Ubuntu
 runs:
   using: composite
   steps:

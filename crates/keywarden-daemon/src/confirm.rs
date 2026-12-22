@@ -1,4 +1,4 @@
-//! Подтверждение действия пользователем: окно `keywarden-ui --confirm` поверх всего.
+//! Подтверждение действия пользователем: окно `keywarden-qt --confirm` поверх всего.
 //! Используется для подключения расширения, выдачи пароля новому сайту и подписи SSH-ключом.
 
 use serde::Serialize;
@@ -109,7 +109,6 @@ pub(crate) fn wait(
     }
 }
 
-/// keywarden-ui рядом с демоном, иначе из PATH.
 /// Запустить окно и не ждать его: статус завершения забирает отдельный поток.
 /// Без этого каждое закрытое окно остаётся у демона процессом-зомби до его выхода.
 pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<u32> {
@@ -121,6 +120,9 @@ pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<u32> {
     Ok(pid)
 }
 
+/// Программа со всеми окнами Keywarden: главное, лаунчер, подтверждение, разблокировка, кошелёк.
+pub const UI: &str = "keywarden-qt";
+
 pub fn ui_binary() -> PathBuf {
     let dir = std::env::current_exe()
         .ok()
@@ -128,13 +130,11 @@ pub fn ui_binary() -> PathBuf {
     pick_ui(dir.as_deref())
 }
 
-/// Окна на Qt, если они установлены рядом со службой, иначе прежние; не нашлось ничего: из PATH.
+/// Программа окон рядом со службой, иначе из PATH.
 fn pick_ui(dir: Option<&std::path::Path>) -> PathBuf {
-    ["keywarden-qt", "keywarden-ui"]
-        .iter()
-        .filter_map(|name| Some(dir?.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))))
-        .find(|p| p.exists())
-        .unwrap_or_else(|| PathBuf::from("keywarden-ui"))
+    dir.map(|d| d.join(format!("{UI}{}", std::env::consts::EXE_SUFFIX)))
+        .filter(|p| p.exists())
+        .unwrap_or_else(|| PathBuf::from(UI))
 }
 
 #[cfg(test)]
@@ -153,18 +153,16 @@ mod tests {
     }
 
     #[test]
-    fn qt_windows_are_preferred_when_installed() {
+    fn windows_are_taken_from_beside_the_service_or_from_path() {
         let dir = tempfile::tempdir().unwrap();
         let exe = |name: &str| {
             dir.path()
                 .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
         };
-        assert_eq!(pick_ui(Some(dir.path())), PathBuf::from("keywarden-ui"));
-        std::fs::write(exe("keywarden-ui"), "").unwrap();
-        assert_eq!(pick_ui(Some(dir.path())), exe("keywarden-ui"));
-        std::fs::write(exe("keywarden-qt"), "").unwrap();
-        assert_eq!(pick_ui(Some(dir.path())), exe("keywarden-qt"));
-        assert_eq!(pick_ui(None), PathBuf::from("keywarden-ui"));
+        assert_eq!(pick_ui(Some(dir.path())), PathBuf::from(UI));
+        std::fs::write(exe(UI), "").unwrap();
+        assert_eq!(pick_ui(Some(dir.path())), exe(UI));
+        assert_eq!(pick_ui(None), PathBuf::from(UI));
     }
 
     #[test]

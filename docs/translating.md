@@ -56,7 +56,7 @@ the repository. Nothing to install.
   translated.
 - Keep it short: most strings are buttons, labels and hints.
 - The language is picked from the system, or in Settings, General, Interface language. To try a
-  translation without changing the system: `KEYWARDEN_LANG=de keywarden-ui`.
+  translation without changing the system: `KEYWARDEN_LANG=de keywarden-qt`.
 
 ## Extension
 

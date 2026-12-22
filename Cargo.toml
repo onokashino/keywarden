@@ -16,7 +16,7 @@ anyhow = "1"
 libc = "0.2"
 
 # Зависимости в dev-сборке оптимизированы: без этого AES-KDF и Argon2 медленнее в десятки раз
-# (сохранение базы ~12 с), а GPUI тормозит при отрисовке. Свой код остаётся отлаживаемым.
+# (сохранение базы ~12 с). Свой код остаётся отлаживаемым.
 [profile.dev.package."*"]
 opt-level = 3
 
@@ -33,5 +33,3 @@ panic = "abort"
 # Убрать, когда исправление попадёт в upstream (см. vendor/keepass/KEYWARDEN-PATCH.md).
 [patch.crates-io]
 keepass = { path = "vendor/keepass" }
-# gpui-component 0.9.0: рука-указатель у всех кнопок (см. vendor/gpui-component/KEYWARDEN-PATCH.md)
-gpui-component = { path = "vendor/gpui-component" }
