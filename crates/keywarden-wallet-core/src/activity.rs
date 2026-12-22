@@ -371,19 +371,40 @@ pub fn load(
                 "getSignaturesForAddress",
                 json!([address, {"limit": SOLANA_LAST}]),
             )?;
+            let sigs: Vec<&str> = list
+                .as_array()
+                .ok_or_else(bad)?
+                .iter()
+                .filter_map(|s| s["signature"].as_str())
+                .collect();
+            // публичный узел на длинную очередь запросов отвечает отказом (429), а по одному
+            // через Tor выходит долго: спрашиваем по четыре разом и один раз повторяем отказ
+            let ask = |sig: &str| {
+                let params =
+                    json!([sig, {"encoding": "json", "maxSupportedTransactionVersion": 1}]);
+                chains::rpc(net, address, server, "getTransaction", params.clone()).or_else(|_| {
+                    std::thread::sleep(std::time::Duration::from_millis(900));
+                    chains::rpc(net, address, server, "getTransaction", params)
+                })
+            };
             let mut m = vec![];
-            for s in list.as_array().ok_or_else(bad)? {
-                let Some(sig) = s["signature"].as_str() else {
-                    continue;
-                };
-                let tx = chains::rpc(
-                    net,
-                    address,
-                    server,
-                    "getTransaction",
-                    json!([sig, {"encoding": "json", "maxSupportedTransactionVersion": 1}]),
-                )?;
-                m.extend(solana_tx(&tx, address, sig, &asset));
+            let mut failed = None;
+            for group in sigs.chunks(4) {
+                let replies: Vec<_> = std::thread::scope(|s| {
+                    let asked: Vec<_> = group.iter().map(|sig| s.spawn(|| ask(sig))).collect();
+                    asked.into_iter().map(|t| t.join()).collect()
+                });
+                for (sig, reply) in group.iter().zip(replies) {
+                    match reply {
+                        Ok(Ok(tx)) => m.extend(solana_tx(&tx, address, sig, &asset)),
+                        Ok(Err(e)) => failed = Some(e),
+                        Err(_) => failed = Some(bad()),
+                    }
+                }
+            }
+            // часть операций без ответа лучше пустого экрана; совсем без ответов это ошибка
+            if let (true, Some(e)) = (m.is_empty() && !sigs.is_empty(), failed) {
+                return Err(e);
             }
             m
         }
