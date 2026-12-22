@@ -16,7 +16,8 @@ use keywarden_core::model::{self, EntryKind, EntryPatch, FieldSet, ModelError};
 use keywarden_core::passkey;
 use keywarden_core::totp::Totp;
 use keywarden_ext::protocol::{
-    self, BrowserReply, BrowserRequest, Folder, ItemView, Keypair, Login, Outer, OuterReply,
+    self, BrowserReply, BrowserRequest, Folder, ItemField, ItemView, Keypair, Login, Outer,
+    OuterReply, Template, TemplateField,
 };
 use keywarden_ext::urls::{MATCH_FIELD, Match, site_of, url_matches_with};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -284,7 +285,7 @@ impl Daemon {
                     })?,
                 },
                 BrowserRequest::Item { id } => BrowserReply::Item {
-                    item: self.read(|db| {
+                    item: Box::new(self.read(|db| {
                         let e = entry(db, &id)?;
                         let s = model::summary(&e);
                         let wallet = s.kind == EntryKind::CryptoWallet;
@@ -308,30 +309,179 @@ impl Daemon {
                                 .ok()
                                 .map(|t| t.now())
                                 .map(|c| (c.code, c.remaining, c.period)),
+                            fields: item_fields(db, &e, s.kind),
+                            tags: s.tags,
+                            group_id: e.parent().id().uuid().to_string(),
+                            editable: EDITABLE.contains(&s.kind),
                             id: s.id,
                             title: s.title,
                             username: s.username,
                             url: s.url,
                             group: s.group,
                         })
-                    })?,
+                    })?),
                 },
                 BrowserRequest::Copy { id, field } => {
-                    let wallet = self.read(|db| {
-                        Ok(model::kind_of(&entry(db, &id)?) == EntryKind::CryptoWallet)
-                    })?;
-                    if wallet
-                        || !matches!(field.as_str(), "username" | "password" | "totp" | "notes")
-                    {
-                        return Err(Response::error(
-                            ErrorCode::Invalid,
-                            tr!("это поле не копируется"),
-                        ));
-                    }
-                    let value = self.read(|db| crate::state::copy_value(db, &id, &field))?;
+                    let name = self.read(|db| shown_field(db, &id, &field))?;
+                    let value = self.read(|db| crate::state::copy_value(db, &id, &name))?;
                     self.touch_entry(&id);
                     self.to_clipboard(value).await?;
                     BrowserReply::Copied
+                }
+                BrowserRequest::CopyText { text } => {
+                    self.to_clipboard(keywarden_core::secret::Secret::new(text))
+                        .await?;
+                    BrowserReply::Copied
+                }
+                BrowserRequest::Reveal { id, field } => {
+                    let name = self.read(|db| shown_field(db, &id, &field))?;
+                    let title = self.read(|db| {
+                        Ok(entry(db, &id)?
+                            .get(fields::TITLE)
+                            .unwrap_or_default()
+                            .to_string())
+                    })?;
+                    // значение уходит в браузер, поэтому спрашиваем каждый раз и не запоминаем
+                    let prompt = Prompt {
+                        title: tr!("Показать скрытое поле в браузере").to_string(),
+                        text: tr!(
+                            "Расширение просит показать «{field}» записи «{title}».",
+                            field = name,
+                            title = title
+                        ),
+                        reason: None,
+                        allow_always: false,
+                        always_minutes: None,
+                        queued: 0,
+                    };
+                    if self.ask(prompt).await == Decision::Deny {
+                        return Err(Response::error(
+                            ErrorCode::Invalid,
+                            tr!("пользователь отказал"),
+                        ));
+                    }
+                    let value = self.read(|db| crate::state::copy_value(db, &id, &name))?;
+                    BrowserReply::Revealed {
+                        value: value.expose().to_string(),
+                    }
+                }
+                BrowserRequest::Templates => BrowserReply::Templates {
+                    kinds: model::templates()
+                        .into_iter()
+                        .filter(|t| EDITABLE.contains(&t.kind))
+                        .map(|t| Template {
+                            kind: kind_name(t.kind),
+                            label: t.label,
+                            fields: t
+                                .fields
+                                .into_iter()
+                                .map(|f| TemplateField {
+                                    name: f.name,
+                                    label: f.label,
+                                    protected: f.protected,
+                                    hint: f.hint,
+                                })
+                                .collect(),
+                        })
+                        .collect(),
+                },
+                BrowserRequest::Edit {
+                    id,
+                    kind,
+                    title,
+                    notes,
+                    group,
+                    tags,
+                    set,
+                } => {
+                    let mut patch = EntryPatch {
+                        group,
+                        tags,
+                        ..Default::default()
+                    };
+                    if let Some(title) = title {
+                        patch.set.push(FieldSet::new(fields::TITLE, title));
+                    }
+                    if let Some(notes) = notes {
+                        patch.set.push(FieldSet::new(fields::NOTES, notes));
+                    }
+                    let id = match id {
+                        Some(id) => {
+                            self.read(|db| {
+                                let e = entry(db, &id)?;
+                                let kind = model::kind_of(&e);
+                                if !EDITABLE.contains(&kind) {
+                                    return Err(Response::error(
+                                        ErrorCode::Invalid,
+                                        tr!("эта запись правится только в приложении"),
+                                    ));
+                                }
+                                // править можно поля шаблона и те, что в записи уже видны расширению
+                                for (name, _) in &set {
+                                    let known = kind.template().iter().any(|f| f.name == name)
+                                        || (own_field(name) && e.fields.contains_key(name));
+                                    if !known {
+                                        return Err(Response::error(
+                                            ErrorCode::Invalid,
+                                            tr!(
+                                                "поле «{name}» из расширения не правится",
+                                                name = name
+                                            ),
+                                        ));
+                                    }
+                                }
+                                Ok(())
+                            })?;
+                            patch
+                                .set
+                                .extend(set.into_iter().map(|(n, v)| FieldSet::new(n, v)));
+                            self.mutate(|db| model::update_entry(db, &id, &patch))
+                                .await?;
+                            id
+                        }
+                        None => {
+                            let kind = kind
+                                .as_deref()
+                                .and_then(EntryKind::parse)
+                                .filter(|k| EDITABLE.contains(k))
+                                .ok_or_else(|| {
+                                    Response::error(
+                                        ErrorCode::Invalid,
+                                        tr!("такой тип записи из расширения не создаётся"),
+                                    )
+                                })?;
+                            let template = kind.template();
+                            let mut site = None;
+                            for (name, value) in set {
+                                if !template.iter().any(|f| f.name == name) {
+                                    return Err(Response::error(
+                                        ErrorCode::Invalid,
+                                        tr!("поле «{name}» из расширения не правится", name = name),
+                                    ));
+                                }
+                                if name == fields::URL {
+                                    site = site_of(&value);
+                                }
+                                if !value.is_empty() {
+                                    patch.set.push(FieldSet::new(name, value));
+                                }
+                            }
+                            patch.kind = Some(kind);
+                            self.mutate(move |db| {
+                                if patch.group.is_none() {
+                                    patch.group = Some(browser_group(db)?);
+                                }
+                                let id = model::create_entry(db, &patch)?;
+                                // адрес ввёл сам пользователь в окне расширения: сайт сразу разрешён
+                                if let Some(site) = &site {
+                                    allow_site(db, &id, site);
+                                }
+                                Ok(id)
+                            })
+                            .await?
+                        }
+                    };
+                    BrowserReply::Saved { id }
                 }
                 BrowserRequest::GetLogins { url } => BrowserReply::Logins {
                     logins: self.read(|db| Ok(logins_for(db, &url)))?,
@@ -847,6 +997,69 @@ fn entry<'a>(db: &'a Database, id: &str) -> Reply<EntryRef<'a>> {
         .ok_or_else(|| model_err(ModelError::EntryNotFound))
 }
 
+/// Типы записей, которые можно завести и поправить из окна расширения.
+const EDITABLE: [EntryKind; 4] = [
+    EntryKind::Login,
+    EntryKind::Card,
+    EntryKind::Identity,
+    EntryKind::Note,
+];
+
+/// Поля карточки в окне расширения сверх логина, пароля, адреса и кода: поля шаблона и свои.
+/// У кошелька, ключа доступа и ключей SSH в полях лежат секреты, их расширению не показываем.
+fn item_fields(db: &Database, e: &EntryRef<'_>, kind: EntryKind) -> Vec<ItemField> {
+    if !EDITABLE.contains(&kind) {
+        return vec![];
+    }
+    let template = kind.template();
+    let mut names: Vec<&String> = e.fields.keys().filter(|n| own_field(n)).collect();
+    let order = |n: &str| {
+        template
+            .iter()
+            .position(|f| f.name == n)
+            .unwrap_or(usize::MAX)
+    };
+    names.sort_by(|a, b| order(a).cmp(&order(b)).then(a.cmp(b)));
+    names
+        .into_iter()
+        .filter_map(|name| {
+            let v = &e.fields[name];
+            if v.get().is_empty() {
+                return None;
+            }
+            Some(ItemField {
+                label: template
+                    .iter()
+                    .find(|f| f.name == name)
+                    .map_or_else(|| name.clone(), |f| f.label.to_string()),
+                value: (!v.is_protected()).then(|| model::resolve(db, e, v.get())),
+                protected: v.is_protected(),
+                name: name.clone(),
+            })
+        })
+        .collect()
+}
+
+/// Имя поля, которое расширение вправе скопировать или показать: `username`, `password`, `totp`,
+/// `notes` или `field:<имя>` для поля из карточки.
+fn shown_field(db: &Database, id: &str, field: &str) -> Reply<String> {
+    let e = entry(db, id)?;
+    let kind = model::kind_of(&e);
+    let denied = || Response::error(ErrorCode::Invalid, tr!("это поле не копируется"));
+    if kind == EntryKind::CryptoWallet {
+        return Err(denied());
+    }
+    match field.strip_prefix("field:") {
+        None if matches!(field, "username" | "password" | "totp" | "notes") => {
+            Ok(field.to_string())
+        }
+        Some(name) if item_fields(db, &e, kind).iter().any(|f| f.name == name) => {
+            Ok(name.to_string())
+        }
+        _ => Err(denied()),
+    }
+}
+
 /// Поле, которое пользователь завёл сам (фамилия, номер договора), а не служебное.
 fn own_field(name: &str) -> bool {
     ![
@@ -1322,6 +1535,111 @@ mod tests {
             panic!()
         };
         assert_eq!(logins[0].group, BROWSER_GROUP);
+    }
+
+    #[tokio::test]
+    async fn edit_from_the_extension_touches_only_named_and_allowed_fields() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), 11).await;
+        let mut ext = Ext::new();
+        associate(&d, &mut ext).await;
+        let id = match ext
+            .call(
+                &d,
+                BrowserRequest::Search {
+                    query: "GitHub".into(),
+                    filter: None,
+                },
+            )
+            .await
+        {
+            BrowserReply::Logins { logins } => logins[0].id.clone(),
+            other => panic!("{other:?}"),
+        };
+        let edit =
+            |id: Option<String>, kind: Option<&str>, set: Vec<(&str, &str)>| BrowserRequest::Edit {
+                id,
+                kind: kind.map(str::to_string),
+                title: Some("Renamed".into()),
+                notes: None,
+                group: None,
+                tags: None,
+                set: set
+                    .into_iter()
+                    .map(|(n, v)| (n.to_string(), v.to_string()))
+                    .collect(),
+            };
+        let password = |d: &Daemon| {
+            d.read(|db| Ok(entry(db, &id)?.get(fields::PASSWORD).map(str::to_string)))
+                .unwrap()
+        };
+        let before = password(&d);
+        assert!(matches!(
+            ext.call(&d, edit(Some(id.clone()), None, vec![("UserName", "neo")]))
+                .await,
+            BrowserReply::Saved { .. }
+        ));
+        match ext.call(&d, BrowserRequest::Item { id: id.clone() }).await {
+            BrowserReply::Item { item } => {
+                assert_eq!(
+                    (item.title.as_str(), item.username.as_str()),
+                    ("Renamed", "neo")
+                );
+                assert!(item.editable);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(password(&d), before, "пароль не названа: остался прежним");
+        assert!(
+            matches!(
+                ext.call(&d, edit(Some(id.clone()), None, vec![("Seed", "x")]))
+                    .await,
+                BrowserReply::Error { .. }
+            ),
+            "чужое для шаблона поле не пишется"
+        );
+        assert!(
+            matches!(
+                ext.call(&d, edit(None, Some("crypto_wallet"), vec![]))
+                    .await,
+                BrowserReply::Error { .. }
+            ),
+            "кошелёк из расширения не создаётся"
+        );
+        let card = match ext
+            .call(&d, edit(None, Some("card"), vec![("Card Number", "4111")]))
+            .await
+        {
+            BrowserReply::Saved { id } => id,
+            other => panic!("{other:?}"),
+        };
+        match ext
+            .call(&d, BrowserRequest::Item { id: card.clone() })
+            .await
+        {
+            BrowserReply::Item { item } => {
+                let number = item
+                    .fields
+                    .iter()
+                    .find(|f| f.name == "Card Number")
+                    .unwrap();
+                assert!(
+                    number.protected && number.value.is_none(),
+                    "номер карты скрыт"
+                );
+            }
+            other => panic!("{other:?}"),
+        }
+        d.read(|db| {
+            assert_eq!(
+                shown_field(db, &card, "field:Card Number").unwrap(),
+                "Card Number"
+            );
+            assert!(shown_field(db, &card, "field:Title").is_err());
+            assert!(shown_field(db, &card, "url").is_err());
+            Ok(())
+        })
+        .unwrap();
     }
 
     #[tokio::test]

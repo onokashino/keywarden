@@ -148,6 +148,65 @@ pub enum BrowserRequest {
         id: String,
         field: String,
     },
+    /// положить в буфер обмена текст из окна расширения (пароль из генератора): как и другие
+    /// копии Keywarden, он сам сотрётся из буфера
+    CopyText {
+        text: String,
+    },
+    /// показать защищённое поле в окне расширения: каждый раз с подтверждением в окне Keywarden
+    Reveal {
+        id: String,
+        field: String,
+    },
+    /// шаблоны записей, которые можно завести из расширения: типы и их поля
+    Templates,
+    /// создать (`id` нет, нужен `kind`) или поправить запись из окна расширения.
+    /// Меняется только названное: пропущенные поля остаются как были
+    Edit {
+        #[serde(default)]
+        id: Option<String>,
+        #[serde(default)]
+        kind: Option<String>,
+        #[serde(default)]
+        title: Option<String>,
+        #[serde(default)]
+        notes: Option<String>,
+        /// id папки
+        #[serde(default)]
+        group: Option<String>,
+        #[serde(default)]
+        tags: Option<Vec<String>>,
+        /// поля записи: (имя как в базе, значение)
+        #[serde(default)]
+        set: Vec<(String, String)>,
+    },
+}
+
+/// Поле записи в карточке расширения, кроме логина, пароля, адреса и кода 2FA.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ItemField {
+    /// имя поля в базе: по нему поле копируют и правят
+    pub name: String,
+    pub label: String,
+    /// у защищённого поля значения нет: его показывают точками
+    pub value: Option<String>,
+    pub protected: bool,
+}
+
+/// Шаблон записи для окна расширения.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct Template {
+    pub kind: String,
+    pub label: String,
+    pub fields: Vec<TemplateField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TemplateField {
+    pub name: String,
+    pub label: String,
+    pub protected: bool,
+    pub hint: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -169,6 +228,17 @@ pub struct ItemView {
     /// текст заметок записи (у кошелька пусто: там бывают секреты)
     #[serde(default)]
     pub notes: String,
+    /// остальные поля записи (карта, анкета, свои поля); у кошелька и ключа доступа пусто
+    #[serde(default)]
+    pub fields: Vec<ItemField>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// id папки записи: для выбора папки при правке
+    #[serde(default)]
+    pub group_id: String,
+    /// запись можно править из расширения (логин, карта, анкета, заметка)
+    #[serde(default)]
+    pub editable: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -238,9 +308,15 @@ pub enum BrowserReply {
         candidates: Vec<Login>,
     },
     Item {
-        item: ItemView,
+        item: Box<ItemView>,
     },
     Copied,
+    Revealed {
+        value: String,
+    },
+    Templates {
+        kinds: Vec<Template>,
+    },
     /// действие выполнено (например, блокировка)
     Done,
     Facets {

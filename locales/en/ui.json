@@ -1017,5 +1017,10 @@
   "внутри сети": "on this network",
   "между сетями": "across networks",
   "одна транзакция": "one transaction",
-  "около {minutes} мин": "about {minutes} min"
+  "около {minutes} мин": "about {minutes} min",
+  "Показать скрытое поле в браузере": "Show a hidden field in the browser",
+  "Расширение просит показать «{field}» записи «{title}».": "The extension asks to show “{field}” of “{title}”.",
+  "эта запись правится только в приложении": "this entry can only be edited in the app",
+  "поле «{name}» из расширения не правится": "field “{name}” cannot be edited from the extension",
+  "такой тип записи из расширения не создаётся": "this entry type cannot be created from the extension"
 }
