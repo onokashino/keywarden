@@ -217,6 +217,7 @@ impl Daemon {
                 c.pin_hours = p.pin_hours.max(1);
                 c.notify_expiry = p.notify_expiry;
                 c.notify_breaches = p.notify_breaches;
+                c.notify_ssh = p.notify_ssh;
                 c.sync_watch = p.sync_watch;
                 c.sync_guard = p.sync_guard;
                 c.wallet_spend_auth = p.wallet_spend_auth;
@@ -285,6 +286,7 @@ impl Daemon {
                 pin_hours: c.pin_hours,
                 notify_expiry: c.notify_expiry,
                 notify_breaches: c.notify_breaches,
+                notify_ssh: c.notify_ssh,
                 sync_watch: c.sync_watch,
                 sync_guard: c.sync_guard,
                 wallet_spend_auth: c.wallet_spend_auth,
@@ -390,6 +392,7 @@ fn backup_kind(name: &str) -> &'static str {
 /// еженедельная проверка утечек.
 pub async fn notifier(d: Arc<Daemon>) {
     let mut told: HashMap<String, chrono::NaiveDate> = HashMap::new();
+    let mut told_ssh: Vec<String> = vec![];
     let mut tick = tokio::time::interval(Duration::from_secs(30 * 60));
     let mut events = d.events.subscribe();
     loop {
@@ -410,10 +413,43 @@ pub async fn notifier(d: Arc<Daemon>) {
         if config.notify_expiry {
             expiry(&d, &mut told).await;
         }
+        if config.notify_ssh && config.ssh_agent {
+            ssh_outside(&d, &mut told_ssh).await;
+        }
         if config.notify_breaches {
             breaches(&d, config.last_breach_check.as_deref()).await;
         }
     }
+}
+
+/// Ключи в ~/.ssh, которых нет в базе: агент их не отдаёт, и узнать об этом иначе можно только
+/// в настройках. Об одном и том же наборе говорим один раз за запуск службы.
+async fn ssh_outside(d: &Daemon, told: &mut Vec<String>) {
+    let Ok(have) = d.read(|db| Ok(crate::ssh_agent::vault_public_keys(db))) else {
+        return;
+    };
+    let outside = outside_keys(crate::ssh_agent::local_keys(&have));
+    if outside.is_empty() || outside == *told {
+        return;
+    }
+    let body = tr!(
+        "Агент их не отдаёт: {names}. Перенести можно в настройках.",
+        names = outside.join(", ")
+    )
+    .to_string();
+    crate::sync::notify_desktop(tr!("Keywarden: ключи SSH вне базы"), &body).await;
+    *told = outside;
+}
+
+/// Имена файлов ключей, которых нет в базе, по алфавиту.
+fn outside_keys(keys: Vec<keywarden_core::ipc::LocalSshKey>) -> Vec<String> {
+    let mut names: Vec<String> = keys
+        .into_iter()
+        .filter(|k| !k.in_vault)
+        .map(|k| k.path.rsplit('/').next().unwrap_or_default().to_string())
+        .collect();
+    names.sort();
+    names
 }
 
 async fn expiry(d: &Daemon, told: &mut HashMap<String, chrono::NaiveDate>) {
@@ -478,5 +514,27 @@ async fn breaches(d: &Daemon, last: Option<&str>) {
         }
         Ok(_) => {}
         Err(e) => tracing::warn!("проверка утечек по расписанию не удалась: {e:?}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn outside_keys_lists_only_missing_ones_sorted() {
+        let key = |path: &str, in_vault: bool| keywarden_core::ipc::LocalSshKey {
+            path: path.into(),
+            comment: String::new(),
+            fingerprint: String::new(),
+            algorithm: String::new(),
+            in_vault,
+            encrypted: false,
+        };
+        let keys = vec![
+            key("/home/u/.ssh/id_work", false),
+            key("/home/u/.ssh/id_ed25519", true),
+            key("/home/u/.ssh/backup", false),
+        ];
+        assert_eq!(super::outside_keys(keys), ["backup", "id_work"]);
+        assert!(super::outside_keys(vec![key("/home/u/.ssh/a", true)]).is_empty());
     }
 }

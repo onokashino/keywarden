@@ -34,6 +34,7 @@ pub struct Config {
     pub pin_hours: u64,
     pub notify_expiry: bool,
     pub notify_breaches: bool,
+    pub notify_ssh: bool,
     /// когда последний раз проверяли утечки по расписанию (RFC 3339)
     pub last_breach_check: Option<String>,
     /// свои обозреватели блоков поверх стандартных: сеть -> шаблон с {address}
@@ -94,6 +95,7 @@ impl Default for Config {
             pin_hours: 24,
             notify_expiry: true,
             notify_breaches: false,
+            notify_ssh: true,
             last_breach_check: None,
             explorers: Default::default(),
             sync_watch: true,

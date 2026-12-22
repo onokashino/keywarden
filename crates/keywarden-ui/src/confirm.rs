@@ -20,6 +20,9 @@ const CONTEXT: &str = "Confirm";
 pub struct Prompt {
     pub title: String,
     pub text: String,
+    /// зачем программе доступ, с её собственных слов
+    #[serde(default)]
+    pub reason: Option<String>,
     #[serde(default)]
     pub allow_always: bool,
     /// «всегда» на самом деле на N минут (SSH-ключ): так и подписать кнопку
@@ -115,6 +118,21 @@ impl Render for ConfirmView {
                             .text_sm()
                             .child(self.prompt.text.clone()),
                     )
+                    .when_some(self.prompt.reason.clone(), |d, reason| {
+                        d.child(
+                            v_flex()
+                                .px_3()
+                                .py_2()
+                                .gap_1()
+                                .rounded_lg()
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                    tr!("Причина со слов программы, Keywarden её не проверял"),
+                                ))
+                                .child(div().text_sm().child(reason)),
+                        )
+                    })
                     .child(
                         h_flex()
                             .gap_2()
@@ -165,7 +183,35 @@ impl Render for ConfirmView {
     }
 }
 
-pub fn window_options(cx: &App) -> WindowOptions {
+/// Высота окна под текст: строка окна вмещает около 80 знаков.
+fn height(prompt: &Prompt) -> f32 {
+    let lines = |text: &str| -> usize { text.lines().map(|l| l.chars().count() / 80 + 1).sum() };
+    let reason = prompt.reason.as_deref().map_or(0, |r| lines(r) + 2);
+    // 250 хватает на три строки текста без причины
+    250. + 20. * (lines(&prompt.text).saturating_sub(3) + reason) as f32
+}
+
+pub fn window_options(prompt: &Prompt, cx: &App) -> WindowOptions {
     // то же имя слоя, что у лаунчера: правила композитора (тень, размытие) написаны для него
-    crate::ui::overlay_options("keywarden-launcher", 680., 250., cx)
+    crate::ui::overlay_options("keywarden-launcher", 680., height(prompt), cx)
+}
+
+#[cfg(test)]
+mod tests {
+    // не `super::*`: вместе с gpui_kit::* приходит gpui-шный #[test]
+    use super::{Prompt, height};
+
+    #[test]
+    fn window_grows_with_the_text() {
+        let prompt = |text: &str, reason: Option<&str>| Prompt {
+            title: String::new(),
+            text: text.into(),
+            reason: reason.map(str::to_string),
+            allow_always: false,
+            always_minutes: None,
+        };
+        assert_eq!(height(&prompt("a\nb", None)), 250.);
+        assert!(height(&prompt(&"x".repeat(900), None)) > 400.);
+        assert!(height(&prompt("a", Some("зачем"))) > 250.);
+    }
 }

@@ -450,6 +450,15 @@ kw profiles</code></pre>
   <li>In <b>Settings, Keyring</b> press "Move from the current keyring".</li>
   <li>Disable the secrets component of gnome-keyring and restart <code>keywardend</code>. Keywarden never takes the name over by force.</li>
 </ol>
+<p>The confirmation window shows who is asking:</p>
+<ul>
+  <li>For a script (Python, a shell, Node, Perl, Ruby) it shows the command line, and "Allow always" is remembered for that script file only, until the vault locks. Code that does not come from a file (<code>python3 -c</code>, <code>bash -c</code>, stdin) cannot be allowed for good.</li>
+  <li>For a helper that reads the secret for another program (<code>secret-tool</code>, <code>busctl</code>, <code>gdbus</code>) it also shows the program that started it, and "Allow always" covers that pair only.</li>
+  <li>A program can explain why it needs the secret in the <code>KEYWARDEN_REASON</code> environment variable. The window shows this text separately and marks it as not verified.</li>
+</ul>
+<p>An item with the attribute <code>keywarden:confirm = each</code> is confirmed on every read: there is no "Allow always" for it, and it is asked even when confirmations are turned off. The attribute is an ordinary one, so the item is still found by its other attributes, but a program cannot remove it later.</p>
+<pre><code>secret-tool store --label "Reveal key" app mytool keywarden:confirm each</code></pre>
+<p>Everything in the window comes from the asking process itself. It tells you what is going on, but it does not stop a malicious program that runs under your account: such a program can fake its command line.</p>
 
 <h2 id="cli">kw command line</h2>
 <p><code>kw --help</code> and <code>kw &lt;command&gt; --help</code> describe every option. The most used commands:</p>

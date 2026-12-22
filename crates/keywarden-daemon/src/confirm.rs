@@ -17,17 +17,46 @@ pub enum Decision {
 pub struct Prompt {
     pub title: String,
     pub text: String,
+    /// зачем программе секрет, с её собственных слов: окно показывает это отдельно
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// показывать ли кнопку «Разрешить всегда»
     pub allow_always: bool,
     /// «всегда» означает N минут (SSH): так и подписать кнопку
     #[serde(skip_serializing_if = "Option::is_none")]
     pub always_minutes: Option<u32>,
+    /// сколько ещё вопросов ждёт за этим: окно показывает число и «Отказать всем»
+    #[serde(skip_serializing_if = "is_zero")]
+    pub queued: usize,
+}
+
+fn is_zero(n: &usize) -> bool {
+    *n == 0
+}
+
+/// Чем кончился показ окна: ответ, отказ всей очереди или молчание до тайм-аута.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Answer(Decision),
+    DenyAll,
+    TimedOut,
 }
 
 const TIMEOUT: Duration = Duration::from_secs(60);
 
 /// Блокирующий вызов: ждёт ответа пользователя (не дольше минуты, потом отказ).
+/// Служба спрашивает через `gate::ask`: там очередь и слияние одинаковых вопросов.
+#[cfg(test)]
 pub fn ask(command: Option<&[String]>, prompt: &Prompt) -> Decision {
+    match ask_outcome(command, prompt) {
+        Outcome::Answer(decision) => decision,
+        Outcome::DenyAll | Outcome::TimedOut => Decision::Deny,
+    }
+}
+
+/// Показать окно и дождаться ответа. Код выхода окна: 11 всегда, 10 только сейчас,
+/// 12 отказать всей очереди, остальное отказ.
+pub fn ask_outcome(command: Option<&[String]>, prompt: &Prompt) -> Outcome {
     let json = serde_json::to_string(prompt).expect("сериализуется");
     let mut cmd = match command {
         Some([prog, args @ ..]) => {
@@ -46,32 +75,24 @@ pub fn ask(command: Option<&[String]>, prompt: &Prompt) -> Decision {
         .spawn()
         .map_err(|e| tracing::warn!("окно подтверждения не запустилось: {e}"))
     else {
-        return Decision::Deny;
+        return Outcome::Answer(Decision::Deny);
     };
-    match wait(child, TIMEOUT).and_then(|s| s.code()) {
-        Some(11) => Decision::Always,
-        Some(10) => Decision::Once,
-        _ => Decision::Deny,
-    }
-}
-
-/// Окно разблокировки `keywarden-ui --unlock ПРИЧИНА` (просит SSH-агент). Ждёт, пока его
-/// закроют: после разблокировки окно закрывается само. Не дольше двух минут.
-pub fn unlock(reason: &str) {
-    match Command::new(ui_binary())
-        .arg("--unlock")
-        .arg(reason)
-        .spawn()
-    {
-        Ok(child) => {
-            wait(child, Duration::from_secs(120));
-        }
-        Err(e) => tracing::warn!("окно разблокировки не запустилось: {e}"),
+    match wait(child, TIMEOUT) {
+        None => Outcome::TimedOut,
+        Some(status) => match status.code() {
+            Some(11) => Outcome::Answer(Decision::Always),
+            Some(10) => Outcome::Answer(Decision::Once),
+            Some(12) => Outcome::DenyAll,
+            _ => Outcome::Answer(Decision::Deny),
+        },
     }
 }
 
 /// Дождаться выхода процесса; по тайм-ауту он убивается и возвращается None.
-fn wait(mut child: std::process::Child, timeout: Duration) -> Option<std::process::ExitStatus> {
+pub(crate) fn wait(
+    mut child: std::process::Child,
+    timeout: Duration,
+) -> Option<std::process::ExitStatus> {
     let started = std::time::Instant::now();
     loop {
         match child.try_wait() {
@@ -101,13 +122,18 @@ pub fn spawn_detached(cmd: &mut Command) -> std::io::Result<u32> {
 }
 
 pub fn ui_binary() -> PathBuf {
-    std::env::current_exe()
+    let dir = std::env::current_exe()
         .ok()
-        .and_then(|p| {
-            p.parent()
-                .map(|d| d.join(format!("keywarden-ui{}", std::env::consts::EXE_SUFFIX)))
-        })
-        .filter(|p| p.exists())
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()));
+    pick_ui(dir.as_deref())
+}
+
+/// Окна на Qt, если они установлены рядом со службой, иначе прежние; не нашлось ничего: из PATH.
+fn pick_ui(dir: Option<&std::path::Path>) -> PathBuf {
+    ["keywarden-qt", "keywarden-ui"]
+        .iter()
+        .filter_map(|name| Some(dir?.join(format!("{name}{}", std::env::consts::EXE_SUFFIX))))
+        .find(|p| p.exists())
         .unwrap_or_else(|| PathBuf::from("keywarden-ui"))
 }
 
@@ -119,9 +145,26 @@ mod tests {
         Prompt {
             title: "t".into(),
             text: "x".into(),
+            reason: None,
             allow_always: true,
             always_minutes: None,
+            queued: 0,
         }
+    }
+
+    #[test]
+    fn qt_windows_are_preferred_when_installed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = |name: &str| {
+            dir.path()
+                .join(format!("{name}{}", std::env::consts::EXE_SUFFIX))
+        };
+        assert_eq!(pick_ui(Some(dir.path())), PathBuf::from("keywarden-ui"));
+        std::fs::write(exe("keywarden-ui"), "").unwrap();
+        assert_eq!(pick_ui(Some(dir.path())), exe("keywarden-ui"));
+        std::fs::write(exe("keywarden-qt"), "").unwrap();
+        assert_eq!(pick_ui(Some(dir.path())), exe("keywarden-qt"));
+        assert_eq!(pick_ui(None), PathBuf::from("keywarden-ui"));
     }
 
     #[test]
@@ -141,6 +184,7 @@ mod tests {
             ask(Some(&["/нет/такой/программы".to_string()]), &prompt()),
             Decision::Deny
         );
+        assert_eq!(ask_outcome(Some(&sh("12")), &prompt()), Outcome::DenyAll);
     }
 }
 

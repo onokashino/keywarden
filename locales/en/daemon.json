@@ -284,5 +284,21 @@
   "Отдать в стейк {amount} валидатору {vote}": "Stake {amount} with validator {vote}",
   "Стейкинг {coin} с кошелька «{title}»": "{coin} staking from wallet “{title}”",
   "Счёт стейка {stake}: управлять им и выводить с него можете только вы": "Stake account {stake}: only you can manage it and withdraw from it",
-  "Не меньше {amount} получит ДРУГОЙ адрес {to}. Это не адрес этого кошелька: сверьте его по буквам": "At least {amount} goes to ANOTHER address {to}. It is not an address of this wallet: check it letter by letter"
+  "Не меньше {amount} получит ДРУГОЙ адрес {to}. Это не адрес этого кошелька: сверьте его по буквам": "At least {amount} goes to ANOTHER address {to}. It is not an address of this wallet: check it letter by letter",
+  "Команда: {command}": "Command: {command}",
+  "Запущена из: {exe}\n{command}": "Started from: {exe}\n{command}",
+  "после --profile нужно имя профиля": "--profile needs a profile name",
+  "неизвестный параметр: {arg}": "unknown option: {arg}",
+  "keywardend: фоновая служба Keywarden": "keywardend: the Keywarden background service",
+  "Запуск: keywardend [--profile ИМЯ]": "Usage: keywardend [--profile NAME]",
+  "  --profile ИМЯ  отдельная база со своим сокетом и конфигом": "  --profile NAME  a separate vault with its own socket and config",
+  "  -h, --help     показать эту справку": "  -h, --help      show this help",
+  "  -V, --version  показать версию": "  -V, --version   show the version",
+  "не удалось занять сокет {path}; если он занят, служба уже запущена": "could not take the socket {path}; if it is busy, the service is already running",
+  "у записи не указан сервер": "the entry has no server",
+  "{client} читает запись «{title}» через службу Keywarden": "{client} reads the entry \"{title}\" through the Keywarden service",
+  "Доступ к записи": "Access to an entry",
+  "Keywarden: ключи SSH вне базы": "Keywarden: SSH keys outside the vault",
+  "Агент их не отдаёт: {names}. Перенести можно в настройках.": "The agent does not serve them: {names}. Move them in settings.",
+  "ссылка не помещается в QR-код": "the link does not fit into a QR code"
 }

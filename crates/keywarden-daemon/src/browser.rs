@@ -6,7 +6,7 @@
 //! - Пароль выдаётся только странице, адрес которой совпадает с записью (eTLD+1 по PSL), и только
 //!   после разрешения сайта: «всегда» запоминается в записи (`keywarden.browser.allow`).
 
-use crate::confirm::{self, Decision, Prompt};
+use crate::confirm::{Decision, Prompt};
 use crate::state::{Daemon, Reply, model_err};
 use keepass::Database;
 use keepass::db::{CustomDataItem, CustomDataValue, EntryRef, Times, fields};
@@ -20,7 +20,7 @@ use keywarden_ext::protocol::{
 };
 use keywarden_ext::urls::{MATCH_FIELD, Match, site_of, url_matches_with};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 const SERVER_KEY: &str = "keywarden.browser.server_key";
 const CLIENT_PREFIX: &str = "keywarden.browser.client.";
@@ -60,7 +60,7 @@ fn err(code: &str, message: impl Into<String>) -> OuterReply {
 }
 
 impl Daemon {
-    pub async fn browser(&self, message: serde_json::Value) -> serde_json::Value {
+    pub async fn browser(self: &Arc<Self>, message: serde_json::Value) -> serde_json::Value {
         let reply = match serde_json::from_value::<Outer>(message) {
             Ok(Outer::Associate {
                 client_id,
@@ -73,16 +73,12 @@ impl Daemon {
                 message,
             }) => self.encrypted(client_id, nonce, message).await,
             Ok(Outer::OpenUnlock) => {
-                if !self.is_unlocked()
-                    // маленькое окно только для пароля: открыло базу и закрылось, лаунчер тут не нужен
-                    && let Err(e) = confirm::spawn_detached(
-                        std::process::Command::new(confirm::ui_binary())
-                            .arg("--unlock")
-                            .arg(tr!("Браузер просит открыть хранилище")),
-                    )
-                {
-                    tracing::warn!("окно разблокировки не запустилось: {e}");
-                }
+                // браузер ответа не ждёт: окно (одно на всех просящих) открывается в фоне
+                let daemon = self.clone();
+                tokio::spawn(async move {
+                    let reason = tr!("Браузер просит открыть хранилище").to_string();
+                    crate::gate::unlock(&daemon, reason, std::time::Duration::from_secs(120)).await;
+                });
                 OuterReply::Ok
             }
             Ok(Outer::Theme) => {
@@ -126,8 +122,10 @@ impl Daemon {
                 "«{name}» просит доступ к Keywarden. Разрешайте, только если вы сами только что нажали «Подключить» в расширении.",
                 name = name
             ),
+            reason: None,
             allow_always: false,
             always_minutes: None,
+            queued: 0,
         };
         if self.ask(prompt).await == Decision::Deny {
             return err("denied", tr!("пользователь отказал в подключении"));
@@ -442,8 +440,10 @@ impl Daemon {
                                 &stored.username
                             }
                         ),
+                        reason: None,
                         allow_always: false,
                         always_minutes: None,
+                        queued: 0,
                     };
                     if self.ask(prompt).await == Decision::Deny {
                         return Err(Response::error(
@@ -575,8 +575,10 @@ impl Daemon {
                     },
                     site = site
                 ),
+                reason: None,
                 allow_always: true,
                 always_minutes: None,
+                queued: 0,
             };
             match self.ask(prompt).await {
                 Decision::Deny => {
@@ -641,8 +643,10 @@ impl Daemon {
                     tr!("Сайт {site} просит личные данные", site = site)
                 },
                 text: tr!("Заполнить «{title}» на {site}?", title = title, site = site),
+                reason: None,
                 allow_always: true,
                 always_minutes: None,
+                queued: 0,
             };
             match self.ask(prompt).await {
                 Decision::Deny => {
@@ -709,8 +713,10 @@ impl Daemon {
                     tr!(" для «{username}»", username = username)
                 }
             ),
+            reason: None,
             allow_always: false,
             always_minutes: None,
+            queued: 0,
         };
         if self.ask(prompt).await == Decision::Deny {
             return Err(Response::error(
@@ -756,9 +762,7 @@ impl Daemon {
 
     async fn ask(&self, prompt: Prompt) -> Decision {
         let cmd = self.config().confirm_command;
-        tokio::task::spawn_blocking(move || confirm::ask(cmd.as_deref(), &prompt))
-            .await
-            .unwrap_or(Decision::Deny)
+        self.gate.ask(cmd, prompt, true).await
     }
 }
 

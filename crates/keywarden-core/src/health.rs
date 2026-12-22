@@ -174,6 +174,12 @@ pub struct Report {
     pub items: Vec<Item>,
 }
 
+/// Оценка пароля от 0 (угадывается сразу) до 4 (стойкий), как в отчёте о паролях.
+/// `hints`: слова, которые нельзя считать случайными (логин, название записи).
+pub fn strength(password: &str, hints: &[&str]) -> u8 {
+    u8::from(zxcvbn::zxcvbn(password, hints).score())
+}
+
 pub fn excluded(e: &EntryRef<'_>) -> bool {
     !e.quality_check
         || e.custom_data
@@ -407,6 +413,14 @@ pub fn hibp_parse(body: &str, wanted: &[(String, String)], out: &mut HashMap<Str
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn strength_scores_and_hints() {
+        assert_eq!(strength("123456", &[]), 0);
+        assert_eq!(strength("correct horse battery staple long phrase", &[]), 4);
+        // пароль из собственного логина слабее такого же по длине случайного
+        assert!(strength("ivanpetrov2024", &["ivanpetrov"]) < strength("q8Zr!v2LmP#x9t", &[]));
+    }
     use crate::model::{EntryPatch, FieldSet, create_entry};
 
     fn add(db: &mut Database, title: &str, pw: &str) -> String {

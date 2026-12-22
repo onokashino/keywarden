@@ -210,6 +210,42 @@ fn t_passkey() -> Vec<FieldSpec> {
     ]
 }
 
+/// Тип записи для окна: подпись и поля шаблона на языке службы.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct KindTemplate {
+    pub kind: EntryKind,
+    pub label: String,
+    pub fields: Vec<TemplateField>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct TemplateField {
+    pub name: String,
+    pub label: String,
+    pub protected: bool,
+    pub hint: String,
+}
+
+pub fn templates() -> Vec<KindTemplate> {
+    EntryKind::ALL
+        .iter()
+        .map(|kind| KindTemplate {
+            kind: *kind,
+            label: kind.label().to_string(),
+            fields: kind
+                .template()
+                .iter()
+                .map(|spec| TemplateField {
+                    name: spec.name.to_string(),
+                    label: spec.label.to_string(),
+                    protected: spec.protected,
+                    hint: spec.hint.to_string(),
+                })
+                .collect(),
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct FieldSpec {
     pub name: &'static str,
@@ -350,11 +386,20 @@ pub struct EntryPatch {
     #[serde(default)]
     pub remove: Vec<String>,
     /// срок действия: `Some(Some("2027-01-31"))` задать, `Some(None)` снять, `None` не трогать
-    #[serde(default)]
+    #[serde(default, deserialize_with = "present")]
     pub expires: Option<Option<String>>,
     /// автоввод: `None` не трогать
     #[serde(default)]
     pub autotype: Option<AutotypeView>,
+}
+
+/// Поле есть в запросе, пусть и с null: без этого `"expires": null` читался бы как «не трогать».
+fn present<'de, D, T>(deserializer: D) -> std::result::Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(deserializer).map(Some)
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

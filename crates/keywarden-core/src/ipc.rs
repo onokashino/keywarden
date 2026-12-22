@@ -240,6 +240,45 @@ pub enum Request {
     },
     /// Все теги с числом записей
     Tags,
+    /// Скрытие окон приложения `app` от записи экрана; `set`: включить или выключить.
+    /// `niri`: окно работает в сессии niri (служба сама этого может не видеть)
+    Capture {
+        app: String,
+        #[serde(default)]
+        set: Option<bool>,
+        #[serde(default)]
+        niri: bool,
+    },
+    /// Агент SSH для всех программ сессии (SSH_AUTH_SOCK); `set`: прописать или убрать
+    SshSetup {
+        #[serde(default)]
+        set: Option<bool>,
+    },
+    /// Доступ программ к связке ключей: кому выдано «всегда» и журнал; `revoke`: отозвать
+    KeyringAccess {
+        #[serde(default)]
+        revoke: Option<String>,
+    },
+    /// Оценить пароль, который человек вводит в редакторе (0..=4)
+    Strength {
+        password: Secret,
+        /// слова из записи, которые делают пароль угадываемым: логин, название
+        #[serde(default)]
+        hints: Vec<String>,
+    },
+    /// Кто сейчас ждёт разблокировки базы: причины для окна разблокировки
+    UnlockWaiters,
+    /// Открыть терминал с ssh к серверу записи «Ключ SSH» (лаунчер)
+    SshConnect {
+        id: String,
+    },
+    /// Запуск службы при входе в систему; `set`: включить или выключить
+    Autostart {
+        #[serde(default)]
+        set: Option<bool>,
+    },
+    /// Типы записей с подписями и полями: окно берёт их у службы, а не хранит свою копию
+    Templates,
     /// Мастер 2FA: что получится из введённого (секрет, otpauth://, KeeOtp), без сохранения
     OtpPreview {
         input: Secret,
@@ -268,6 +307,10 @@ pub enum Request {
     },
     /// Ссылка otpauth:// записи для QR-кода (перенос на телефон); содержит секрет
     OtpUri {
+        id: String,
+    },
+    /// QR-код той же ссылки для окна: сторона и клетки строкой из 0 и 1; содержит секрет
+    OtpQr {
         id: String,
     },
     /// Распознать QR-код: из картинки по пути или из буфера обмена (скриншот области)
@@ -688,6 +731,18 @@ pub struct SshHost {
     pub knock_first: bool,
 }
 
+/// Строка журнала доступа к связке ключей. Секретов в ней нет: только кто, что и чем кончилось.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AccessRecord {
+    /// «14:03»
+    pub when: String,
+    pub program: String,
+    /// названия записей через запятую
+    pub what: String,
+    /// allowed, always (было разрешено раньше), denied
+    pub outcome: String,
+}
+
 /// Настройки этого компьютера: не в базе, а в конфиге демона.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
@@ -706,6 +761,8 @@ pub struct Prefs {
     pub notify_expiry: bool,
     /// раз в неделю проверять пароли в Have I Been Pwned и уведомлять о новых утечках
     pub notify_breaches: bool,
+    /// уведомлять о ключах в ~/.ssh, которых нет в базе (агент их не отдаёт)
+    pub notify_ssh: bool,
     /// обозреватели блоков: сеть (btc, eth…) -> шаблон ссылки с {address}
     pub explorers: std::collections::BTreeMap<String, String>,
     /// следить за файлом базы и сразу сливать изменения от Syncthing, Nextcloud, Dropbox
@@ -750,6 +807,7 @@ impl Default for Prefs {
             pin_hours: 24,
             notify_expiry: true,
             notify_breaches: false,
+            notify_ssh: true,
             explorers: crate::wallet::default_explorers(),
             sync_watch: true,
             sync_guard: true,
@@ -857,9 +915,18 @@ impl Request {
             Self::MoveEntry { .. } => "move_entry",
             Self::MoveGroup { .. } => "move_group",
             Self::Tags => "tags",
+            Self::Templates => "templates",
+            Self::Autostart { .. } => "autostart",
+            Self::SshConnect { .. } => "ssh_connect",
+            Self::UnlockWaiters => "unlock_waiters",
+            Self::Strength { .. } => "strength",
+            Self::Capture { .. } => "capture",
+            Self::SshSetup { .. } => "ssh_setup",
+            Self::KeyringAccess { .. } => "keyring_access",
             Self::OtpPreview { .. } => "otp_preview",
             Self::SetOtp { .. } => "set_otp",
             Self::OtpUri { .. } => "otp_uri",
+            Self::OtpQr { .. } => "otp_qr",
             Self::OtpMove { .. } => "otp_move",
             Self::OtpDetach { .. } => "otp_detach",
             Self::OtpScan { .. } => "otp_scan",
@@ -996,12 +1063,44 @@ pub enum Response {
     Tags {
         tags: Vec<(String, usize)>,
     },
+    Templates {
+        kinds: Vec<crate::model::KindTemplate>,
+    },
+    Autostart {
+        enabled: bool,
+    },
+    UnlockWaiters {
+        reasons: Vec<String>,
+    },
+    Strength {
+        score: u8,
+    },
+    Capture {
+        enabled: bool,
+        /// может ли система скрыть окна вообще
+        supported: bool,
+        hint: String,
+    },
+    SshSetup {
+        /// off, active, relogin (заработает после перезахода) или overridden (занято другим агентом)
+        state: String,
+        /// чей агент прописан вместо нашего
+        other: Option<String>,
+    },
+    KeyringAccess {
+        trusted: Vec<String>,
+        journal: Vec<AccessRecord>,
+    },
     OtpPreview {
         uri: Secret,
         code: Code,
     },
     OtpUri {
         uri: Secret,
+    },
+    OtpQr {
+        size: usize,
+        cells: Secret,
     },
     OtpScanned {
         text: Secret,
@@ -1227,6 +1326,46 @@ pub fn daemon_socket() -> PathBuf {
     endpoint("daemon")
 }
 
+/// Запустить демон базы: в Linux через systemd (keywardend@ИМЯ), иначе напрямую рядом с окном;
+/// ждёт ответа до 3 с.
+pub fn start_daemon(profile: &str) -> Result<(), String> {
+    if Client::connect_to(Some(profile)).is_ok() {
+        return Ok(());
+    }
+    let via_systemd = cfg!(target_os = "linux")
+        && std::process::Command::new("systemctl")
+            .args(["--user", "start", &format!("keywardend@{profile}.service")])
+            .status()
+            .is_ok_and(|s| s.success());
+    if !via_systemd {
+        let name = format!("keywardend{}", std::env::consts::EXE_SUFFIX);
+        let bin = std::env::current_exe()
+            .ok()
+            .and_then(|p| p.parent().map(|d| d.join(&name)))
+            .filter(|p| p.exists())
+            .unwrap_or_else(|| name.into());
+        let mut cmd = std::process::Command::new(bin);
+        cmd.args(["--profile", profile])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        #[cfg(windows)]
+        {
+            // без окна консоли
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        cmd.spawn()
+            .map_err(|e| crate::tr!("keywardend не запустился: {e}", e = e))?;
+    }
+    for _ in 0..30 {
+        if Client::connect_to(Some(profile)).is_ok() {
+            return Ok(());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    Err(crate::tr!("демон базы не ответил").into())
+}
+
 /// Синхронный клиент. Одно соединение можно использовать для нескольких запросов.
 pub struct Client {
     reader: BufReader<Conn>,
@@ -1300,6 +1439,21 @@ mod tests {
         );
         let r: Request = serde_json::from_str(r#"{"cmd":"search","query":"git"}"#).unwrap();
         assert!(matches!(r, Request::Search { limit: 50, .. }));
+        let t = serde_json::to_value(Response::Templates {
+            kinds: crate::model::templates(),
+        })
+        .unwrap();
+        assert_eq!(t["kind"], "templates");
+        assert_eq!(t["kinds"][0]["kind"], "login");
+        assert_eq!(t["kinds"][0]["fields"][1]["name"], "Password");
+        assert_eq!(t["kinds"][0]["fields"][1]["protected"], true);
+        let patch = |json: &str| serde_json::from_str::<EntryPatch>(json).unwrap().expires;
+        assert_eq!(patch(r#"{}"#), None);
+        assert_eq!(patch(r#"{"expires":null}"#), Some(None));
+        assert_eq!(
+            patch(r#"{"expires":"2027-01-31"}"#),
+            Some(Some("2027-01-31".into()))
+        );
         let e = serde_json::to_string(&Response::Event(Event::Locked)).unwrap();
         assert_eq!(e, r#"{"kind":"event","event":"locked"}"#);
     }

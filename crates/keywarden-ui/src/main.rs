@@ -54,7 +54,7 @@ fn main() {
         args.get(i + 1)
             .and_then(|j| serde_json::from_str::<confirm::Prompt>(j).ok())
             .unwrap_or_else(|| {
-                eprintln!("--confirm ждёт JSON {{\"title\",\"text\",\"allow_always\"}}");
+                eprintln!("--confirm ждёт JSON {{\"title\",\"text\",\"reason\",\"allow_always\"}}");
                 std::process::exit(2)
             })
     });
@@ -72,7 +72,7 @@ fn main() {
         editor::bind_keys(cx);
         let hidden = keywarden_core::capture::enabled("keywarden");
         if let Some(prompt) = confirm {
-            cx.open_window(confirm::window_options(cx), |window, cx| {
+            cx.open_window(confirm::window_options(&prompt, cx), |window, cx| {
                 ui::hide_from_capture(window, hidden);
                 cx.new(|cx| confirm::ConfirmView::new(prompt, cx))
             })

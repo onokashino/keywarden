@@ -22,12 +22,25 @@ pub enum Support {
     None,
 }
 
+/// Окно сообщило, что сессия идёт в niri. У службы, запущенной systemd, переменной
+/// `NIRI_SOCKET` может не быть, а правило в конфиг композитора пишет именно она.
+static NIRI_SESSION: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn assume_niri() {
+    NIRI_SESSION.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+fn in_niri() -> bool {
+    std::env::var_os("NIRI_SOCKET").is_some()
+        || NIRI_SESSION.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn support() -> Support {
     if cfg!(windows) {
         Support::Full
     } else if cfg!(target_os = "macos") {
         Support::Partial
-    } else if std::env::var_os("NIRI_SOCKET").is_some() && niri_dir().is_some() {
+    } else if in_niri() && niri_dir().is_some() {
         Support::Compositor
     } else {
         Support::None

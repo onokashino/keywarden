@@ -4,6 +4,7 @@
 #[macro_use]
 extern crate keywarden_core;
 
+mod access;
 mod api;
 mod autolock;
 mod autotype;
@@ -13,6 +14,7 @@ mod config;
 mod confirm;
 mod evm_sign;
 mod favicon;
+mod gate;
 mod health;
 mod lan;
 mod local;
@@ -20,6 +22,8 @@ mod maintenance;
 mod message_sign;
 mod otp;
 mod prefs;
+#[cfg(target_os = "linux")]
+mod requester;
 #[cfg(target_os = "linux")]
 mod secret_service;
 mod sol_sign;
@@ -42,8 +46,62 @@ use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 /// Больше строки запроса не бывает (вложения идут в base64; KeePassXC сам ограничивает их размер).
 const MAX_LINE: usize = 64 << 20;
 
+/// Что просит командная строка.
+#[derive(Debug, PartialEq)]
+enum Cli {
+    Run { profile: Option<String> },
+    Help,
+    Version,
+}
+
+fn parse_args(args: &[String]) -> std::result::Result<Cli, String> {
+    let mut profile = None;
+    let mut rest = args.iter();
+    while let Some(arg) = rest.next() {
+        match arg.as_str() {
+            "-h" | "--help" => return Ok(Cli::Help),
+            "-V" | "--version" => return Ok(Cli::Version),
+            "--profile" => match rest.next() {
+                Some(name) => profile = Some(name.clone()),
+                None => return Err(tr!("после --profile нужно имя профиля").into()),
+            },
+            other => return Err(tr!("неизвестный параметр: {arg}", arg = other)),
+        }
+    }
+    Ok(Cli::Run { profile })
+}
+
+fn usage() -> String {
+    [
+        tr!("keywardend: фоновая служба Keywarden"),
+        "",
+        tr!("Запуск: keywardend [--profile ИМЯ]"),
+        "",
+        tr!("  --profile ИМЯ  отдельная база со своим сокетом и конфигом"),
+        tr!("  -h, --help     показать эту справку"),
+        tr!("  -V, --version  показать версию"),
+    ]
+    .join("\n")
+}
+
 #[tokio::main]
 async fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let profile = match parse_args(&args) {
+        Ok(Cli::Run { profile }) => profile,
+        Ok(Cli::Help) => {
+            println!("{}", usage());
+            return Ok(());
+        }
+        Ok(Cli::Version) => {
+            println!("keywardend {}", env!("CARGO_PKG_VERSION"));
+            return Ok(());
+        }
+        Err(message) => {
+            eprintln!("keywardend: {message}\n\n{}", usage());
+            std::process::exit(2);
+        }
+    };
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
@@ -54,11 +112,9 @@ async fn main() -> Result<()> {
     harden_process()?;
 
     // --profile ИМЯ: отдельная база со своим сокетом и конфигом (keywardend@ИМЯ.service)
-    let args: Vec<String> = std::env::args().collect();
-    if let Some(i) = args.iter().position(|a| a == "--profile") {
-        let name = args.get(i + 1).map(String::as_str);
-        ipc::set_profile(name).map_err(|e| anyhow::anyhow!(e))?;
-        tracing::info!("профиль {}", name.unwrap_or("default"));
+    if let Some(name) = &profile {
+        ipc::set_profile(Some(name)).map_err(|e| anyhow::anyhow!(e))?;
+        tracing::info!("профиль {name}");
     }
 
     let config_path = config::path();
@@ -70,8 +126,12 @@ async fn main() -> Result<()> {
     keywarden_core::platform::create_private_dir(&dir)
         .with_context(|| format!("create {}", dir.display()))?;
     let sock = ipc::daemon_socket();
-    let listener =
-        local::Listener::bind(&sock).with_context(|| format!("bind {}", sock.display()))?;
+    let listener = local::Listener::bind(&sock).with_context(|| {
+        tr!(
+            "не удалось занять сокет {path}; если он занят, служба уже запущена",
+            path = sock.display()
+        )
+    })?;
     tracing::info!(socket = %sock.display(), "слушаю");
 
     tokio::spawn(daemon.clone().saver());
@@ -94,8 +154,8 @@ async fn main() -> Result<()> {
     loop {
         tokio::select! {
             accepted = listener.accept() => {
-                let stream = accepted?;
-                tokio::spawn(serve(daemon.clone(), stream));
+                let (stream, pid) = accepted?;
+                tokio::spawn(serve(daemon.clone(), stream, pid));
             }
             _ = &mut stop => break,
         }
@@ -197,7 +257,7 @@ fn harden_process() -> Result<()> {
     Ok(())
 }
 
-async fn serve(d: Arc<Daemon>, stream: impl local::Stream) {
+async fn serve(d: Arc<Daemon>, stream: impl local::Stream, pid: Option<u32>) {
     let (rd, mut wr) = tokio::io::split(stream);
     let mut rd = BufReader::new(rd);
     let mut line = String::new();
@@ -228,7 +288,11 @@ async fn serve(d: Arc<Daemon>, stream: impl local::Stream) {
         tracing::debug!(cmd = req.name(), "запрос");
         let subscribe = matches!(req, Request::Subscribe);
         let mut events = d.events.subscribe();
-        let resp = d.handle(req).await;
+        // запись с пометкой «спрашивать каждый раз» не отдаётся без окна и через сокет
+        let resp = match d.guard_each(&req, pid).await {
+            Some(denied) => denied,
+            None => d.handle(req).await,
+        };
         if write(&mut wr, &resp).await.is_err() {
             return;
         }
@@ -250,4 +314,31 @@ async fn write(
     let mut out = serde_json::to_string(resp).expect("Response сериализуется");
     out.push('\n');
     wr.write_all(out.as_bytes()).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> std::result::Result<Cli, String> {
+        let args: Vec<String> = line.split_whitespace().map(str::to_string).collect();
+        parse_args(&args)
+    }
+
+    #[test]
+    fn command_line() {
+        assert_eq!(parse(""), Ok(Cli::Run { profile: None }));
+        assert_eq!(
+            parse("--profile work"),
+            Ok(Cli::Run {
+                profile: Some("work".into())
+            })
+        );
+        assert_eq!(parse("--help"), Ok(Cli::Help));
+        assert_eq!(parse("--profile work -h"), Ok(Cli::Help));
+        assert_eq!(parse("-V"), Ok(Cli::Version));
+        assert!(parse("--profile").is_err());
+        assert!(parse("--nope").is_err());
+        assert!(parse("start").is_err());
+    }
 }

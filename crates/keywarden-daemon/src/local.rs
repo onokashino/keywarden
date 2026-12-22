@@ -27,6 +27,10 @@ mod unix {
 
     impl Listener {
         pub fn bind(path: &Path) -> io::Result<Self> {
+            // на сокете отвечают: служба уже работает, отбирать у неё сокет нельзя
+            if std::os::unix::net::UnixStream::connect(path).is_ok() {
+                return Err(io::ErrorKind::AddrInUse.into());
+            }
             let _ = std::fs::remove_file(path);
             let inner = UnixListener::bind(path)?;
             keywarden_core::platform::restrict_to_owner(path)?;
@@ -37,12 +41,16 @@ mod unix {
             })
         }
 
-        /// Следующий клиент того же пользователя; чужие закрываются молча (с записью в журнал).
-        pub async fn accept(&self) -> io::Result<UnixStream> {
+        /// Следующий клиент того же пользователя и его PID; чужие закрываются молча
+        /// (с записью в журнал).
+        pub async fn accept(&self) -> io::Result<(UnixStream, Option<u32>)> {
             loop {
                 let (s, _) = self.inner.accept().await?;
                 match s.peer_cred() {
-                    Ok(c) if c.uid() == self.uid => return Ok(s),
+                    Ok(c) if c.uid() == self.uid => {
+                        let pid = c.pid().and_then(|pid| u32::try_from(pid).ok());
+                        return Ok((s, pid));
+                    }
                     other => tracing::warn!(?other, "отклонён клиент с чужим uid"),
                 }
             }
@@ -84,7 +92,7 @@ mod windows {
             })
         }
 
-        pub async fn accept(&self) -> io::Result<NamedPipeServer> {
+        pub async fn accept(&self) -> io::Result<(NamedPipeServer, Option<u32>)> {
             loop {
                 let mut next = self.next.lock().await;
                 next.connect().await?;
@@ -99,7 +107,7 @@ mod windows {
                     GetNamedPipeClientProcessId(conn.as_raw_handle() as HANDLE, &mut pid)
                 } != 0;
                 if ok && same_user_pid(pid) {
-                    return Ok(conn);
+                    return Ok((conn, Some(pid)));
                 }
                 tracing::warn!(pid, "отклонён клиент другого пользователя");
             }

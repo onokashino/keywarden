@@ -81,12 +81,12 @@ pub async fn serve(daemon: Arc<Daemon>) {
         Ok(l) => l,
         Err(e) => return tracing::error!("API: bind {}: {e}", path.display()),
     };
-    while let Ok(stream) = listener.accept().await {
-        tokio::spawn(connection(daemon.clone(), stream));
+    while let Ok((stream, pid)) = listener.accept().await {
+        tokio::spawn(connection(daemon.clone(), stream, pid));
     }
 }
 
-async fn connection(daemon: Arc<Daemon>, stream: impl crate::local::Stream) {
+async fn connection(daemon: Arc<Daemon>, stream: impl crate::local::Stream, pid: Option<u32>) {
     let (rd, mut wr) = tokio::io::split(stream);
     let mut rd = BufReader::new(rd);
     let mut line = String::new();
@@ -97,7 +97,7 @@ async fn connection(daemon: Arc<Daemon>, stream: impl crate::local::Stream) {
             Ok(_) => {}
         }
         let reply = match serde_json::from_str::<ApiRequest>(&line) {
-            Ok(req) => handle(&daemon, req).await,
+            Ok(req) => handle(&daemon, req, pid).await,
             Err(e) => error(tr!("неверный запрос: {e}", e = e)),
         };
         let mut out = serde_json::to_string(&reply).expect("сериализуется");
@@ -108,7 +108,7 @@ async fn connection(daemon: Arc<Daemon>, stream: impl crate::local::Stream) {
     }
 }
 
-pub async fn handle(daemon: &Arc<Daemon>, req: ApiRequest) -> ApiReply {
+pub async fn handle(daemon: &Arc<Daemon>, req: ApiRequest, pid: Option<u32>) -> ApiReply {
     let err_of = |r: Response| match r {
         Response::Error {
             code: ErrorCode::Locked,
@@ -158,13 +158,15 @@ pub async fn handle(daemon: &Arc<Daemon>, req: ApiRequest) -> ApiReply {
                     kind = kind.label()
                 ));
             };
-            match daemon
-                .handle(Request::Copy {
-                    id,
-                    field: field.into(),
-                })
-                .await
-            {
+            let copy = Request::Copy {
+                id,
+                field: field.into(),
+            };
+            // запись с пометкой «спрашивать каждый раз» и здесь отдаётся только после окна
+            if let Some(denied) = daemon.guard_each(&copy, pid).await {
+                return err_of(denied);
+            }
+            match daemon.handle(copy).await {
                 Response::Ok => ApiReply::Ok { ok: true },
                 other => err_of(other),
             }
@@ -236,6 +238,7 @@ mod tests {
             ApiRequest::List {
                 query: String::new(),
             },
+            None,
         )
         .await;
         assert!(matches!(r, ApiReply::Error { ref error, .. } if error == "база заблокирована"));
@@ -263,6 +266,7 @@ mod tests {
             ApiRequest::List {
                 query: "почта".into(),
             },
+            None,
         )
         .await;
         let json = serde_json::to_string(&r).unwrap();
@@ -273,7 +277,8 @@ mod tests {
         assert!(!json.contains("top-secret-value"));
 
         // копирование: без Wayland ошибка, но и в ней нет значения
-        let r = serde_json::to_string(&handle(&d, ApiRequest::SecretCopy { id }).await).unwrap();
+        let r =
+            serde_json::to_string(&handle(&d, ApiRequest::SecretCopy { id }, None).await).unwrap();
         assert!(!r.contains("top-secret-value"), "{r}");
         assert_eq!(primary_field(EntryKind::Passkey), None);
     }

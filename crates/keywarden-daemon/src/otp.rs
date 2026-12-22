@@ -229,6 +229,23 @@ impl Daemon {
         })
     }
 
+    pub(crate) fn otp_qr(&self, id: String) -> Reply<Response> {
+        let Response::OtpUri { uri } = self.otp_uri(id)? else {
+            unreachable!("otp_uri отвечает только ссылкой");
+        };
+        let (size, cells) = keywarden_core::totp::qr_matrix(uri.expose()).ok_or_else(|| {
+            Response::error(ErrorCode::Internal, tr!("ссылка не помещается в QR-код"))
+        })?;
+        let cells: String = cells
+            .iter()
+            .map(|dark| if *dark { '1' } else { '0' })
+            .collect();
+        Ok(Response::OtpQr {
+            size,
+            cells: Secret::new(cells),
+        })
+    }
+
     pub(crate) async fn otp_scan(&self, path: Option<String>) -> Reply<Response> {
         let text = blocking(move || -> Result<String, String> {
             match path {
@@ -333,6 +350,27 @@ mod tests {
         set_code(code_only.clone(), "JBSWY3DPEHPK3PXP").await;
         let has_code = |id: &str| d.handle(Request::Totp { id: id.to_string() });
         assert!(matches!(has_code(&account).await, Response::Error { .. }));
+
+        // QR-код для окна: квадрат из 0 и 1 у записи с кодом, ошибка у записи без него
+        match d
+            .handle(Request::OtpQr {
+                id: code_only.clone(),
+            })
+            .await
+        {
+            Response::OtpQr { size, cells } => {
+                assert!(size >= 21);
+                assert_eq!(cells.expose().len(), size * size);
+                assert!(cells.expose().bytes().all(|c| c == b'0' || c == b'1'));
+            }
+            r => panic!("{r:?}"),
+        }
+        let none = d
+            .handle(Request::OtpQr {
+                id: account.clone(),
+            })
+            .await;
+        assert!(matches!(none, Response::Error { .. }), "{none:?}");
 
         // код переезжает в запись с паролем; запись, где был только он, уходит
         let r = d

@@ -256,14 +256,13 @@ impl Daemon {
                 title = title
             ),
             text,
+            reason: None,
             allow_always: false,
             always_minutes: None,
+            queued: 0,
         };
         let command = self.config().confirm_command;
-        let decision =
-            tokio::task::spawn_blocking(move || crate::confirm::ask(command.as_deref(), &prompt))
-                .await
-                .unwrap_or(Decision::Deny);
+        let decision = self.gate.ask(command, prompt, false).await;
         if decision == Decision::Deny {
             tracing::info!("кошелёк «{title}»: отправка отклонена пользователем");
             return Err(invalid(tr!("Отправка отклонена")));

@@ -4,9 +4,11 @@
 //!
 //! Приложениям видна только папка `secret_service_group` базы. Чтение секрета приложением
 //! подтверждается окном Keywarden (`secret_service_confirm`), «всегда» действует до блокировки.
+//! Запись с атрибутом `keywarden:confirm = each` подтверждается при каждом чтении.
 //! Сессии: plain и dh-ietf1024-sha256-aes128-cbc-pkcs7 (её выбирает libsecret).
 
 use crate::confirm::{Decision, Prompt as Ask};
+use crate::requester::Requester;
 use crate::state::Daemon;
 use keywarden_core::ipc::Event;
 use keywarden_core::secrets::{self, SessionKey};
@@ -36,8 +38,6 @@ struct Shared {
     confirm: bool,
     sessions: Mutex<HashMap<String, Option<SessionKey>>>,
     next: AtomicU64,
-    /// приложения, которым разрешено «всегда»: (номер разблокировки, путь к программе)
-    trusted: Mutex<HashSet<(u64, String)>>,
     /// зарегистрированные на шине элементы (uuid)
     registered: Mutex<HashSet<String>>,
 }
@@ -48,6 +48,37 @@ fn path(p: &str) -> OwnedObjectPath {
 
 fn item_path(id: &str) -> OwnedObjectPath {
     path(&format!("{COLLECTION}/{}", id.replace('-', "")))
+}
+
+/// Текст окна: кто просит, что именно и как он запущен.
+fn prompt_text(client: &Requester, labels: &[String]) -> String {
+    let mut text = tr!(
+        "{client} просит {what}:\n{labels}",
+        client = if client.exe.is_empty() {
+            tr!("Неизвестная программа").to_string()
+        } else {
+            client.exe.clone()
+        },
+        what = if labels.len() == 1 {
+            tr!("секрет")
+        } else {
+            tr!("секреты")
+        },
+        labels = labels.join(", ")
+    );
+    if let Some(command) = &client.command {
+        text.push_str("\n\n");
+        text.push_str(&tr!("Команда: {command}", command = command));
+    }
+    if let Some((exe, command)) = &client.parent {
+        text.push('\n');
+        text.push_str(&tr!(
+            "Запущена из: {exe}\n{command}",
+            exe = exe,
+            command = command
+        ));
+    }
+    text
 }
 
 fn failed(m: impl Into<String>) -> fdo::Error {
@@ -112,23 +143,12 @@ impl Shared {
         if self.daemon.is_unlocked() {
             return Ok(());
         }
-        let mut rx = self.daemon.events.subscribe();
-        // не главное окно целиком, а окно пароля: программа ждёт только разблокировки
-        let _ = crate::confirm::spawn_detached(
-            std::process::Command::new(crate::confirm::ui_binary())
-                .arg("--unlock")
-                .arg(tr!("Программа просит пароль из связки ключей")),
-        );
-        let wait = async {
-            loop {
-                match rx.recv().await {
-                    Ok(Event::Unlocked) => return,
-                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
-                    _ => {}
-                }
-            }
-        };
-        let _ = tokio::time::timeout(UNLOCK_WAIT, wait).await;
+        crate::gate::unlock(
+            &self.daemon,
+            tr!("Программа просит пароль из связки ключей").into(),
+            UNLOCK_WAIT,
+        )
+        .await;
         if self.daemon.is_unlocked() {
             Ok(())
         } else {
@@ -138,77 +158,73 @@ impl Shared {
         }
     }
 
-    /// Кто спрашивает: путь к программе по PID отправителя.
-    async fn client(&self, conn: &Connection, hdr: &Header<'_>) -> String {
+    /// Кто спрашивает: процесс отправителя по его PID.
+    async fn client(&self, conn: &Connection, hdr: &Header<'_>) -> Requester {
         let Some(sender) = hdr.sender() else {
-            return String::new();
+            return Requester::default();
         };
         let Ok(dbus) = fdo::DBusProxy::new(conn).await else {
-            return String::new();
+            return Requester::default();
         };
         match dbus
             .get_connection_unix_process_id(sender.clone().into())
             .await
         {
-            Ok(pid) => std::fs::read_link(format!("/proc/{pid}/exe"))
-                .map(|p| p.display().to_string())
-                .unwrap_or_else(|_| format!("PID {pid}")),
-            Err(_) => sender.to_string(),
+            Ok(pid) => crate::requester::describe(pid),
+            Err(_) => Requester::default(),
         }
     }
 
-    /// Подтверждение выдачи секретов приложению.
+    /// Подтверждение выдачи секретов приложению. `each`: среди записей есть помеченная
+    /// «спрашивать каждый раз», для неё нет ни «всегда», ни отключения подтверждений.
     async fn allow(
         &self,
         conn: &Connection,
         hdr: &Header<'_>,
         labels: &[String],
+        each: bool,
     ) -> fdo::Result<()> {
-        if !self.confirm {
+        if !self.confirm && !each {
             return Ok(());
         }
         let client = self.client(conn, hdr).await;
         let epoch = self.daemon.unlocked_epoch().unwrap_or(0);
-        if self
-            .trusted
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(&(epoch, client.clone()))
+        let trust = client.trust.clone().filter(|_| !each);
+        let program = if client.exe.is_empty() {
+            tr!("Неизвестная программа").to_string()
+        } else {
+            client.exe.clone()
+        };
+        let what = labels.join(", ");
+        if let Some(key) = &trust
+            && self.daemon.access.is_trusted(epoch, key)
         {
+            self.daemon.access.record(&program, &what, "always");
             return Ok(());
         }
         let prompt = Ask {
             title: tr!("Доступ к связке ключей").into(),
-            text: tr!(
-                "{client} просит {what}:\n{labels}",
-                client = if client.is_empty() {
-                    tr!("Неизвестная программа").to_string()
-                } else {
-                    client.clone()
-                },
-                what = if labels.len() == 1 {
-                    tr!("секрет")
-                } else {
-                    tr!("секреты")
-                },
-                labels = labels.join(", ")
-            ),
-            allow_always: true,
+            text: prompt_text(&client, labels),
+            reason: client.reason,
+            allow_always: trust.is_some(),
             always_minutes: None,
+            queued: 0,
         };
         let cmd = self.daemon.config().confirm_command;
-        let decision =
-            tokio::task::spawn_blocking(move || crate::confirm::ask(cmd.as_deref(), &prompt))
-                .await
-                .unwrap_or(Decision::Deny);
+        let decision = self.daemon.gate.ask(cmd, prompt, true).await;
+        let outcome = if decision == Decision::Deny {
+            "denied"
+        } else {
+            "allowed"
+        };
+        self.daemon.access.record(&program, &what, outcome);
         match decision {
             Decision::Deny => Err(fdo::Error::AccessDenied(tr!("доступ не разрешён").into())),
             Decision::Once => Ok(()),
             Decision::Always => {
-                self.trusted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .insert((epoch, client));
+                if let Some(key) = trust {
+                    self.daemon.access.trust(epoch, key);
+                }
                 Ok(())
             }
         }
@@ -368,15 +384,14 @@ impl Service {
     ) -> fdo::Result<HashMap<OwnedObjectPath, SecretStruct>> {
         self.0.ensure_unlocked().await?;
         let all = self.0.items();
+        let mut each = false;
         let wanted: Vec<(OwnedObjectPath, String, String)> = items
             .into_iter()
             .filter_map(|p| {
                 let id = id_of(&self.0, &p)?;
-                let label = all
-                    .iter()
-                    .find(|i| i.id == id)
-                    .map(|i| i.label.clone())
-                    .unwrap_or_default();
+                let item = all.iter().find(|i| i.id == id);
+                each |= item.is_some_and(|i| i.confirm_each());
+                let label = item.map(|i| i.label.clone()).unwrap_or_default();
                 Some((p, id, label))
             })
             .collect();
@@ -384,7 +399,7 @@ impl Service {
             return Ok(HashMap::new());
         }
         let labels: Vec<String> = wanted.iter().map(|w| w.2.clone()).collect();
-        self.0.allow(conn, &hdr, &labels).await?;
+        self.0.allow(conn, &hdr, &labels, each).await?;
         let mut out = HashMap::new();
         for (p, id, _) in wanted {
             let (value, ct) = self
@@ -531,8 +546,9 @@ impl Item {
         #[zbus(connection)] conn: &Connection,
     ) -> fdo::Result<(SecretStruct,)> {
         self.shared.ensure_unlocked().await?;
-        let label = self.view()?.label;
-        self.shared.allow(conn, &hdr, &[label]).await?;
+        let view = self.view()?;
+        let each = view.confirm_each();
+        self.shared.allow(conn, &hdr, &[view.label], each).await?;
         let (value, ct) = self
             .shared
             .daemon
@@ -676,7 +692,6 @@ pub async fn serve(daemon: Arc<Daemon>) {
         confirm: cfg.secret_service_confirm,
         sessions: Mutex::new(HashMap::new()),
         next: AtomicU64::new(1),
-        trusted: Mutex::new(HashSet::new()),
         registered: Mutex::new(HashSet::new()),
     });
     let conn = match zbus::connection::Builder::session()
@@ -710,11 +725,7 @@ pub async fn serve(daemon: Arc<Daemon>) {
                 shared.sync_items(&conn).await
             }
             Ok(Event::Locked) => {
-                shared
-                    .trusted
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .clear();
+                daemon.access.revoke(None);
                 shared.sync_items(&conn).await;
             }
             Ok(_) => {}

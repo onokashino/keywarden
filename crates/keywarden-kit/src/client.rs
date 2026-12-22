@@ -53,45 +53,7 @@ pub fn blocking_on(profile: Option<&str>, req: &Request) -> CallResult {
     classify(Client::connect_to(profile).and_then(|mut c| c.call(req)))
 }
 
-/// Запустить демон базы: в Linux через systemd (keywardend@ИМЯ), иначе напрямую рядом с окном;
-/// ждёт ответа до 3 с.
-pub fn start_daemon(profile: &str) -> Result<(), String> {
-    if Client::connect_to(Some(profile)).is_ok() {
-        return Ok(());
-    }
-    let via_systemd = cfg!(target_os = "linux")
-        && std::process::Command::new("systemctl")
-            .args(["--user", "start", &format!("keywardend@{profile}.service")])
-            .status()
-            .is_ok_and(|s| s.success());
-    if !via_systemd {
-        let name = format!("keywardend{}", std::env::consts::EXE_SUFFIX);
-        let bin = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.parent().map(|d| d.join(&name)))
-            .filter(|p| p.exists())
-            .unwrap_or_else(|| name.into());
-        let mut cmd = std::process::Command::new(bin);
-        cmd.args(["--profile", profile])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null());
-        #[cfg(windows)]
-        {
-            // без окна консоли
-            use std::os::windows::process::CommandExt;
-            cmd.creation_flags(0x0800_0000);
-        }
-        cmd.spawn()
-            .map_err(|e| tr!("keywardend не запустился: {e}", e = e))?;
-    }
-    for _ in 0..30 {
-        if Client::connect_to(Some(profile)).is_ok() {
-            return Ok(());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    Err(tr!("демон базы не ответил").into())
-}
+pub use keywarden_core::ipc::start_daemon;
 
 fn classify(r: std::io::Result<Response>) -> CallResult {
     match r {

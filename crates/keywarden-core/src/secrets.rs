@@ -109,6 +109,23 @@ pub struct ItemView {
     pub modified: u64,
 }
 
+/// Атрибут записи: значение `each` требует подтверждения при каждом чтении секрета.
+pub const CONFIRM: &str = "keywarden:confirm";
+
+impl ItemView {
+    pub fn confirm_each(&self) -> bool {
+        self.attributes.get(CONFIRM).map(String::as_str) == Some("each")
+    }
+}
+
+/// Название записи, если она помечена «спрашивать каждый раз»; иначе `None`.
+/// Запись может лежать в любой папке: пометку ставят и вручную, своим полем.
+pub fn confirm_each(db: &Database, id: &str) -> Option<String> {
+    let entry = db.entry(model::parse_entry_id(id).ok()?)?;
+    (entry.get(CONFIRM) == Some("each"))
+        .then(|| entry.get(fields::TITLE).unwrap_or_default().to_string())
+}
+
 fn group(db: &Database, name: &str) -> Option<GroupId> {
     db.root().groups().find(|g| g.name == name).map(|g| g.id())
 }
@@ -264,7 +281,9 @@ pub fn set_attributes(
 ) -> model::Result<()> {
     let eid = in_group(db, group_name, id)?;
     let mut e = db.entry_mut(eid).ok_or(ModelError::EntryNotFound)?;
-    e.fields.retain(|k, _| RESERVED.contains(&k.as_str()));
+    // пометку «спрашивать каждый раз» программа снять не может, иначе она снимет её и прочтёт секрет
+    e.fields
+        .retain(|k, _| RESERVED.contains(&k.as_str()) || k == CONFIRM);
     for (k, v) in attrs {
         if !RESERVED.contains(&k.as_str()) {
             e.set_unprotected(k.clone(), v.clone());
@@ -369,5 +388,29 @@ mod tests {
         assert_eq!(items(&db, "Secret Service")[0].label, "Git token");
         delete(&mut db, "Secret Service", &id).unwrap();
         assert!(items(&db, "Secret Service").is_empty());
+    }
+
+    #[test]
+    fn confirm_mark_survives_attribute_changes() {
+        let mut db = Database::new();
+        let marked: HashMap<String, String> = [
+            ("app".to_string(), "redact".to_string()),
+            (CONFIRM.to_string(), "each".to_string()),
+        ]
+        .into();
+        let group = "Secret Service";
+        let id = create(&mut db, group, "Key", &marked, b"k", "text/plain", true).unwrap();
+        assert!(items(&db, group)[0].confirm_each());
+        // поиск по обычному атрибуту находит и помеченную запись
+        let by_app = [("app".to_string(), "redact".to_string())].into();
+        assert_eq!(search(&db, group, &by_app).len(), 1);
+        set_attributes(&mut db, group, &id, &by_app).unwrap();
+        assert!(items(&db, group)[0].confirm_each(), "пометку не снять");
+        let plain = create(&mut db, group, "Other", &by_app, b"k", "text/plain", false).unwrap();
+        let other = items(&db, group)
+            .into_iter()
+            .find(|i| i.id == plain)
+            .unwrap();
+        assert!(!other.confirm_each());
     }
 }

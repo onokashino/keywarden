@@ -23,6 +23,10 @@ pub struct Daemon {
     inner: Mutex<Inner>,
     config_path: PathBuf,
     pub events: broadcast::Sender<Event>,
+    /// очередь окон, которые служба открывает сама (разблокировка, подтверждения)
+    pub gate: crate::gate::Gate,
+    /// кому выдано «всегда» и журнал обращений к секретам
+    pub access: crate::access::Access,
     kick: Notify,
     saved: watch::Sender<SaveState>,
 }
@@ -68,6 +72,8 @@ impl Daemon {
             }),
             config_path,
             events: broadcast::channel(64).0,
+            gate: Default::default(),
+            access: Default::default(),
             kick: Notify::new(),
             saved: watch::channel(SaveState::default()).0,
         })
@@ -88,7 +94,6 @@ impl Daemon {
     }
 
     /// Номер текущей разблокировки (для кэшей, которые надо сбросить при блокировке).
-    #[cfg(target_os = "linux")]
     pub fn unlocked_epoch(&self) -> Option<u64> {
         let g = self.inner();
         g.vault.as_ref().map(|_| g.epoch)
@@ -127,11 +132,62 @@ impl Daemon {
         // иначе открытое окно с кодом не даёт базе закрыться по простою
         if !matches!(
             req,
-            Request::Ping | Request::Status | Request::Subscribe | Request::Totp { .. }
+            Request::Ping
+                | Request::Status
+                | Request::Subscribe
+                | Request::Totp { .. }
+                | Request::UnlockWaiters
+                | Request::KeyringAccess { revoke: None }
         ) {
             self.inner().last_activity = Instant::now();
         }
         self.dispatch(req).await.unwrap_or_else(|e| e)
+    }
+
+    /// Запрос читает секреты записи с пометкой «спрашивать каждый раз»: спросить человека.
+    /// `Some`: отказ, который надо вернуть клиенту вместо выполнения запроса.
+    /// Пометка без этого защищала бы только путь через связку ключей: любая программа
+    /// пользователя прочитала бы ту же запись командой `kw`.
+    pub async fn guard_each(self: &Arc<Self>, req: &Request, pid: Option<u32>) -> Option<Response> {
+        let id = match req {
+            Request::Get { id, reveal: true }
+            | Request::Copy { id, .. }
+            | Request::AttachmentGet { id, .. }
+            | Request::OtpUri { id }
+            | Request::OtpQr { id } => id,
+            _ => return None,
+        };
+        let title = self
+            .read(|db| Ok(keywarden_core::secrets::confirm_each(db, id)))
+            .ok()
+            .flatten()?;
+        let (program, command) = crate::access::who(pid);
+        let mut text = tr!(
+            "{client} читает запись «{title}» через службу Keywarden",
+            client = program,
+            title = title
+        );
+        if let Some(command) = command {
+            text.push_str("\n\n");
+            text.push_str(&tr!("Команда: {command}", command = command));
+        }
+        let prompt = crate::confirm::Prompt {
+            title: tr!("Доступ к записи").into(),
+            text,
+            reason: None,
+            // такая запись подтверждается при каждом чтении: «всегда» для неё нет
+            allow_always: false,
+            always_minutes: None,
+            queued: 0,
+        };
+        let decision = self
+            .gate
+            .ask(self.config().confirm_command, prompt, true)
+            .await;
+        let allowed = decision != crate::confirm::Decision::Deny;
+        self.access
+            .record(&program, &title, if allowed { "allowed" } else { "denied" });
+        (!allowed).then(|| Response::error(ErrorCode::Invalid, tr!("доступ не разрешён")))
     }
 
     /// Новая запись «Ключ SSH»: ключ во вложении, настройки KeeAgent, открытый ключ в заметке.
@@ -636,6 +692,100 @@ impl Daemon {
             Request::Tags => Response::Tags {
                 tags: self.read(|db| Ok(model::tags(db)))?,
             },
+            Request::Templates => Response::Templates {
+                kinds: model::templates(),
+            },
+            Request::Capture { app, set, niri } => {
+                if niri {
+                    keywarden_core::capture::assume_niri();
+                }
+                if let Some(on) = set {
+                    keywarden_core::capture::set(&app, on)
+                        .map_err(|e| Response::error(ErrorCode::Invalid, e))?;
+                }
+                Response::Capture {
+                    enabled: keywarden_core::capture::enabled(&app),
+                    supported: keywarden_core::capture::support()
+                        != keywarden_core::capture::Support::None,
+                    hint: keywarden_core::capture::hint().to_string(),
+                }
+            }
+            Request::SshSetup { set } => {
+                use keywarden_core::ssh_setup::{self, Status};
+                match set {
+                    Some(true) => ssh_setup::enable(),
+                    Some(false) => ssh_setup::disable(),
+                    None => Ok(()),
+                }
+                .map_err(|e| Response::error(ErrorCode::Internal, e.to_string()))?;
+                let (state, other) = match ssh_setup::status() {
+                    Status::Off => ("off", None),
+                    Status::Active => ("active", None),
+                    Status::AfterRelogin => ("relogin", None),
+                    Status::Overridden(other) => ("overridden", Some(other)),
+                };
+                Response::SshSetup {
+                    state: state.into(),
+                    other,
+                }
+            }
+            Request::KeyringAccess { revoke } => {
+                if let Some(key) = revoke {
+                    self.access.revoke(Some(&key));
+                }
+                Response::KeyringAccess {
+                    trusted: self.access.trusted(self.unlocked_epoch().unwrap_or(0)),
+                    journal: self.access.journal(),
+                }
+            }
+            Request::Strength { password, hints } => {
+                let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+                Response::Strength {
+                    score: keywarden_core::health::strength(password.expose(), &hints),
+                }
+            }
+            Request::UnlockWaiters => Response::UnlockWaiters {
+                reasons: self.gate.unlock_waiters(),
+            },
+            Request::SshConnect { id } => {
+                let url = self.read(|db| {
+                    Ok(model::detail(db, &id, false)
+                        .map_err(model_err)?
+                        .summary
+                        .url)
+                })?;
+                let args = keywarden_core::ssh_setup::ssh_args(&url).ok_or_else(|| {
+                    Response::error(ErrorCode::Invalid, tr!("у записи не указан сервер"))
+                })?;
+                let mut command =
+                    keywarden_core::ssh_setup::terminal_command(&args, &self.config().terminal)
+                        .ok_or_else(|| {
+                            Response::error(
+                                ErrorCode::Invalid,
+                                tr!(
+                                    "Терминал не найден: задайте terminal в config.toml, например [\"kitty\", \"-e\"]"
+                                ),
+                            )
+                        })?;
+                crate::confirm::spawn_detached(&mut command).map_err(|e| {
+                    Response::error(
+                        ErrorCode::Internal,
+                        tr!("Терминал не запустился: {e}", e = e),
+                    )
+                })?;
+                Response::Ok
+            }
+            Request::Autostart { set } => {
+                match set {
+                    Some(true) => keywarden_core::autostart::enable(),
+                    Some(false) => keywarden_core::autostart::disable(),
+                    None => Ok(()),
+                }
+                .map_err(|e| Response::error(ErrorCode::Internal, e.to_string()))?;
+                Response::Autostart {
+                    enabled: keywarden_core::autostart::enabled(),
+                }
+            }
             Request::OtpPreview {
                 input,
                 issuer,
@@ -643,6 +793,7 @@ impl Daemon {
             } => return self.otp_preview(input, issuer, account),
             Request::SetOtp { id, value } => return self.set_otp(id, value).await,
             Request::OtpUri { id } => return self.otp_uri(id),
+            Request::OtpQr { id } => return self.otp_qr(id),
             Request::OtpMove {
                 from,
                 to,
@@ -1255,6 +1406,87 @@ pub(crate) mod tests {
             .await;
         assert!(matches!(r, Response::Ok), "{r:?}");
         d
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn marked_entry_is_confirmed_on_the_socket_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = unlocked(dir.path()).await;
+        let add = |title: &str, mark: bool| {
+            let mut set = vec![
+                FieldSet::new("Title", title),
+                FieldSet::new("Password", "pw"),
+            ];
+            if mark {
+                set.push(FieldSet::new(keywarden_core::secrets::CONFIRM, "each"));
+            }
+            d.handle(Request::Add {
+                patch: EntryPatch {
+                    set,
+                    ..Default::default()
+                },
+            })
+        };
+        let Response::Created { id: marked } = add("Marked", true).await else {
+            panic!("запись не создана")
+        };
+        let Response::Created { id: plain } = add("Plain", false).await else {
+            panic!("запись не создана")
+        };
+        let log = dir.path().join("asked");
+        let answer = |code: u8| {
+            let command = vec![
+                "sh".to_string(),
+                "-c".into(),
+                format!("echo \"$1\" >> {}; exit {code}", log.display()),
+                "confirm".into(),
+            ];
+            let d = d.clone();
+            async move {
+                assert!(matches!(
+                    d.handle(Request::Prefs { set: None }).await,
+                    Response::Prefs { .. }
+                ));
+                d.update_config(|c| {
+                    c.confirm_command = Some(command);
+                    true
+                });
+            }
+        };
+        let reveal = |id: &str| Request::Get {
+            id: id.to_string(),
+            reveal: true,
+        };
+        let asked = || {
+            std::fs::read_to_string(&log)
+                .unwrap_or_default()
+                .lines()
+                .count()
+        };
+
+        // отказ: запись не отдаётся
+        answer(1).await;
+        let denied = d.guard_each(&reveal(&marked), None).await;
+        assert!(matches!(denied, Some(Response::Error { .. })), "{denied:?}");
+        assert_eq!(asked(), 1);
+        // согласие: запрос выполняется, и спрашивают каждый раз
+        answer(10).await;
+        assert!(d.guard_each(&reveal(&marked), None).await.is_none());
+        assert!(d.guard_each(&reveal(&marked), None).await.is_none());
+        assert_eq!(asked(), 3);
+        // без раскрытия секретов и для обычной записи окна нет
+        let peek = Request::Get {
+            id: marked.clone(),
+            reveal: false,
+        };
+        assert!(d.guard_each(&peek, None).await.is_none());
+        assert!(d.guard_each(&reveal(&plain), None).await.is_none());
+        assert_eq!(asked(), 3);
+        // всё попало в журнал
+        let journal = d.access.journal();
+        assert_eq!(journal.len(), 3);
+        assert_eq!(journal[0].what, "Marked");
+        assert_eq!(journal[2].outcome, "denied");
     }
 
     #[tokio::test]

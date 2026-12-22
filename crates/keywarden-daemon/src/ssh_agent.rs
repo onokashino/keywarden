@@ -51,7 +51,6 @@ pub struct KeyAgent {
     /// (эпоха разблокировки, ключи); при блокировке или смене базы сбрасывается
     cache: Arc<Mutex<KeyCache>>,
     /// окно разблокировки одно на всех; внутри время последней отмены
-    unlock_prompt: Arc<tokio::sync::Mutex<Option<Instant>>>,
     /// «разрешить на 15 минут»: запись -> (разблокировка, до когда); после блокировки не действует
     allowed: Arc<Mutex<std::collections::HashMap<String, (u64, Instant)>>>,
 }
@@ -85,7 +84,6 @@ pub async fn serve(daemon: Arc<Daemon>) {
     let agent = KeyAgent {
         daemon,
         cache: Arc::new(Mutex::new(((u64::MAX, 0), None))),
-        unlock_prompt: Default::default(),
         allowed: Default::default(),
     };
     tokio::spawn(host_config_watch(agent.clone()));
@@ -182,6 +180,9 @@ impl KeySession {
     }
 }
 
+/// Сколько ssh ждёт, пока человек откроет базу.
+const UNLOCK_PATIENCE: Duration = Duration::from_secs(120);
+
 impl KeyAgent {
     /// База открыта; если нет, попросить пользователя её разблокировать и дождаться.
     async fn ensure_unlocked(&self, client: &str) -> bool {
@@ -195,24 +196,13 @@ impl KeyAgent {
         if !self.daemon.config().ssh_unlock_prompt {
             return false;
         }
-        let mut cancelled = self.unlock_prompt.lock().await;
-        // пока ждали своей очереди, базу могли открыть
-        if self.daemon.is_unlocked() {
-            return true;
-        }
-        if cancelled.is_some_and(|t| t.elapsed() < Duration::from_secs(10)) {
-            return false;
-        }
         let client: String = client.chars().take(80).collect();
         let reason = if client.is_empty() {
             tr!("SSH просит ключ из хранилища").to_string()
         } else {
             tr!("SSH просит ключ из хранилища: {client}", client = client)
         };
-        let _ = tokio::task::spawn_blocking(move || crate::confirm::unlock(&reason)).await;
-        let unlocked = self.daemon.is_unlocked();
-        *cancelled = (!unlocked).then(Instant::now);
-        unlocked
+        crate::gate::unlock(&self.daemon, reason, UNLOCK_PATIENCE).await
     }
 
     /// Ключи текущей открытой базы (расшифровываются один раз на разблокировку).
@@ -377,14 +367,13 @@ impl Session for KeySession {
             let prompt = Prompt {
                 title,
                 text: text.join("\n"),
+                reason: None,
                 allow_always: true,
                 always_minutes: Some(ALLOW_MINUTES),
+                queued: 0,
             };
             let cmd = self.agent.daemon.config().confirm_command;
-            let decision =
-                tokio::task::spawn_blocking(move || crate::confirm::ask(cmd.as_deref(), &prompt))
-                    .await
-                    .unwrap_or(Decision::Deny);
+            let decision = self.agent.daemon.gate.ask(cmd, prompt, true).await;
             match decision {
                 Decision::Deny => {
                     tracing::info!("SSH: подпись ключом «{}» отклонена пользователем", k.title);
