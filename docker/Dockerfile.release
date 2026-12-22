@@ -1,0 +1,37 @@
+# Release build for Linux: the oldest supported system on purpose, so the binaries need glibc 2.35
+# and start on Debian 12 and Ubuntu 22.04 as well. Qt is newer than that system has, so it comes
+# from the Qt project and goes into the archive next to the program (scripts/bundle-qt.sh).
+#   docker build -t keywarden-release -f docker/Dockerfile.release docker
+FROM ubuntu:22.04
+ENV DEBIAN_FRONTEND=noninteractive
+# build tools, what Qt links against, and the X11 libraries its xcb plugin loads at run time
+# (bundle-qt.sh follows them with ldd)
+RUN apt-get -o Acquire::Retries=5 update && apt-get -o Acquire::Retries=5 install -y --no-install-recommends \
+      ca-certificates curl git build-essential cmake ninja-build pkg-config python3 python3-pip \
+      libgl1-mesa-dev libegl1-mesa-dev libxkbcommon-dev libxkbcommon-x11-0 libwayland-dev wayland-protocols \
+      libfontconfig1-dev libfreetype-dev libdbus-1-dev libglib2.0-0 libx11-xcb1 libxcb-cursor0 libxcb-icccm4 \
+      libxcb-image0 libxcb-keysyms1 libxcb-randr0 libxcb-render-util0 libxcb-shape0 libxcb-shm0 libxcb-sync1 \
+      libxcb-xfixes0 libxcb-xinerama0 libxcb-xkb1 \
+    && rm -rf /var/lib/apt/lists/*
+
+ARG QT=6.8.3
+ENV QT_ROOT=/opt/qt/${QT}/gcc_64
+RUN pip3 install --no-cache-dir aqtinstall==3.3.0 \
+    && aqt install-qt linux desktop ${QT} linux_gcc_64 --outputdir /opt/qt
+ENV PATH=${QT_ROOT}/bin:/opt/cargo/bin:${PATH} CMAKE_PREFIX_PATH=${QT_ROOT}
+
+# layer-shell: the launcher and the confirmation window sit above other windows on Wayland.
+# Installed into Qt's own folders, so the bundle picks up the library and its plugin with the rest
+RUN git clone -q --depth 1 -b v6.10.0 https://invent.kde.org/frameworks/extra-cmake-modules.git /tmp/ecm \
+    && cmake -S /tmp/ecm -B /tmp/ecm/build -G Ninja -DBUILD_TESTING=OFF -DBUILD_DOC=OFF -DBUILD_HTML_DOCS=OFF \
+         -DBUILD_MAN_DOCS=OFF -DBUILD_QTHELP_DOCS=OFF \
+    && cmake --install /tmp/ecm/build \
+    && git clone -q --depth 1 -b v6.3.5 https://invent.kde.org/plasma/layer-shell-qt.git /tmp/lsq \
+    && cmake -S /tmp/lsq -B /tmp/lsq/build -G Ninja -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF \
+         -DCMAKE_INSTALL_PREFIX=${QT_ROOT} -DKDE_INSTALL_USE_QT_SYS_PATHS=ON \
+    && cmake --build /tmp/lsq/build && cmake --install /tmp/lsq/build \
+    && rm -rf /tmp/ecm /tmp/lsq
+
+ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+    && chmod -R a+rwX /opt/rustup /opt/cargo

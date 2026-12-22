@@ -48,17 +48,25 @@ done
 
 # libraries: everything the program, the plugins and the QML modules link to, except the base of
 # any desktop system (C library, graphics drivers, Wayland, X11, fonts, glib, dbus, systemd)
-find "$D" -type f \( -name '*.so' -o -name 'keywarden-qt' \) -exec ldd {} + 2>/dev/null |
+# the copies no longer sit next to Qt's libraries, so ldd is told where Qt keeps them
+QT_LIBS=$("$QUERY" -query QT_INSTALL_LIBS)
+find "$D" -type f \( -name '*.so' -o -name 'keywarden-qt' \) -exec env LD_LIBRARY_PATH="$QT_LIBS" ldd {} + 2>/dev/null |
   sed -n 's/^[[:space:]]*\(lib[^ ]*\) => \(\/[^ ]*\) .*$/\1 \2/p' | sort -u |
   while read -r name path; do
     case $name in
       libc.so*|libm.so*|libdl.so*|librt.so*|libpthread.so*|libresolv.so*|libgcc_s.so*|libstdc++.so*) ;;
-      libGL*|libEGL*|libOpenGL*|libdrm*|libgbm*|libvulkan*|libwayland-*|libX*|libxcb*|libxkbcommon*) ;;
+      # libxcb itself is on every desktop, its helper libraries (cursor, icccm, image) are not
+      libGL*|libEGL*|libOpenGL*|libdrm*|libgbm*|libvulkan*|libwayland-*|libX*|libxcb.so*|libxkbcommon.so*) ;;
       libfontconfig*|libfreetype*|libharfbuzz*|libglib-*|libgobject-*|libgio-*|libgmodule-*) ;;
       libdbus-*|libsystemd*|libudev*|libz.so*|libexpat*|libffi*|libcap.so*|libmount*|libblkid*) ;;
       *) cp -L "$path" "$D/lib/$name" ;;
     esac
   done
+
+# nothing of Qt may be left to the target system: a library missed here is a window that does not open
+missing=$(find "$D" -type f \( -name '*.so' -o -name 'keywarden-qt' \) -exec env LD_LIBRARY_PATH="$D/lib" ldd {} + 2>/dev/null |
+  sed -n 's/^[[:space:]]*\(lib[^ ]*\) => not found$/\1/p' | sort -u)
+[ -z "$missing" ] || { echo "not in the bundle: $missing" >&2; exit 1; }
 
 printf '[Paths]\nPrefix = .\nPlugins = plugins\nQmlImports = qml\n' > "$D/qt.conf"
 cat > "$OUT/keywarden-qt" <<'SH'
