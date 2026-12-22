@@ -82,6 +82,7 @@ Item {
                 height: Theme.controlSmall
                 radius: Theme.radius
                 color: on ? Qt.alpha(Theme.accent, 0.16) : optionHover.hovered ? Theme.hover : Theme.clear
+                Behavior on color { ColorAnimation { duration: Theme.fast } }
                 border.color: on ? Theme.accent : Theme.border
                 Accessible.role: Accessible.RadioButton
                 Accessible.name: modelData.label
@@ -129,6 +130,7 @@ Item {
                     height: 32
                     radius: Theme.radius
                     color: on ? Theme.selected : tabHover.hovered ? Theme.hover : Theme.clear
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                     Accessible.role: Accessible.PageTab
                     Accessible.name: modelData.label
                     HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
@@ -267,6 +269,7 @@ Item {
                                 height: 28
                                 radius: Theme.radius
                                 color: on ? Qt.alpha(page.walletLook.color || Theme.accent, 0.18) : glyphHover.hovered ? Theme.hover : Theme.clear
+                                Behavior on color { ColorAnimation { duration: Theme.fast } }
                                 border.color: on ? (page.walletLook.color || Theme.accent) : Theme.clear
                                 Accessible.role: Accessible.RadioButton
                                 Accessible.name: modelData
@@ -514,7 +517,7 @@ Item {
                         required property var modelData
                         width: parent.width
                         height: 44
-                        radius: Theme.radius
+                        radius: Theme.radiusRow
                         color: lineHover.hovered ? Theme.hover : line.modelData.chosen ? Theme.selected : Theme.clear
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: modelData.url

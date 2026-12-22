@@ -196,7 +196,7 @@ Column {
                         y: 12 + modelData.row * view.cellHeight
                         width: view.nodeWidth
                         height: view.nodeHeight
-                        radius: Theme.radius
+                        radius: Theme.radiusRow
                         color: modelData.kind === "spend" ? Qt.alpha(ink, modelData.warn ? 0.14 : 0.06)
                              : modelData.own === true ? Qt.alpha(ink, 0.14) : Theme.field
                         border.color: Qt.alpha(ink, 0.6)

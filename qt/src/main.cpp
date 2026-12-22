@@ -4,6 +4,8 @@
 #include "vault.h"
 #include "wallet.h"
 
+#include <QFont>
+#include <QFontDatabase>
 #include <QFile>
 #include <QGuiApplication>
 #include <QJsonDocument>
@@ -120,6 +122,19 @@ int main(int argc, char *argv[])
     if (args.contains("--wallet")) {
         Wallet wallet;
         engine.rootContext()->setContextProperty("wallet", &wallet);
+        // кошелёк выглядит как остальная система: пилюли, радиус 18, Inter и JetBrains Mono.
+        // Вернуть прежний вид: убрать этот блок
+        if (QObject *theme = engine.singletonInstance<QObject *>("Keywarden", "Theme")) {
+            theme->setProperty("system", true);
+            if (QFontDatabase::hasFamily("JetBrains Mono"))
+                theme->setProperty("mono", "JetBrains Mono");
+        }
+        if (QFontDatabase::hasFamily("Inter")) {
+            QFont font("Inter");
+            // цифры одной ширины: суммы в столбик не прыгают
+            font.setFeature(QFont::Tag("tnum"), 1);
+            app.setFont(font);
+        }
         engine.loadFromModule("Keywarden", "WalletMain");
         return app.exec();
     }

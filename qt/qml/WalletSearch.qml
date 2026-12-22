@@ -62,7 +62,8 @@ Popup {
         enabled: Theme.motion
         ParallelAnimation {
             NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.fast }
-            NumberAnimation { property: "y"; from: 64; to: 72; duration: Theme.fast; easing.type: Easing.OutCubic }
+            NumberAnimation { property: "y"; from: 56; to: 72; duration: Theme.reveal + 60; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
+            NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: Theme.reveal; easing.type: Easing.OutCubic }
         }
     }
     background: Rectangle { radius: Theme.radiusLarge; color: Theme.sidebar; border.color: Theme.border }
@@ -129,6 +130,7 @@ Popup {
                 width: list.width
                 height: 40
                 color: index === search.at ? Theme.selected : rowHover.hovered ? Theme.hover : Theme.clear
+                Behavior on color { ColorAnimation { duration: Theme.fast } }
                 Accessible.role: Accessible.ListItem
                 Accessible.name: modelData.title
                 HoverHandler { id: rowHover; cursorShape: Qt.PointingHandCursor }

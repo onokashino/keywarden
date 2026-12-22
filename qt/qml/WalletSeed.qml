@@ -112,6 +112,7 @@ Item {
                     height: 36
                     radius: Theme.radiusLarge
                     color: on ? Qt.alpha(Theme.accent, 0.16) : wayHover.hovered ? Theme.hover : Theme.surface
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                     border.color: on ? Theme.accent : Theme.border
                     Accessible.role: Accessible.RadioButton
                     Accessible.name: modelData.label
@@ -155,7 +156,7 @@ Item {
                     required property int index
                     width: (view.width - 16) / 3
                     height: 36
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: Theme.surface
                     border.color: Theme.border
                     Text { x: 10; anchors.verticalCenter: parent.verticalCenter; text: index + 1; color: Theme.faint; font.family: Theme.mono; font.pixelSize: Theme.fontSmall }

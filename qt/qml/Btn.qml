@@ -15,8 +15,9 @@ Rectangle {
     radius: Theme.radius
     opacity: enabled ? 1 : 0.45
     color: primary ? (hover.hovered ? Qt.lighter(Theme.accent, 1.12) : Theme.accent)
-                   : hover.hovered ? Theme.hover : Theme.surface
-    border.width: primary ? 0 : 1
+                   : hover.hovered ? Theme.buttonHover : Theme.button
+    // у системного вида кнопку держит заливка, рамка нужна только опасной
+    border.width: primary || (Theme.system && !danger) ? 0 : 1
     border.color: danger ? Qt.alpha(Theme.danger, 0.5) : Theme.border
     activeFocusOnTab: true
     Accessible.role: Accessible.Button

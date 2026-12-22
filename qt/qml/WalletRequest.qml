@@ -128,8 +128,9 @@ Column {
             required property var modelData
             width: view.width
             height: 48
-            radius: Theme.radius
+            radius: Theme.radiusRow
             color: rowHover.hovered ? Theme.hover : Theme.clear
+            Behavior on color { ColorAnimation { duration: Theme.fast } }
             Accessible.role: Accessible.ListItem
             Accessible.name: modelData.amount + " " + modelData.status_text
             HoverHandler { id: rowHover; cursorShape: Qt.PointingHandCursor }

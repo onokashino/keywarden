@@ -20,9 +20,13 @@ Item {
     // сети со счетами (Ethereum, BNB): один получатель, выбор монеты или токена, цена газа
     // операция без формы: "replace" (замена перевода из истории) или "stake"; пусто: перевод
     readonly property string bare: sending.bare || ""
-    readonly property bool evm: sending.kind === "evm"
+    // вид формы известен по сети ещё до ответа службы: форма рисуется сразу
+    readonly property string kind: sending.kind || (["eth", "bnb"].includes(network.id || "") ? "evm"
+        : ["sol", "tron"].includes(network.id || "") ? "acct" : "")
+    readonly property bool preparing: step === "preparing"
+    readonly property bool evm: kind === "evm"
     // Solana и TRON: тоже счёт и токены, но без цены газа
-    readonly property bool acct: sending.kind === "acct"
+    readonly property bool acct: kind === "acct"
     readonly property bool single: evm || acct
     // уровни платы за приоритет Solana: комиссия на каждом
     readonly property var levels: sending.levels || []
@@ -95,7 +99,7 @@ Item {
 
     // монеты и комиссии ещё не пришли или не пришли вовсе
     Column {
-        visible: form.step === "preparing" || form.step === "failed"
+        visible: form.step === "failed"
         anchors.centerIn: parent
         width: parent.width
         spacing: 12
@@ -118,8 +122,9 @@ Item {
 
     Flickable {
         // у замены перевода из истории полей нет: только ход подписи внизу
-        visible: (form.step === "edit" || form.step === "busy") && form.bare.length === 0
-        enabled: form.step === "edit"
+        visible: (form.step === "edit" || form.step === "busy" || form.preparing) && form.bare.length === 0
+        // пока сеть отвечает, поля уже можно заполнять
+        enabled: form.step === "edit" || form.preparing
         anchors.top: parent.top
         anchors.bottom: foot.top
         anchors.bottomMargin: 8
@@ -185,6 +190,7 @@ Item {
                         height: 44
                         radius: Theme.radiusLarge
                         color: on ? Qt.alpha(Theme.accent, 0.16) : assetHover.hovered ? Theme.hover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                         border.color: on ? Theme.accent : Theme.border
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: modelData.symbol
@@ -272,6 +278,7 @@ Item {
                                 height: Theme.controlSmall
                                 radius: Theme.radius
                                 color: on ? Qt.alpha(Theme.accent, 0.16) : contactHover.hovered ? Theme.hover : Theme.surface
+                                Behavior on color { ColorAnimation { duration: Theme.fast } }
                                 border.color: on ? Theme.accent : Theme.border
                                 Accessible.role: Accessible.Button
                                 Accessible.name: modelData.name
@@ -348,6 +355,7 @@ Item {
                             height: amountField.height
                             radius: Theme.radius
                             color: form.all ? Qt.alpha(Theme.accent, 0.16) : allHover.hovered ? Theme.hover : Theme.surface
+                            Behavior on color { ColorAnimation { duration: Theme.fast } }
                             border.color: form.all ? Theme.accent : Theme.border
                             Accessible.role: Accessible.CheckBox
                             Accessible.name: qsTr("Отправить всё")
@@ -378,8 +386,8 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 8
-                    visible: !!form.sending.rates_at
-                    text: qsTr("на %1").arg(form.sending.rates_at || "")
+                    visible: !!form.sending.rates_at || form.preparing
+                    text: form.preparing ? qsTr("спрашиваем комиссии…") : qsTr("на %1").arg(form.sending.rates_at || "")
                     color: Theme.faint
                     font.pixelSize: Theme.fontSmall
                 }
@@ -410,6 +418,7 @@ Item {
                         height: 56
                         radius: Theme.radiusLarge
                         color: on ? Qt.alpha(Theme.accent, 0.16) : optionHover.hovered ? Theme.hover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                         border.color: on ? Theme.accent : Theme.border
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: modelData.name
@@ -425,7 +434,7 @@ Item {
                                 width: parent.width
                                 // цена байта в сатоши; у своей цены подпись вместо числа
                                 text: form.acct ? option.modelData.wait
-                                    : form.evm && option.index < 3 ? qsTr("%1 gwei").arg((form.sending.gas_prices || [])[option.index] || "")
+                                    : form.evm && option.index < 3 ? ((form.sending.gas_prices || [])[option.index] ? qsTr("%1 gwei").arg(form.sending.gas_prices[option.index]) : "…")
                                     : option.index < 3 && form.rates[option.index] !== undefined
                                       ? qsTr("%1 сат/байт").arg(Number(form.rates[option.index]).toFixed(1))
                                     : form.evm ? qsTr("цена газа") : option.modelData.wait
@@ -456,6 +465,7 @@ Item {
                 height: 40
                 radius: Theme.radiusLarge
                 color: coinsHover.hovered ? Theme.hover : Theme.surface
+                Behavior on color { ColorAnimation { duration: Theme.fast } }
                 border.color: Theme.border
                 Accessible.role: Accessible.Button
                 Accessible.name: qsTr("Монеты")
@@ -479,8 +489,9 @@ Item {
                     readonly property bool on: form.picked.includes(modelData.id)
                     width: fields.width
                     height: 48
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: coinHover.hovered ? Theme.hover : Theme.clear
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                     opacity: modelData.frozen ? 0.55 : 1
                     HoverHandler { id: coinHover; cursorShape: Qt.PointingHandCursor }
                     // замороженную монету в перевод не взять
@@ -532,9 +543,13 @@ Item {
             // во что выльется перевод
             Item { width: 1; height: 16 }
             Rectangle {
-                visible: form.planned
+                // итог раскрывается, когда расчёт готов
                 width: parent.width
-                height: summary.height + 24
+                height: form.planned ? summary.height + 24 : 0
+                opacity: form.planned ? 1 : 0
+                clip: true
+                Behavior on height { enabled: Theme.motion; NumberAnimation { duration: Theme.reveal; easing.type: Easing.OutCubic } }
+                Behavior on opacity { NumberAnimation { duration: Theme.reveal } }
                 radius: Theme.radiusLarge
                 color: Theme.surface
                 border.color: Theme.border
@@ -625,6 +640,9 @@ Item {
             height: 56
             radius: 28
             color: Theme.goodSurface
+            // галочка появляется с проскоком: перевод ушёл
+            scale: form.step === "done" ? 1 : 0.5
+            Behavior on scale { enabled: Theme.motion; NumberAnimation { duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 } }
             Icon { anchors.centerIn: parent; name: "check"; size: 24; color: Theme.good }
         }
         Text { anchors.horizontalCenter: parent.horizontalCenter; text: form.bare === "stake" ? qsTr("Операция отправлена") : form.bare === "swap" ? qsTr("Обмен отправлен") : qsTr("Перевод отправлен"); color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.DemiBold }
@@ -633,6 +651,7 @@ Item {
             height: txid.implicitHeight + 28
             radius: Theme.radiusLarge
             color: txHover.hovered ? Theme.hover : Theme.surface
+            Behavior on color { ColorAnimation { duration: Theme.fast } }
             border.color: Theme.border
             Accessible.role: Accessible.Button
             Accessible.name: qsTr("Копировать номер транзакции")
@@ -668,7 +687,7 @@ Item {
 
     Column {
         id: foot
-        visible: form.step !== "preparing" && form.step !== "failed" && form.step !== ""
+        visible: form.step !== "failed" && form.step !== ""
         anchors.bottom: parent.bottom
         anchors.bottomMargin: 20
         width: parent.width
@@ -690,6 +709,7 @@ Item {
             text: form.step === "done" ? qsTr("Готово")
                 : form.step === "auth" ? qsTr("Подтвердить")
                 : form.step === "busy" ? (form.sending.stage || qsTr("Собираю перевод"))
+                : form.preparing ? qsTr("Спрашиваем сеть…")
                 : qsTr("Продолжить")
             onClicked: {
                 if (form.step === "done") {
@@ -706,7 +726,7 @@ Item {
             }
         }
         Text {
-            visible: form.step === "edit" || form.step === "busy"
+            visible: form.step === "edit" || form.step === "busy" || form.preparing
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap

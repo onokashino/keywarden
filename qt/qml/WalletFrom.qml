@@ -39,6 +39,9 @@ Column {
     Rectangle {
         width: parent.width
         height: body.height
+        clip: true
+        // список адресов раскрывается, а не выскакивает
+        Behavior on height { enabled: Theme.motion; NumberAnimation { duration: Theme.reveal; easing.type: Easing.OutCubic } }
         radius: Theme.radiusLarge
         color: Theme.surface
         border.color: Theme.border
@@ -58,6 +61,7 @@ Column {
                     height: 52
                     radius: Theme.radiusLarge
                     color: rowHover.hovered && active ? Theme.hover : Theme.clear
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                     Accessible.role: head ? Accessible.Button : Accessible.RadioButton
                     Accessible.name: (item.label || "") + " " + (item.address || "")
                     HoverHandler { id: rowHover; cursorShape: row.active ? Qt.PointingHandCursor : Qt.ArrowCursor }

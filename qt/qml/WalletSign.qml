@@ -81,7 +81,7 @@ Column {
         wrapMode: TextEdit.Wrap
         padding: 9
         background: Rectangle {
-            radius: Theme.radius
+            radius: Theme.radiusRow
             color: Theme.field
             border.color: area.activeFocus ? Theme.accent : Theme.fieldBorder
         }
@@ -143,7 +143,7 @@ Column {
         Rectangle {
             width: parent.width
             height: signatureText.implicitHeight + 20
-            radius: Theme.radius
+            radius: Theme.radiusRow
             color: Theme.surface
             border.color: Theme.border
             Text {

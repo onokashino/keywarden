@@ -63,11 +63,14 @@ ApplicationWindow {
         // фраза на экране не переживает уход с него
         if (screen !== "seed")
             seedView.hide()
+        // вглубь экран выезжает справа, обратно к монете слева
+        stageEntrance.fromX = screen === "coin" ? -28 : 28
+        stageEntrance.fromY = 0
         stageEntrance.play()
     }
     // пока монету не выбрали, открыта первая из показанных в списке
     readonly property var network: wallet.networks.find(n => n.id === coin) || shownNetworks[0] || ({})
-    onCoinChanged: { screen = "coin"; receiveIndex = -1; addressFilter = 0; addressQuery = ""; stageEntrance.play() }
+    onCoinChanged: { screen = "coin"; receiveIndex = -1; addressFilter = 0; addressQuery = ""; stageEntrance.fromX = 0; stageEntrance.fromY = 10; stageEntrance.play() }
     // адрес приёма, выбранный человеком (номер в цепочке приёма); -1: первый свободный
     property int receiveIndex: -1
     // отбор в списке адресов: 0 все, 1 с монетами, 2 свободные, 3 сдача
@@ -318,6 +321,7 @@ ApplicationWindow {
                         height: Theme.control
                         radius: height / 2
                         color: pickHover.hovered ? Theme.hover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                         border.color: Theme.border
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Выбрать кошелёк")
@@ -352,7 +356,7 @@ ApplicationWindow {
                             background: Rectangle { radius: Theme.radiusLarge; color: Theme.sidebar; border.color: Theme.border }
                             enter: Transition {
                                 NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.fast }
-                                NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: Theme.fast; easing.type: Easing.OutCubic }
+                                NumberAnimation { property: "scale"; from: 0.94; to: 1; duration: Theme.reveal + 60; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
                             }
                             exit: Transition { NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.fast } }
                             contentItem: Column {
@@ -382,7 +386,7 @@ ApplicationWindow {
                                                 readonly property bool current: modelData.id === wallet.walletId
                                                 width: group.width
                                                 height: 48
-                                                radius: Theme.radius
+                                                radius: Theme.radiusRow
                                                 color: entryHover.hovered ? Theme.hover : current ? Theme.selected : Theme.clear
                                                 Accessible.role: Accessible.MenuItem
                                                 Accessible.name: modelData.title
@@ -433,8 +437,9 @@ ApplicationWindow {
                                         required property var modelData
                                         width: parent.width
                                         height: 36
-                                        radius: Theme.radius
+                                        radius: Theme.radiusRow
                                         color: actionHover.hovered ? Theme.hover : Theme.clear
+                                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                                         Accessible.role: Accessible.MenuItem
                                         Accessible.name: modelData.label
                                         HoverHandler { id: actionHover; cursorShape: Qt.PointingHandCursor }
@@ -767,7 +772,8 @@ ApplicationWindow {
                 id: stage
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                readonly property int column: Math.min(480, width - 2 * window.margin)
+                // в широком окне колонка растёт вместе с ним, иначе экран теряется рядом со списком
+                readonly property int column: Math.min(Math.max(480, Math.round(width * 0.5)), 620, width - 2 * window.margin)
                 // смена экрана и монеты: содержимое проявляется с небольшим сдвигом
                 Entrance { id: stageEntrance; target: stage }
 
@@ -822,10 +828,10 @@ ApplicationWindow {
                             height: addressText.implicitHeight + addressMeta.height + 32
                             radius: Theme.radiusLarge
                             color: addressHover.hovered ? Theme.hover : Theme.surface
+                            Behavior on color { ColorAnimation { duration: Theme.fast } }
                             border.color: Theme.border
                             Accessible.role: Accessible.Button
                             Accessible.name: qsTr("Копировать адрес")
-                            Behavior on color { ColorAnimation { duration: Theme.fast } }
                             HoverHandler { id: addressHover; cursorShape: Qt.PointingHandCursor }
                             TapHandler { onTapped: vault.copyText(window.receiveAddress, false) }
                             Text {
@@ -888,6 +894,16 @@ ApplicationWindow {
                                 radius: Theme.radius + 2
                                 color: Theme.surface
                                 border.color: Theme.border
+                                Rectangle {
+                                    readonly property int at: Math.max(0, window.coinTabs.findIndex(tab => tab.key === window.coinTab))
+                                    x: 3 + at * width
+                                    y: 3
+                                    width: (coinBody.width - 6) / Math.max(1, tabList.count)
+                                    height: 30
+                                    radius: Theme.radius
+                                    color: Theme.selected
+                                    Behavior on x { enabled: Theme.motion; NumberAnimation { duration: Theme.reveal; easing.type: Easing.OutCubic } }
+                                }
                                 Row {
                                     x: 3
                                     y: 3
@@ -901,12 +917,12 @@ ApplicationWindow {
                                             width: (coinBody.width - 6) / tabList.count
                                             height: 30
                                             radius: Theme.radius
-                                            color: on ? Theme.selected : Theme.clear
+                                            color: Theme.clear
                                             Accessible.role: Accessible.PageTab
                                             Accessible.name: modelData.label
                                             HoverHandler { id: tabHover; cursorShape: Qt.PointingHandCursor }
                                             TapHandler { onTapped: window.coinTab = tab.modelData.key }
-                                            Text { anchors.centerIn: parent; text: tab.modelData.label; color: tab.on || tabHover.hovered ? Theme.text : Theme.muted; font.pixelSize: Theme.fontLabel }
+                                            Text { anchors.centerIn: parent; text: tab.modelData.label; color: tab.on || tabHover.hovered ? Theme.text : Theme.muted; font.pixelSize: Theme.fontLabel; Behavior on color { ColorAnimation { duration: Theme.fast } } }
                                         }
                                     }
                                 }
@@ -973,8 +989,9 @@ ApplicationWindow {
                                     property var modelData: moveBox.modelData
                                     width: coinBody.width
                                     height: window.rowHeight
-                                    radius: Theme.radius
+                                    radius: Theme.radiusRow
                                     color: moveHover.hovered ? Theme.hover : Theme.clear
+                                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                                     Accessible.role: Accessible.ListItem
                                     Accessible.name: moveTitle.text + " " + modelData.text
                                     HoverHandler { id: moveHover; cursorShape: Qt.PointingHandCursor }
@@ -1053,7 +1070,7 @@ ApplicationWindow {
                                     visible: moveBox.open
                                     width: parent.width
                                     height: moveFacts.height + 20
-                                    radius: Theme.radius
+                                    radius: Theme.radiusRow
                                     color: Theme.surface
                                     border.color: Theme.border
                                     Column {
@@ -1258,8 +1275,9 @@ ApplicationWindow {
                                     readonly property string tokens: lineHover.hovered ? "" : ((window.network.tokens_by_address || {})[modelData.address] || "")
                                     width: coinBody.width
                                     height: 56
-                                    radius: Theme.radius
+                                    radius: Theme.radiusRow
                                     color: lineHover.hovered ? Theme.hover : Theme.clear
+                                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                                     Accessible.role: Accessible.ListItem
                                     Accessible.name: (modelData.label || "") + " " + modelData.address
                                     HoverHandler { id: lineHover; cursorShape: Qt.PointingHandCursor }

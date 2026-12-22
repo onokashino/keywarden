@@ -6,30 +6,42 @@ import QtQuick
 QtObject {
     id: theme
 
+    // вид «как у системы»: кнопки и поля скруглены полностью, карточки с радиусом 18, слои
+    // рисуются белым с прозрачностью. Включает окно кошелька (main.cpp); выключить: там же
+    property bool system: false
+
     // --- размеры: одни на всё окно, свои числа в файлах не заводим
-    // скругления: мелочь (плашки), элементы управления и строки, карточки и окна
-    readonly property int radiusSmall: 6
-    readonly property int radius: 8
-    readonly property int radiusLarge: 12
+    // скругления: мелочь (плашки), элементы управления, строки списков, карточки и окна.
+    // Скругление больше половины высоты Qt сам срезает до половины: так получается пилюля
+    readonly property int radiusSmall: system ? 10 : 6
+    readonly property int radius: system ? 999 : 8
+    readonly property int radiusRow: system ? 12 : 8
+    readonly property int radiusLarge: system ? 18 : 12
     // высота кнопок и полей: обычная и в строке списка или заголовке раздела
-    readonly property int control: 32
-    readonly property int controlSmall: 26
+    readonly property int control: system ? 36 : 32
+    readonly property int controlSmall: system ? 28 : 26
+    // отступ текста в поле ввода сверху и снизу: от него высота поля
+    readonly property int fieldPad: system ? 12 : 8
     // отступ содержимого от края карточки и строки
-    readonly property int inset: 16
+    readonly property int inset: system ? 18 : 16
     // шрифты: подпись, второстепенный текст, основной, заголовок карточки, заголовок записи, заголовок страницы
-    readonly property int fontSmall: 12
-    readonly property int fontLabel: 13
-    readonly property int fontBody: 14
-    readonly property int fontTitle: 16
-    readonly property int fontHeading: 18
-    readonly property int fontDisplay: 22
+    // шкала системы (11, 12, 13) рассчитана на мелкие панели: в окне кошелька экран большой,
+    // поэтому размеры на ступень крупнее
+    readonly property int fontSmall: system ? 12 : 12
+    readonly property int fontLabel: system ? 13 : 13
+    readonly property int fontBody: system ? 14 : 14
+    readonly property int fontTitle: system ? 16 : 16
+    readonly property int fontHeading: system ? 20 : 18
+    readonly property int fontDisplay: system ? 30 : 22
     // главная сумма на экране кошелька
     readonly property int fontHero: 36
 
     // анимации можно выключить в настройках; длительности в мс, 0: без анимации
     property bool motion: true
-    readonly property int fast: motion ? 110 : 0
+    readonly property int fast: motion ? (system ? 120 : 110) : 0
     readonly property int smooth: motion ? 170 : 0
+    // раскрытие блока по высоте и прозрачности
+    readonly property int reveal: motion ? 220 : 0
     // плотный список: строки ниже, значки мельче
     property bool compact: false
     // цвета тегов, выбранные вручную: имя тега -> оттенок 0..359; хранятся на этом компьютере
@@ -65,15 +77,18 @@ QtObject {
     // акцент как цвет текста: сам акцент на тёмном фоне читается плохо
     readonly property color accentInk: Qt.lighter(accent, 1.45)
     // поле ввода должно отличаться от фона и карточки не только тонкой линией
-    readonly property color field: Qt.lighter(surface, 1.35)
-    readonly property color fieldBorder: Qt.alpha(muted, 0.45)
+    readonly property color field: system ? Qt.alpha(text, 0.1) : Qt.lighter(surface, 1.35)
+    readonly property color fieldBorder: system ? Qt.alpha(text, 0.12) : Qt.alpha(muted, 0.45)
+    // ненажатая кнопка и она же под указателем
+    readonly property color button: system ? Qt.alpha(text, 0.14) : surface
+    readonly property color buttonHover: system ? Qt.alpha(text, 0.24) : hover
     property color accentText: "white"
     property color accent: "#8b6cff"
     property color good: "#46c08f"
     readonly property color goodSurface: Qt.alpha(good, 0.15)
     property color danger: "#e5645a"
     property color warn: "#e0a84a"
-    readonly property string mono: "monospace"
+    property string mono: "monospace"
 
     readonly property var kinds: [
         { kind: "login", label: qsTr("Логин"), icon: "key-round" },

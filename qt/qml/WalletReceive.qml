@@ -53,6 +53,7 @@ Item {
         height: Theme.controlSmall
         radius: Theme.radius
         color: on ? Qt.alpha(Theme.accent, 0.16) : chipHover.hovered ? Theme.hover : Theme.clear
+        Behavior on color { ColorAnimation { duration: Theme.fast } }
         border.color: on ? Theme.accent : Theme.border
         Accessible.role: Accessible.RadioButton
         Accessible.name: label
@@ -107,6 +108,7 @@ Item {
                         height: addressText.implicitHeight + 28
                         radius: Theme.radiusLarge
                         color: addressHover.hovered ? Theme.hover : Theme.clear
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                         Accessible.role: Accessible.Button
                         Accessible.name: qsTr("Копировать адрес")
                         HoverHandler { id: addressHover; cursorShape: Qt.PointingHandCursor }
@@ -211,6 +213,7 @@ Item {
                             height: 46
                             radius: Theme.radiusLarge
                             color: choiceHover.hovered ? Theme.hover : Theme.clear
+                            Behavior on color { ColorAnimation { duration: Theme.fast } }
                             Accessible.role: Accessible.RadioButton
                             Accessible.name: (modelData.label || "") + " " + modelData.address
                             HoverHandler { id: choiceHover; cursorShape: Qt.PointingHandCursor }

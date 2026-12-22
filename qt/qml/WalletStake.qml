@@ -81,7 +81,8 @@ Item {
     }
 
     Column {
-        visible: view.staking.kind === undefined
+        // форма видна сразу; посередине только ошибка, когда показать больше нечего
+        visible: view.staking.kind === undefined && !!view.staking.error
         anchors.centerIn: parent
         width: parent.width
         spacing: 12
@@ -103,7 +104,7 @@ Item {
     }
 
     Flickable {
-        visible: view.staking.kind !== undefined
+        visible: view.staking.kind !== undefined || !view.staking.error
         anchors.fill: parent
         anchors.bottomMargin: 12
         contentHeight: body.height + 16
@@ -134,6 +135,16 @@ Item {
                     enabled: view.staking.loading !== true
                     onClicked: wallet.loadStake(view.network.id, view.fromIndex, true)
                 }
+            }
+
+            // сеть ещё отвечает: адрес уже виден, остальное появится на этом же месте
+            Text {
+                visible: view.staking.kind === undefined
+                width: parent.width
+                topPadding: 16
+                text: qsTr("Спрашиваем сеть…")
+                color: Theme.muted
+                font.pixelSize: Theme.fontLabel
             }
 
             // TRON: ресурсы и заморозка
@@ -183,6 +194,7 @@ Item {
                         height: Theme.control
                         radius: Theme.radius
                         color: picked ? Qt.alpha(Theme.accent, 0.16) : resourceHover.hovered ? Theme.hover : Theme.surface
+                        Behavior on color { ColorAnimation { duration: Theme.fast } }
                         border.color: picked ? Theme.accent : Theme.border
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: modelData.label

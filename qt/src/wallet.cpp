@@ -471,9 +471,10 @@ void Wallet::stakeAct(const QVariantMap &request)
 void Wallet::openSwap(const QString &coin, int fromIndex)
 {
     ++quoteSerial_;
-    swapping_ = {{"coin", coin}, {"state", "opening"}};
+    swapping_ = {{"coin", coin}, {"state", "opening"}, {"preparing", true}};
     emit swappingChanged();
-    call({{"cmd", "swap_open"}, {"coin", coin}, {"from_index", fromIndex}}, [this, coin](const QJsonObject &reply) {
+    // что на что меняется, служба знает без сети: форма рисуется сразу
+    call({{"cmd", "swap_info"}, {"coin", coin}}, [this, coin](const QJsonObject &reply) {
         if (swapping_["coin"].toString() != coin)
             return;
         if (reply.contains("error")) {
@@ -485,6 +486,15 @@ void Wallet::openSwap(const QString &coin, int fromIndex)
                 swapping_[field.key()] = field.value();
             swapping_["state"] = "ready";
         }
+        emit swappingChanged();
+    });
+    // адрес, остаток и монеты отправителя приходят следом
+    call({{"cmd", "swap_open"}, {"coin", coin}, {"from_index", fromIndex}}, [this, coin](const QJsonObject &reply) {
+        if (swapping_["coin"].toString() != coin)
+            return;
+        swapping_["preparing"] = false;
+        if (reply.contains("error"))
+            swapping_["prepareError"] = reply["error"].toString();
         emit swappingChanged();
     });
 }
