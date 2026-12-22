@@ -1,23 +1,25 @@
 // Content script: только работа с DOM. Какие поля логин/пароль/2FA, решает Rust (WASM в
 // background), выдавать ли пароль этому сайту, решает демон. Поля описываются без значений.
 import type { Classified, ContentMsg, DataField, FieldInfo, Login, LoginForm, Msg, Reply } from '../utils/messages';
-import { DEFAULT_PREFS, loadPrefs } from '../utils/prefs';
+import { DEFAULT_PREFS, listed, loadPrefs } from '../utils/prefs';
 import { t } from '../utils/i18n';
-import { applyTheme, cachedTheme, type Theme } from '../utils/theme';
+import { applyTheme, cachedTheme, THEME_RESET, type Theme } from '../utils/theme';
 
 // общий вид всех элементов на странице: нейтральная палитра Keywarden (как в приложении)
+// переменные темы задаём внутри закрытого дерева: страница до них не дотянется
 const CSS_BASE = `:host{all:initial}
-  .card{font:13px/1.45 Inter,system-ui,sans-serif;background:var(--kw-bg, #18181b);color:var(--kw-fg, #ececef);border:1px solid var(--kw-border, #2a2a2f);border-radius:14px;
+  .card{${THEME_RESET};--kw-layer:color-mix(in srgb,var(--kw-fg,#ececef) 12%,transparent);--kw-layer-hover:color-mix(in srgb,var(--kw-fg,#ececef) 22%,transparent);--kw-field:color-mix(in srgb,var(--kw-fg,#ececef) 8%,transparent);--kw-hair:color-mix(in srgb,var(--kw-fg,#ececef) 12%,transparent);}
+  .card{font:13px/1.45 Inter,system-ui,sans-serif;background:var(--kw-bg, #18181b);color:var(--kw-fg, #ececef);border:1px solid var(--kw-border, #2a2a2f);border-radius:18px;
     box-shadow:0 12px 32px #0009,0 0 0 1px #0004}
   .muted{color:var(--kw-muted, #8e8e98)}
-  button{all:unset;box-sizing:border-box;cursor:pointer;font:500 12px Inter,system-ui,sans-serif;padding:6px 12px;border-radius:8px;
-    border:1px solid var(--kw-input-border, #2c2d33);color:var(--kw-fg, #ececef);background:var(--kw-surface, #222227);transition:background .12s;white-space:nowrap}
-  button:hover{background:var(--kw-surface-hover, #2a2a30)}
+  button{all:unset;box-sizing:border-box;cursor:pointer;font:500 12px Inter,system-ui,sans-serif;padding:6px 14px;border-radius:999px;
+    border:1px solid transparent;color:var(--kw-fg, #ececef);background:var(--kw-layer);transition:background .12s;white-space:nowrap}
+  button:hover{background:var(--kw-layer-hover)}
   button:focus-visible{outline:2px solid var(--kw-primary, #7c5cff);outline-offset:1px}
   button.primary{background:var(--kw-primary, #7c5cff);border-color:var(--kw-primary, #7c5cff);color:var(--kw-on-primary, #fff)}
   button.primary:hover{background:var(--kw-primary-hover, #8a6dff)}
   button.ghost{background:transparent;border-color:transparent;color:var(--kw-muted, #8e8e98)}
-  button.ghost:hover{color:var(--kw-fg, #ececef);background:var(--kw-surface, #222227)}
+  button.ghost:hover{color:var(--kw-fg, #ececef);background:var(--kw-layer)}
   @keyframes kw-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}
   .anim{animation:kw-in .16s cubic-bezier(.22,1,.36,1)}
   @media (prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}`;
@@ -66,17 +68,38 @@ export default defineContentScript({
     let forms: LoginForm[] = [];
     let data: DataField[] = [];
     const decorated = new WeakSet<HTMLInputElement>();
+    const wired = new WeakSet<HTMLInputElement>();
     let prefs = DEFAULT_PREFS;
     // цвета темы приложения: их получает фоновая часть, здесь только читаем
     let theme: Theme | null = null;
     cachedTheme().then((v) => (theme = v));
     let otpDone = false;
+    const themed = (root: ShadowRoot) => applyTheme(root.querySelector('.card') as HTMLElement, theme);
+    /// на этом сайте расширение само ничего не показывает (список в настройках)
+    const off = () => listed(prefs.offSites, location.href);
+
+    // значки в полях: один общий пересчёт на кадр вместо таймера у каждого значка
+    const icons = new Set<() => void>();
+    let placing = 0;
+    const placeSoon = () => {
+      if (placing || !icons.size) return;
+      placing = requestAnimationFrame(() => {
+        placing = 0;
+        for (const place of [...icons]) place();
+      });
+    };
+    const sizes = new ResizeObserver(placeSoon);
+    for (const ev of ['scroll', 'resize', 'transitionend', 'animationend', 'focusin']) window.addEventListener(ev, placeSoon, { capture: true, passive: true });
+    // то, о чём событий нет (поле закрыли слоем без анимации), ловится редким общим проходом
+    ctx.setInterval(placeSoon, 1500);
 
     let timer: number | undefined;
     function watch(node: Node) {
       new MutationObserver(() => {
+        placeSoon();
         clearTimeout(timer);
-        timer = ctx.setTimeout(scan, 400) as unknown as number;
+        // страница успокоилась: поля разбираем заново, значки ставим на место уже по новой вёрстке
+        timer = ctx.setTimeout(() => scan().finally(placeSoon), 400) as unknown as number;
       }).observe(node, { childList: true, subtree: true });
     }
 
@@ -120,6 +143,7 @@ export default defineContentScript({
       return n;
     }
     let formList: HTMLFormElement[] = [];
+    let scanned = '';
 
     // --- сбор полей ---
     function visible(el: HTMLElement): boolean {
@@ -154,9 +178,16 @@ export default defineContentScript({
         maxlength: el instanceof HTMLInputElement && el.maxLength > 0 ? el.maxLength : null,
       }));
       if (!fields.some((f) => f.visible)) return;
-      const c = await ask<Classified>({ type: 'classify', fields }).catch(() => ({ forms: [], data: [] }) as Classified);
-      forms = c.forms;
-      data = foreign ? c.data.filter((d) => d.group === 'card') : c.data;
+      // страница перерисовалась, а поля те же: разбор не повторяем
+      const signature = JSON.stringify(fields);
+      if (signature !== scanned) {
+        const c = await ask<Classified>({ type: 'classify', fields }).catch(() => null);
+        if (!c) return;
+        scanned = signature;
+        forms = c.forms;
+        data = foreign ? c.data.filter((d) => d.group === 'card') : c.data;
+      }
+      if (off()) return;
       for (const f of forms) {
         for (const i of [f.username, f.password, ...f.new_passwords, f.otp]) {
           const el = i !== null ? inputs[i] : null;
@@ -192,12 +223,16 @@ export default defineContentScript({
     function decorate(el: HTMLInputElement, open: (auto: boolean) => void) {
       if (decorated.has(el)) return;
       decorated.add(el);
-      el.addEventListener('focus', () => {
-        if (!filling && prefs.menuOnFocus && menu?.anchor !== el) open(true);
-      });
-      el.addEventListener('click', (e) => {
-        if (e.isTrusted && !filling && prefs.menuOnFocus && !menu) open(true);
-      });
+      // поле могло уйти со страницы и вернуться: значок рисуем заново, а слушать его второй раз не надо
+      if (!wired.has(el)) {
+        wired.add(el);
+        el.addEventListener('focus', () => {
+          if (!filling && prefs.menuOnFocus && menu?.anchor !== el) open(true);
+        });
+        el.addEventListener('click', (e) => {
+          if (e.isTrusted && !filling && prefs.menuOnFocus && !menu) open(true);
+        });
+      }
       if (!prefs.icons) return;
       const host = document.createElement('keywarden-icon');
       const root = host.attachShadow({ mode: 'closed' });
@@ -252,14 +287,29 @@ export default defineContentScript({
         if (left === r.right - 28 && pad >= 36 && pad < r.width / 2) left = r.right - pad - 24;
         return left;
       };
+      let seen = '';
+      let checked = 0;
       const place = () => {
+        if (!el.isConnected) {
+          host.remove();
+          icons.delete(place);
+          sizes.unobserve(el);
+          decorated.delete(el);
+          return;
+        }
         const r = el.getBoundingClientRect();
+        const at = [r.left + window.scrollX, r.top + window.scrollY, r.width, r.height].map(Math.round).join();
+        // поле на месте: что рядом с ним и поверх него, перепроверяем не на каждый кадр
+        if (at === seen && Date.now() - checked < 350) return;
+        seen = at;
+        checked = Date.now();
         host.style.display = visible(el) && !covered() ? 'block' : 'none';
         host.style.top = `${r.top + window.scrollY + (r.height - 20) / 2}px`;
         host.style.left = `${free(r) + window.scrollX}px`;
       };
+      icons.add(place);
+      sizes.observe(el);
       place();
-      ctx.setInterval(place, 500);
       // mousedown, а не click: фокус остаётся в поле, меню не мигает
       root.querySelector('button')!.addEventListener('mousedown', (e) => {
         if (!real(e)) return;
@@ -471,18 +521,17 @@ export default defineContentScript({
     function showMenu(anchor: HTMLElement, title: string, items: MenuItem[], empty?: string, warn?: string) {
       closeMenu();
       const host = document.createElement('keywarden-menu');
-      applyTheme(host, theme);
       const root = host.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>${CSS_BASE}
-        .m{padding:6px;max-height:320px;overflow:auto;border-radius:14px}
+        .m{padding:6px;max-height:320px;overflow:auto;border-radius:18px}
         .t{display:flex;align-items:center;gap:7px;font:600 11px Inter,system-ui,sans-serif;color:var(--kw-muted, #8e8e98);padding:4px 8px 7px}
         .t i{flex:none;width:16px;height:16px}
         .t i svg{display:block;width:16px;height:16px}
-        .it{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:9px;background:transparent;text-align:left}
+        .it{display:flex;align-items:center;gap:10px;width:100%;padding:7px 8px;border:0;border-radius:12px;background:transparent;text-align:left}
         .it{transition:background .1s}
         .it.sel,.it:hover{background:var(--kw-active, #26272d)}
         .it:active{transform:scale(.985)}
-        .av{flex:none;width:28px;height:28px;border-radius:8px;background:var(--kw-surface, #222227);border:1px solid var(--kw-input-border, #2c2d33);display:grid;place-items:center;
+        .av{flex:none;width:28px;height:28px;border-radius:10px;background:var(--kw-surface, #222227);border:1px solid var(--kw-input-border, #2c2d33);display:grid;place-items:center;
           font:600 12px Inter,system-ui,sans-serif;color:var(--kw-fg-soft, #c9c9d1)}
         .tx{min-width:0;flex:1}
         .tx b,.tx small{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -490,8 +539,9 @@ export default defineContentScript({
         .tx small{color:var(--kw-muted, #8e8e98);font-size:11px;font-weight:400}
         .mono b{font-family:'JetBrains Mono',ui-monospace,monospace;letter-spacing:.5px}
         .e{padding:6px 8px 8px;color:var(--kw-muted, #8e8e98);font-size:12px}
-        .w{margin:0 2px 6px;padding:6px 8px;border-radius:8px;background:#f59e0b24;color:#f59e0b;font-size:11.5px;line-height:1.35;overflow-wrap:anywhere}</style>
+        .w{margin:0 2px 6px;padding:6px 10px;border-radius:12px;background:#f59e0b24;color:#f59e0b;font-size:11.5px;line-height:1.35;overflow-wrap:anywhere}</style>
         <div class="m card anim"><div class="t"><i>${LOGO}</i><span></span></div><div class="l"></div></div>`;
+      themed(root);
       root.querySelector('.t span')!.textContent = title;
       const list = root.querySelector('.l')!;
       if (warn) {
@@ -773,12 +823,12 @@ export default defineContentScript({
 
     function toast(text: string) {
       const host = document.createElement('keywarden-toast');
-      applyTheme(host, theme);
       const root = host.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>${CSS_BASE}
         .card{position:fixed;top:16px;right:16px;z-index:2147483647;padding:10px 14px;max-width:360px;display:flex;gap:8px;align-items:center}
         i{flex:none;width:20px;height:20px}
         i svg{display:block;width:20px;height:20px}</style><div class="card anim"><i>${LOGO}</i><span></span></div>`;
+      themed(root);
       root.querySelector('span')!.textContent = text;
       document.documentElement.appendChild(host);
       ctx.setTimeout(() => host.remove(), 4000);
@@ -787,7 +837,7 @@ export default defineContentScript({
     // --- предложение сохранить пароль ---
     function captureSubmit(form?: LoginForm) {
       const f = form ?? formFor();
-      if (!f || foreign) return;
+      if (!f || foreign || off()) return;
       const pwIdx = f.password ?? f.new_passwords[0] ?? null;
       const password = pwIdx !== null ? inputs[pwIdx]?.value : '';
       const username = f.username !== null ? inputs[f.username].value : '';
@@ -823,7 +873,6 @@ export default defineContentScript({
       const p = await ask<{ site: string; username: string; password: string; state: string } | null>({ type: 'pendingSave' }).catch(() => null);
       if (!p || document.querySelector('keywarden-save')) return;
       const host = document.createElement('keywarden-save');
-      applyTheme(host, theme);
       const root = host.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>${CSS_BASE}
         .b{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;overflow:hidden}
@@ -838,11 +887,11 @@ export default defineContentScript({
         .pw{display:flex;align-items:center;gap:6px;min-width:0}
         .pw b{font-family:'JetBrains Mono',ui-monospace,monospace;letter-spacing:.5px}
         .pw b.dots{letter-spacing:2px;color:var(--kw-fg-soft, #c9c9d1)}
-        .eye{padding:4px;display:grid;place-items:center;border-radius:6px}
+        .eye{padding:4px;display:grid;place-items:center;border-radius:999px}
         .eye svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
         .r{display:flex;gap:6px;align-items:center;padding:10px 14px;border-top:1px solid var(--kw-line, #26262b);background:var(--kw-sunken, #141417)}
         .uin{all:unset;box-sizing:border-box;min-width:0;flex:1;text-align:right;font:500 13px Inter,system-ui,sans-serif;color:var(--kw-fg, #ececef);
-          height:20px;line-height:18px;padding:0 8px;border-radius:6px;border:1px solid transparent}
+          height:22px;line-height:20px;padding:0 10px;border-radius:999px;border:1px solid transparent}
         .uin:hover{border-color:var(--kw-input-border, #2c2d33)}
         .uin:focus{border-color:var(--kw-primary, #7c5cff);background:var(--kw-sunken, #141417)}
         .sp{flex:1}</style>
@@ -854,6 +903,7 @@ export default defineContentScript({
           <div class="r"><button class="ghost never">${t('never_here')}</button><span class="sp"></span>
             <button class="n">${t('not_now')}</button><button class="p primary"></button></div>
         </div>`;
+      themed(root);
       if (p.state === 'locked') {
         // сохранять некуда, пока база закрыта: одна кнопка, после разблокировки показываем обычное предложение
         root.querySelectorAll('.who,.never').forEach((el) => el.remove());
@@ -958,16 +1008,17 @@ export default defineContentScript({
       if (panel) return panel.close();
       closeMenu();
       const host = document.createElement('keywarden-panel');
-      applyTheme(host, theme);
       const root = host.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>
+        .card{${THEME_RESET}}
         .p{position:fixed;top:10px;right:12px;z-index:2147483647;width:460px;max-width:calc(100vw - 24px);height:640px;max-height:calc(100vh - 20px);
-          border-radius:16px;overflow:hidden;background:var(--kw-sunken, #141417);border:1px solid var(--kw-border, #2a2a2f);
+          border-radius:20px;overflow:hidden;background:var(--kw-sunken, #141417);border:1px solid var(--kw-border, #2a2a2f);
           box-shadow:0 24px 64px #000a,0 0 0 1px #0006;animation:kw-p .18s cubic-bezier(.22,1,.36,1);transform-origin:top right}
         .p.out{animation:kw-out .12s ease-in forwards}
         iframe{border:0;width:100%;height:100%;display:block;color-scheme:dark}
         @keyframes kw-p{from{opacity:0;transform:translateY(-6px) scale(.98)}to{opacity:1;transform:none}}
-        @keyframes kw-out{to{opacity:0;transform:translateY(-4px) scale(.98)}}</style><div class="p"></div>`;
+        @keyframes kw-out{to{opacity:0;transform:translateY(-4px) scale(.98)}}</style><div class="p card"></div>`;
+      themed(root);
       const frame = document.createElement('iframe');
       frame.src = browser.runtime.getURL('/popup.html') + '#panel';
       frame.allow = 'clipboard-write';
@@ -1003,6 +1054,16 @@ export default defineContentScript({
       if (msg.type === 'notify') return void toast(msg.text);
       // ответ уходит в background: какой аккаунт скопировать
       if (msg.type === 'choose') return choose(document.body, msg.logins, msg.title).then((l) => l?.id ?? null);
+      if (msg.type === 'fillWith' || msg.type === 'fillOtp') {
+        // из окна расширения сообщение приходит во все фреймы: отвечает свой фрейм сайта, где есть куда вставить
+        if (foreign) return;
+        const now = active();
+        const target = msg.type === 'fillOtp' ? forms.find((x) => x.otp !== null) : formFor(now instanceof HTMLInputElement ? now : undefined);
+        if (!target) return;
+        if (msg.type === 'fillOtp') setValue(inputs[target.otp!], msg.code);
+        else fill(target, msg.username, msg.password);
+        return Promise.resolve(true);
+      }
       const act = active();
       const focused = act instanceof HTMLInputElement ? act : undefined;
       const f = formFor(focused);
@@ -1010,7 +1071,6 @@ export default defineContentScript({
         const el = inputs[f.otp ?? f.password ?? f.username ?? f.new_passwords[0]];
         if (el) quickFill(el, f);
       }
-      if (msg.type === 'fillWith' && f) fill(f, msg.username, msg.password);
       if (msg.type === 'togglePanel') togglePanel(msg.token);
       if (msg.type === 'showSave') showSave();
       if (msg.type === 'fillNew') {
@@ -1023,10 +1083,6 @@ export default defineContentScript({
             : [];
         targets.forEach((el) => setValue(el, msg.password));
         if (!targets.length) toast(t('toast_no_new_password_field'));
-      }
-      if (msg.type === 'fillOtp') {
-        const o = forms.find((x) => x.otp !== null);
-        if (o) setValue(inputs[o.otp!], msg.code);
       }
     });
 
@@ -1081,6 +1137,8 @@ export default defineContentScript({
       );
     browser.storage.onChanged.addListener((c) => {
       if (c.prefs) loadPrefs().then((p) => (prefs = p));
+      // база изменилась или закрылась: список учёток сайта берём заново
+      if (c.rev) cache = null;
       if (c.theme) theme = (c.theme.newValue as Theme | undefined) ?? null;
     });
     watch(document.documentElement);

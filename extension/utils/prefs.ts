@@ -17,9 +17,11 @@ export type Prefs = {
   fillOnLoad: boolean;
   /// сайты, где сохранять пароль не предлагаем никогда: `example.com` или с портом `localhost:3000`
   neverSites: string[];
+  /// сайты, где расширение ничего не показывает само: ни значков, ни меню, ни предложений сохранить
+  offSites: string[];
 };
 
-export const DEFAULT_PREFS: Prefs = { icons: true, menuOnFocus: true, offerSave: true, autoOtp: true, otpSubmit: false, otpClipboard: true, fillOnLoad: false, neverSites: [] };
+export const DEFAULT_PREFS: Prefs = { icons: true, menuOnFocus: true, offerSave: true, autoOtp: true, otpSubmit: false, otpClipboard: true, fillOnLoad: false, neverSites: [], offSites: [] };
 
 export async function loadPrefs(): Promise<Prefs> {
   const { prefs } = await browser.storage.local.get('prefs');
@@ -48,7 +50,8 @@ export function siteKey(text: string): string | null {
 }
 
 /// Сайт в списке целиком (любой порт) или именно с этим портом.
-export function neverSave(p: Prefs, url: string): boolean {
+export function listed(sites: string[], url: string): boolean {
   const u = new URL(url);
-  return p.neverSites.includes(u.hostname) || p.neverSites.includes(u.host);
+  return sites.includes(u.hostname) || sites.includes(u.host);
 }
+export const neverSave = (p: Prefs, url: string) => listed(p.neverSites, url) || listed(p.offSites, url);

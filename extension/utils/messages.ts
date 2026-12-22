@@ -43,7 +43,19 @@ export type Item = {
   /// публичные адреса кошелька: [подпись, адрес]
   addresses?: [string, string][];
   notes?: string;
+  /// остальные поля записи: у скрытого значения нет
+  fields?: ItemField[];
+  tags?: string[];
+  group_id?: string;
+  editable?: boolean;
 };
+
+export type ItemField = { name: string; label: string; value: string | null; protected: boolean };
+export type Template = { kind: string; label: string; fields: { name: string; label: string; protected: boolean; hint: string }[] };
+/// что можно скопировать или показать: основные поля или `field:<имя>` из карточки
+export type FieldRef = 'username' | 'password' | 'totp' | 'notes' | `field:${string}`;
+/// создание (без id, с kind) или правка записи: меняется только названное
+export type Edit = { id?: string; kind?: string; title?: string; notes?: string; group?: string; tags?: string[]; set: [string, string][] };
 
 export type Status = { connected: boolean; associated: boolean; locked: boolean; error?: string; reason?: 'host' | 'daemon' };
 
@@ -73,9 +85,12 @@ export type Msg =
   | { type: 'facets' }
   | { type: 'lock' }
   | { type: 'delete'; id: string }
-  | { type: 'create'; title: string; username: string; password: string; url: string }
+  | { type: 'edit'; edit: Edit }
+  | { type: 'templates' }
   | { type: 'item'; id: string }
-  | { type: 'copy'; id: string; field: 'username' | 'password' | 'totp' | 'notes' }
+  | { type: 'copy'; id: string; field: FieldRef }
+  | { type: 'reveal'; id: string; field: FieldRef }
+  | { type: 'copyText'; text: string }
   | { type: 'theme' }
   | { type: 'openUnlock' }
   | { type: 'passkeyCreate'; options: unknown }

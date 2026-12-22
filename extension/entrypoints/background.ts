@@ -218,6 +218,14 @@ export default defineBackground(() => {
     await browser.action.setBadgeText({ tabId, text }).catch(() => {});
   }
   browser.action.setBadgeBackgroundColor({ color: '#7c5cff' }).catch(() => {});
+  /// база изменилась или закрылась: счётчик на значке и списки под полями берутся заново
+  async function changed() {
+    const { rev = 0 } = (await browser.storage.local.get('rev')) as { rev?: number };
+    await browser.storage.local.set({ rev: rev + 1 });
+    await browser.storage.session.remove('popup').catch(() => {});
+    const [tab] = await browser.tabs.query({ active: true, currentWindow: true });
+    if (tab?.id !== undefined) badge(tab.id, tab.url);
+  }
 
   // тема приложения: спрашиваем у демона и кладём в хранилище, откуда её берут popup и страницы
   async function theme(): Promise<Theme | null> {
@@ -241,6 +249,15 @@ export default defineBackground(() => {
   // логин с первой страницы входа в два шага, ждёт пароль со второй
   const stepUser = new Map<number, { site: string; username: string; at: number }>();
 
+  let wasLocked = false;
+  /// Заполнение из окна расширения: отвечает тот фрейм сайта, где нашлась форма входа.
+  async function intoPage(tabId: number, m: ContentMsg) {
+    // панель на странице знает свою вкладку, но форма может быть во фрейме того же сайта: спрашиваем все,
+    // чужие фреймы на это сообщение молчат
+    const ok = await browser.tabs.sendMessage(tabId, m).catch(() => false);
+    if (!ok) throw new DaemonError('no_form', t(m.type === 'fillOtp' ? 'toast_no_otp_field' : 'toast_no_login_field'));
+  }
+
   async function handle(msg: Msg, sender: Browser.runtime.MessageSender): Promise<unknown> {
     await hydrated;
     switch (msg.type) {
@@ -252,8 +269,14 @@ export default defineBackground(() => {
         await keepPanels();
         return true;
       }
-      case 'status':
-        return status();
+      case 'status': {
+        const st = await status();
+        // база закрылась не из расширения: запомненный список окна больше показывать нельзя
+        if (!st.connected || !st.associated || st.locked) browser.storage.session.remove('popup').catch(() => {});
+        else if (wasLocked) changed();
+        wasLocked = st.connected && st.locked;
+        return st;
+      }
       case 'associate':
         return associate();
       case 'classify': {
@@ -278,7 +301,7 @@ export default defineBackground(() => {
         if (fromExtension(sender)) {
           // из popup: передаём учётку content script вкладки
           await stillAt(tabId, url);
-          await browser.tabs.sendMessage(tabId, { type: 'fillWith', username: r.username, password: r.password }, { frameId: frameOf(sender) });
+          await intoPage(tabId, { type: 'fillWith', username: r.username, password: r.password });
           return null;
         }
         return { username: r.username, password: r.password, extra: r.extra ?? [] };
@@ -304,7 +327,7 @@ export default defineBackground(() => {
         const r = await call({ action: 'totp', id: msg.id, url });
         if (fromExtension(sender)) {
           await stillAt(tabId, url);
-          await browser.tabs.sendMessage(tabId, { type: 'fillOtp', code: r.code }, { frameId: frameOf(sender) });
+          await intoPage(tabId, { type: 'fillOtp', code: r.code });
           return null;
         }
         return r.code as string;
@@ -331,18 +354,30 @@ export default defineBackground(() => {
       case 'delete':
         if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
         await call({ action: 'delete', id: msg.id });
+        changed();
         return null;
       case 'lock':
         if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
         await call({ action: 'lock' });
+        changed();
         return null;
-      case 'create': {
-        // новая запись из popup: адрес и данные ввёл сам пользователь в окне расширения
+      case 'edit': {
+        // запись из окна расширения: всё в ней ввёл сам пользователь
         if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
-        if (!msg.password) throw new DaemonError('invalid', t('err_password_required'));
-        const r = await call({ action: 'save', url: msg.url, username: msg.username, password: msg.password, title: msg.title || null, update_id: null });
+        const r = await call({ action: 'edit', ...msg.edit });
+        changed();
         return r.id as string;
       }
+      case 'templates':
+        if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
+        return (await call({ action: 'templates' })).kinds;
+      case 'reveal':
+        if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
+        return (await call({ action: 'reveal', id: msg.id, field: msg.field })).value as string;
+      case 'copyText':
+        if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
+        await call({ action: 'copy_text', text: msg.text });
+        return true;
       case 'facets': {
         if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
         const r = await call({ action: 'facets' });
@@ -429,6 +464,7 @@ export default defineBackground(() => {
         // логин можно поправить в окне, но только у новой записи: обновление идёт по id найденной
         const username = p.state === 'new' && typeof msg.username === 'string' ? msg.username.trim() : p.username;
         await call({ action: 'save', url: p.url, username, password: p.password, update_id: p.state === 'changed' ? p.id : null });
+        changed();
         return true;
       }
       case 'passkeyCreate':

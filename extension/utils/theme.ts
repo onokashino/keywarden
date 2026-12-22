@@ -32,6 +32,12 @@ const VARS: [string, string][] = [
   ['info-fg', 'info.foreground'],
 ];
 
+const DERIVED = ['fg-soft', 'fg-dim', 'border-strong', 'backdrop', 'chip', 'chip-border'];
+
+/// Сброс всех переменных темы: страница могла задать их нашему элементу снаружи и поменять вид меню.
+/// Стоит в стилях на том же элементе, куда потом вешается тема, поэтому её значения остаются.
+export const THEME_RESET = [...VARS.map(([name]) => name), ...DERIVED].map((name) => `--kw-${name}:initial`).join(';');
+
 const mix = (a: string, share: number, b: string) => `color-mix(in srgb, ${a} ${share}%, ${b})`;
 
 export function themeVars(theme: Theme | null): Record<string, string> {

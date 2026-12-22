@@ -37,9 +37,6 @@
   "err_extension_only": {
     "message": "Allowed only from the extension window"
   },
-  "err_password_required": {
-    "message": "Password is required"
-  },
   "err_outdated": {
     "message": "The extension did not fully update: click \"Update\" on chrome://extensions"
   },
@@ -196,9 +193,6 @@
   "address_copied": {
     "message": "Address copied"
   },
-  "need_url_password": {
-    "message": "Site address and password are required"
-  },
   "entry_saved": {
     "message": "Entry saved to Keywarden"
   },
@@ -311,9 +305,6 @@
   },
   "generate": {
     "message": "Generate"
-  },
-  "new_entry_hint": {
-    "message": "The entry goes to the browser entries folder, you can complete it in the Keywarden app."
   },
   "cancel": {
     "message": "Cancel"
@@ -651,5 +642,65 @@
   },
   "deleted_to_bin": {
     "message": "Moved to the recycle bin. Restore it in the app"
+  },
+  "toast_no_otp_field": {
+    "message": "No code field on this page"
+  },
+  "edit": {
+    "message": "Edit"
+  },
+  "edit_entry": {
+    "message": "Edit entry"
+  },
+  "entry_details": {
+    "message": "Entry details"
+  },
+  "fields": {
+    "message": "Fields"
+  },
+  "tags": {
+    "message": "Tags"
+  },
+  "tags_placeholder": {
+    "message": "comma-separated: work, mail"
+  },
+  "folder_and_tags": {
+    "message": "Folder and tags"
+  },
+  "folder_browser": {
+    "message": "Folder “Из браузера”"
+  },
+  "folder_keep": {
+    "message": "Keep the folder"
+  },
+  "keep_secret": {
+    "message": "Empty: keep as is"
+  },
+  "need_title": {
+    "message": "The entry needs a title"
+  },
+  "hide": {
+    "message": "Hide"
+  },
+  "reveal_confirm": {
+    "message": "Confirm in the Keywarden window"
+  },
+  "off_sites": {
+    "message": "Sites where the extension is off"
+  },
+  "off_sites_add": {
+    "message": "Add a site: no icons, menus or save prompts"
+  },
+  "off_sites_empty": {
+    "message": "Empty. Filling by shortcut and from this window works everywhere."
+  },
+  "shortcut_unset": {
+    "message": "not set"
+  },
+  "shortcut_change_hint": {
+    "message": "Changed in browser settings"
+  },
+  "change": {
+    "message": "Change"
   }
 }

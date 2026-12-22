@@ -518,6 +518,14 @@ if (SHOTS) {
   await popup.waitForTimeout(800);
   await popup.screenshot({ path: `${SHOTS}/ext-note.png` });
   await popup.getByTitle('Назад').click();
+  await popup.locator('.item', { hasText: 'Me' }).first().click();
+  await popup.waitForTimeout(800);
+  await popup.screenshot({ path: `${SHOTS}/ext-identity.png` });
+  await popup.getByRole('button', { name: 'Править' }).click();
+  await popup.waitForTimeout(800);
+  await popup.screenshot({ path: `${SHOTS}/ext-edit.png` });
+  await popup.getByTitle('Назад').click();
+  await popup.getByTitle('Назад').click();
   await popup.getByRole('button', { name: 'Генератор' }).click();
   await popup.waitForTimeout(800);
   await popup.screenshot({ path: `${SHOTS}/ext-generator.png` });
@@ -618,7 +626,12 @@ assert(gateVals.ccnum === '4111111111111111' && gateVals.cvc === '123' && gateVa
 await shop.close();
 
 // 10b. меню по правой кнопке мыши: вход в форме, которую Keywarden сам не распознал
-await send({ type: 'create', title: 'Odd', username: 'odd-user', password: 'Odd-pass-1', url: 'http://127.0.0.3:8765' });
+const oddId = (await send({ type: 'edit', edit: { kind: 'login', title: 'Odd', set: [['UserName', 'odd-user'], ['Password', 'Odd-pass-1'], ['URL', 'http://127.0.0.3:8765']] } })).value;
+// правка из окна расширения меняет только названное; поле вне шаблона не принимается
+await send({ type: 'edit', edit: { id: oddId, title: 'Odd one', tags: ['e2e'], set: [] } });
+const oddItem = (await send({ type: 'item', id: oddId })).value;
+assert(oddItem.title === 'Odd one' && oddItem.username === 'odd-user' && oddItem.editable && oddItem.tags.includes('e2e'), `правка записи: ${JSON.stringify(oddItem)}`);
+assert(!(await send({ type: 'edit', edit: { id: oddId, set: [['Seed', 'x']] } })).ok, 'чужое поле из расширения не пишется');
 const server3 = http.createServer(server.listeners('request')[0]);
 await new Promise((r) => server3.listen(8765, '127.0.0.3', r));
 const odd = await ctx.newPage();
@@ -724,13 +737,13 @@ await two.close();
 
 // 10b. сайт с портом добавлен в «никогда не предлагать» руками: на нём окна сохранения больше нет
 await popup.getByRole('button', { name: 'Настройки' }).click();
-await popup.getByPlaceholder('example.com, localhost:3000').fill('http://127.0.0.3:8765/any/path');
+await popup.getByPlaceholder('example.com, localhost:3000').last().fill('http://127.0.0.3:8765/any/path');
 await popup.keyboard.press('Enter');
 await popup.waitForTimeout(400);
 const never = await popup.evaluate(async () => (await chrome.storage.local.get('prefs')).prefs.neverSites);
 assert(never.includes('127.0.0.3:8765'), `сайт с портом в списке: ${JSON.stringify(never)}`);
 if (SHOTS) {
-  await popup.getByPlaceholder('example.com, localhost:3000').scrollIntoViewIfNeeded();
+  await popup.getByPlaceholder('example.com, localhost:3000').last().scrollIntoViewIfNeeded();
   await popup.screenshot({ path: `${SHOTS}/ext-never.png` });
 }
 const quiet = await ctx.newPage();
@@ -813,8 +826,19 @@ await th.goto('http://localhost:8765/login');
 await th.waitForTimeout(1500);
 await th.focus('#user');
 await th.waitForSelector('keywarden-menu');
-const menuBg = await th.evaluate(() => document.querySelector('keywarden-menu').style.getPropertyValue('--kw-bg'));
-assert(menuBg === '#f6f7f8', `меню на странице взяло фон темы: ${menuBg}`);
+// тема задаётся внутри закрытого дерева меню (страница её не видит и не подменит): смотрим через отладчик
+const cdp = await ctx.newCDPSession(th);
+await cdp.send('DOM.enable');
+await cdp.send('CSS.enable');
+const walk = (n, hit) => (hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map((c) => walk(c, hit)).find(Boolean));
+const tree = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })).root;
+const menuHost = walk(tree, (n) => n.localName === 'keywarden-menu');
+const menuCard = walk(menuHost, (n) => (n.attributes ?? []).includes('m card anim'));
+const menuStyle = (await cdp.send('CSS.getComputedStyleForNode', { nodeId: menuCard.nodeId })).computedStyle;
+const menuBg = menuStyle.find((x) => x.name === 'background-color').value;
+assert(menuBg === 'rgb(246, 247, 248)', `меню на странице взяло фон темы: ${menuBg}`);
+const outside = await th.evaluate(() => document.querySelector('keywarden-menu').style.getPropertyValue('--kw-bg'));
+assert(outside === '', `переменные темы снаружи меню не видны: ${outside}`);
 await th.waitForTimeout(500);
 if (SHOTS) await th.screenshot({ path: `${SHOTS}/ext-theme-menu.png`, clip: { x: 0, y: 0, width: 700, height: 420 } });
 fs.rmSync(path.join(themeDir, 'noctalia.json'));

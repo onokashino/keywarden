@@ -92,17 +92,17 @@
     display: flex;
     align-items: center;
     gap: 6px;
-    padding: 0 8px 0 9px;
-    border-radius: 9px;
-    border: 1px solid var(--kw-input-border, #2c2d33);
-    background: var(--kw-sunken, #1b1b1f);
+    padding: 0 10px 0 13px;
+    border-radius: 999px;
+    border: 1px solid var(--kw-hair);
+    background: var(--kw-field);
     color: var(--kw-muted, #8e8e98);
     font: 500 12px Inter, system-ui, sans-serif;
     cursor: pointer;
     transition: border-color 0.12s, background 0.12s;
   }
   .trigger:hover {
-    background: var(--kw-surface, #222227);
+    background: var(--kw-layer);
   }
   .trigger.on {
     color: var(--kw-fg, #ececef);
@@ -144,8 +144,8 @@
     max-height: 260px;
     overflow-y: auto;
     z-index: 30;
-    padding: 4px;
-    border-radius: 12px;
+    padding: 5px;
+    border-radius: 16px;
     border: 1px solid var(--kw-input-border, #2c2d33);
     background: var(--kw-segment, #1f1f23);
     box-shadow: 0 14px 32px #000a;
@@ -158,7 +158,7 @@
     align-items: center;
     gap: 8px;
     padding: 7px 10px;
-    border-radius: 8px;
+    border-radius: 11px;
     color: var(--kw-fg, #ececef);
     font: 400 12px Inter, system-ui, sans-serif;
     cursor: pointer;

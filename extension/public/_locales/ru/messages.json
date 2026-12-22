@@ -37,9 +37,6 @@
   "err_extension_only": {
     "message": "Только из окна расширения"
   },
-  "err_password_required": {
-    "message": "Нужен пароль"
-  },
   "err_outdated": {
     "message": "Расширение обновилось не полностью: нажмите «Обновить» на chrome://extensions"
   },
@@ -196,9 +193,6 @@
   "address_copied": {
     "message": "Адрес скопирован"
   },
-  "need_url_password": {
-    "message": "Нужны адрес сайта и пароль"
-  },
   "entry_saved": {
     "message": "Запись сохранена в Keywarden"
   },
@@ -311,9 +305,6 @@
   },
   "generate": {
     "message": "Сгенерировать"
-  },
-  "new_entry_hint": {
-    "message": "Запись попадёт в папку «Из браузера», её можно дополнить в приложении Keywarden."
   },
   "cancel": {
     "message": "Отмена"
@@ -651,5 +642,65 @@
   },
   "deleted_to_bin": {
     "message": "Запись в корзине. Вернуть можно в приложении"
+  },
+  "toast_no_otp_field": {
+    "message": "На странице нет поля для кода"
+  },
+  "edit": {
+    "message": "Править"
+  },
+  "edit_entry": {
+    "message": "Правка записи"
+  },
+  "entry_details": {
+    "message": "Данные записи"
+  },
+  "fields": {
+    "message": "Поля"
+  },
+  "tags": {
+    "message": "Теги"
+  },
+  "tags_placeholder": {
+    "message": "через запятую: работа, почта"
+  },
+  "folder_and_tags": {
+    "message": "Папка и теги"
+  },
+  "folder_browser": {
+    "message": "Папка «Из браузера»"
+  },
+  "folder_keep": {
+    "message": "Папку не менять"
+  },
+  "keep_secret": {
+    "message": "Пусто: не менять"
+  },
+  "need_title": {
+    "message": "Нужно название записи"
+  },
+  "hide": {
+    "message": "Скрыть"
+  },
+  "reveal_confirm": {
+    "message": "Подтвердите показ в окне Keywarden"
+  },
+  "off_sites": {
+    "message": "Сайты, где расширение выключено"
+  },
+  "off_sites_add": {
+    "message": "Добавить сайт: без значков, меню и предложений сохранить"
+  },
+  "off_sites_empty": {
+    "message": "Пусто. Заполнение по клавише и из этого окна работает везде."
+  },
+  "shortcut_unset": {
+    "message": "не задано"
+  },
+  "shortcut_change_hint": {
+    "message": "Меняется в настройках браузера"
+  },
+  "change": {
+    "message": "Изменить"
   }
 }

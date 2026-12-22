@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Filter, Folder, GenOptions, Item, Login, Msg, Reply, Status } from '../../utils/messages';
+  import type { Edit, FieldRef, Filter, Folder, GenOptions, Item, Login, Msg, Reply, Status, Template } from '../../utils/messages';
   import { AUTH_PERMS, DEFAULT_PREFS, loadPrefs, savePrefs, siteKey, type Prefs } from '../../utils/prefs';
   import Select from './Select.svelte';
   import { t } from '../../utils/i18n';
@@ -19,7 +19,7 @@
   }
 
   type Tab = 'vault' | 'generator' | 'settings';
-  type View = { kind: 'list' } | { kind: 'item' } | { kind: 'new' };
+  type View = { kind: 'list' } | { kind: 'item' } | { kind: 'form' };
   let tab = $state<Tab>('vault');
   let view = $state<View>({ kind: 'list' });
   let status = $state<Status | null>(null);
@@ -81,11 +81,18 @@
   }
 
   // --- загрузка ---
+  // список, с которым окно закрыли: при открытии рисуем его сразу, свежий приходит следом.
+  // Лежит в памяти браузера (storage.session), без секретов; фоновая часть стирает его при блокировке
+  type Snapshot = { host: string; site: Login[]; all: Login[]; folders: Folder[]; tags: [string, number][] };
   async function refresh() {
     loading = true;
-    prefs = await loadPrefs();
-    status = await ask<Status>({ type: 'status' }).catch((e) => ({ connected: false, associated: false, locked: false, error: e.message }));
-    const [t] = await browser.tabs.query({ active: true, currentWindow: true });
+    const [p, st, [t]] = await Promise.all([
+      loadPrefs(),
+      ask<Status>({ type: 'status' }).catch((e) => ({ connected: false, associated: false, locked: false, error: e.message }) as Status),
+      browser.tabs.query({ active: true, currentWindow: true }),
+    ]);
+    prefs = p;
+    status = st;
     pageUrl = t?.url?.startsWith('http') ? t.url : '';
     try {
       host = pageUrl ? new URL(pageUrl).hostname : '';
@@ -93,16 +100,34 @@
       host = '';
     }
     if (!ready) return void (loading = false);
+    const plain = !query && !filtered;
+    const { popup } = (await browser.storage.session.get('popup').catch(() => ({}))) as { popup?: Snapshot };
+    if (plain && popup?.host === host) {
+      ({ site, all, folders, tags } = popup);
+      loading = false;
+      searchEl?.focus();
+    }
     const [o, s] = await Promise.all([
       ask<typeof offer>({ type: 'pendingSave' }).catch(() => null),
       ask<Login[]>({ type: 'logins' }).catch(() => [] as Login[]),
+      search(),
+      loadFacets(),
     ]);
     offer = o;
     site = s;
-    await Promise.all([search(), loadFacets()]);
     loading = false;
+    if (plain) browser.storage.session.set({ popup: $state.snapshot({ host, site, all, folders, tags }) }).catch(() => {});
     searchEl?.focus();
   }
+  // база закрыта: ждём, пока её откроют (кнопкой отсюда или в самом приложении), и показываем список сами
+  $effect(() => {
+    if (!status?.connected || !status.associated || !status.locked) return;
+    const poll = setInterval(async () => {
+      const st = await ask<Status>({ type: 'status' }).catch(() => null);
+      if (st?.connected && !st.locked) refresh();
+    }, 1000);
+    return () => clearInterval(poll);
+  });
 
   // --- фильтры: тип, папка, тег ---
   const KINDS: [string, string][] = [
@@ -150,6 +175,7 @@
   // --- карточка записи ---
   async function open(id: string) {
     menuFor = null;
+    revealed = {};
     try {
       item = await ask<Item>({ type: 'item', id });
       left = item.totp?.[1] ?? 0;
@@ -177,13 +203,30 @@
 
   // какая кнопка только что скопировала: иконка на секунду становится галочкой
   let copied = $state('');
-  async function copy(id: string, field: 'username' | 'password' | 'totp' | 'notes') {
+  async function copy(id: string, field: FieldRef) {
     menuFor = null;
     try {
       await ask({ type: 'copy', id, field });
       copied = `${id}:${field}`;
       setTimeout(() => copied === `${id}:${field}` && (copied = ''), 1200);
-      say(t(`copied_${field}`));
+      say(field.startsWith('field:') ? t('toast_copied') : t(`copied_${field as 'username'}`));
+    } catch (e) {
+      say((e as Error).message);
+    }
+  }
+
+  // скрытые поля, показанные в этой карточке: значение приходит после «да» в окне Keywarden
+  // и забывается, как только карточку закрыли
+  let revealed = $state<Record<string, string>>({});
+  async function reveal(id: string, field: FieldRef) {
+    if (field in revealed) {
+      const { [field]: _, ...rest } = revealed;
+      return void (revealed = rest);
+    }
+    try {
+      say(t('reveal_confirm'));
+      const value = await ask<string>({ type: 'reveal', id, field });
+      if (item?.id === id) revealed = { ...revealed, [field]: value };
     } catch (e) {
       say((e as Error).message);
     }
@@ -223,29 +266,139 @@
 
   const openSite = (url: string) => browser.tabs.create({ url: url.includes('://') ? url : `https://${url}` });
 
-  // --- новая запись ---
-  let draft = $state({ title: '', username: '', password: '', url: '', show: false });
+  // --- форма записи: новая или правка ---
+  type Draft = { id?: string; kind: string; title: string; notes: string; group: string; tags: string; values: Record<string, string>; show: Record<string, boolean> };
+  const blank = (): Draft => ({ kind: 'login', title: '', notes: '', group: '', tags: '', values: {}, show: {} });
+  let draft = $state<Draft>(blank());
+  // что было в записи до правки: в базу уходит только изменённое
+  let before: Draft | null = null;
+  let templates = $state<Template[]>([]);
+  // поля записи вне шаблона (свои поля), которые расширению видны
+  let ownFields = $state<{ name: string; label: string; protected: boolean; hint: string }[]>([]);
+  const formFields = $derived([...(templates.find((x) => x.kind === draft.kind)?.fields ?? []), ...ownFields]);
+  const tagList = (text: string) => [...new Set(text.split(',').map((x) => x.trim().replace(/^#/, '')).filter(Boolean))];
+
+  async function loadTemplates() {
+    if (!templates.length) templates = await ask<Template[]>({ type: 'templates' });
+  }
   async function startNew() {
     menuFor = null;
-    draft = { title: host, username: '', password: '', url: pageUrl ? new URL(pageUrl).origin : '', show: false };
+    try {
+      await loadTemplates();
+    } catch (e) {
+      return say((e as Error).message);
+    }
+    before = null;
+    ownFields = [];
+    draft = { ...blank(), title: host, values: { URL: pageUrl ? new URL(pageUrl).origin : '' } };
     back = false;
-    view = { kind: 'new' };
-    draft.password = await ask<string>({ type: 'generate' }).catch(() => '');
+    view = { kind: 'form' };
+    draft.values.Password = await ask<string>({ type: 'generate' }).catch(() => '');
   }
-  async function createItem() {
-    if (!draft.url || !draft.password) return say(t('need_url_password'));
+  async function startEdit() {
+    if (!item) return;
+    try {
+      await loadTemplates();
+    } catch (e) {
+      return say((e as Error).message);
+    }
+    const known = new Set(templates.find((x) => x.kind === item!.kind)?.fields.map((f) => f.name));
+    const fields = item.fields ?? [];
+    ownFields = fields.filter((f) => !known.has(f.name)).map((f) => ({ name: f.name, label: f.label, protected: f.protected, hint: '' }));
+    const values: Record<string, string> = { UserName: item.username, URL: item.url };
+    for (const f of fields) if (f.value !== null) values[f.name] = f.value;
+    draft = {
+      id: item.id,
+      kind: item.kind ?? 'login',
+      title: item.title,
+      notes: item.notes ?? '',
+      group: folders.some((f) => f.id === item!.group_id) ? item.group_id! : '',
+      tags: (item.tags ?? []).join(', '),
+      values,
+      show: {},
+    };
+    before = $state.snapshot(draft) as Draft;
+    back = false;
+    view = { kind: 'form' };
+  }
+  function closeForm() {
+    back = true;
+    view = { kind: draft.id && item ? 'item' : 'list' };
+  }
+  async function saveForm() {
+    const title = draft.title.trim();
+    if (!title) return say(t('need_title'));
+    const d = $state.snapshot(draft) as Draft;
+    const names = formFields.map((f) => f.name);
+    let edit: Edit;
+    if (before) {
+      const was = before;
+      edit = { id: d.id, set: names.filter((n) => (d.values[n] ?? '') !== (was.values[n] ?? '')).map((n) => [n, d.values[n] ?? '']) };
+      if (title !== was.title) edit.title = title;
+      if (d.notes !== was.notes) edit.notes = d.notes;
+      if (d.group !== was.group && d.group) edit.group = d.group;
+      if (d.tags !== was.tags) edit.tags = tagList(d.tags);
+    } else {
+      edit = { kind: d.kind, title, notes: d.notes, tags: tagList(d.tags), set: names.filter((n) => d.values[n]).map((n) => [n, d.values[n]]) };
+      if (d.group) edit.group = d.group;
+    }
     busy = true;
     try {
-      await ask({ type: 'create', title: draft.title, username: draft.username, password: draft.password, url: draft.url });
+      const id = await ask<string>({ type: 'edit', edit });
       say(t('entry_saved'));
       back = true;
-      view = { kind: 'list' };
-      await refresh();
+      if (before) await open(id);
+      else view = { kind: 'list' };
+      refresh();
     } catch (e) {
       say((e as Error).message);
     } finally {
       busy = false;
     }
+  }
+
+  // --- клавиатура: стрелки ходят по списку, Enter в поиске действует на первую запись ---
+  const rows = () => [...document.querySelectorAll<HTMLElement>('.scroll .item[role="button"]')];
+  function searchKey(e: KeyboardEvent) {
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      rows()[0]?.focus();
+    } else if (e.key === 'Enter') {
+      clearTimeout(timer);
+      const first = (!query && !filtered ? site[0] : undefined) ?? others[0];
+      if (!first) return;
+      if (onSite(first.id)) run({ type: 'fill', id: first.id });
+      else open(first.id);
+    }
+  }
+  function rowKey(e: KeyboardEvent, id: string) {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === 'Enter') return void open(id);
+    if (e.key !== 'ArrowDown' && e.key !== 'ArrowUp') return;
+    e.preventDefault();
+    const list = rows();
+    const next = list[list.indexOf(e.currentTarget as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1)];
+    if (next) next.focus();
+    else if (e.key === 'ArrowUp') searchEl?.focus();
+  }
+  /// меню записи: фокус на первый пункт, стрелки по кругу, Esc возвращает на кнопку
+  function menuKeys(node: HTMLElement) {
+    const items = () => [...node.querySelectorAll<HTMLElement>('button')];
+    const opener = node.parentElement?.querySelector<HTMLElement>(':scope > button');
+    items()[0]?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        menuFor = null;
+        opener?.focus();
+      } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+        e.preventDefault();
+        const list = items();
+        list[(list.indexOf(document.activeElement as HTMLElement) + (e.key === 'ArrowDown' ? 1 : -1) + list.length) % list.length]?.focus();
+      }
+    };
+    node.addEventListener('keydown', onKey);
+    return { destroy: () => node.removeEventListener('keydown', onKey) };
   }
 
   // --- генератор ---
@@ -288,11 +441,19 @@
     generate();
   }
   async function copyGenerated() {
-    await navigator.clipboard.writeText(generated);
-    say(t('password_copied'));
+    // через Keywarden, а не напрямую: так пароль сам сотрётся из буфера
+    try {
+      await ask({ type: 'copyText', text: generated });
+      say(t('password_copied'));
+    } catch (e) {
+      say((e as Error).message);
+    }
   }
 
-  let neverDraft = $state('');
+  let siteDraft = $state<Record<'neverSites' | 'offSites', string>>({ neverSites: '', offSites: '' });
+  // сочетание клавиш берём у браузера: его могли сменить или снять
+  let shortcut = $state<string[]>([]);
+  browser.commands.getAll().then((all) => (shortcut = (all.find((c) => c.name === 'fill-login')?.shortcut ?? '').split('+').filter(Boolean)));
   // вход в окне браузера: включён, пока выдано разрешение (отдельной настройки нет)
   let basicAuth = $state(false);
   browser.permissions.contains(AUTH_PERMS).then((v) => (basicAuth = v));
@@ -334,6 +495,7 @@
     {:else if name === 'plus'}<path d="M12 5v14M5 12h14" />
     {:else if name === 'lock'}<rect x="4" y="11" width="16" height="10" rx="2" /><path d="M8 11V7a4 4 0 0 1 8 0v4" />
     {:else if name === 'trash'}<path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" />
+    {:else if name === 'edit'}<path d="M12 20h9M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z" />
     {:else if name === 'more'}<circle cx="5" cy="12" r="1.2" /><circle cx="12" cy="12" r="1.2" /><circle cx="19" cy="12" r="1.2" />
     {:else if name === 'fill'}<path d="M4 12h12M12 6l6 6-6 6M20 4v16" />
     {:else if name === 'regen'}<path d="M21 12a9 9 0 1 1-3-6.7L21 8" /><path d="M21 3v5h-5" />
@@ -370,7 +532,7 @@
 {/snippet}
 
 {#snippet row(l: Login, suggest: boolean, i = 0)}
-  <div in:fly={{ y: 6, duration: ms(200), delay: ms(Math.min(i, 10) * 22), easing: cubicOut }} class="item" role="button" tabindex="0" onclick={() => open(l.id)} onkeydown={(e) => e.key === 'Enter' && open(l.id)}>
+  <div in:fly={{ y: 6, duration: ms(200), delay: ms(Math.min(i, 10) * 22), easing: cubicOut }} class="item" role="button" tabindex="0" onclick={() => open(l.id)} onkeydown={(e) => rowKey(e, l.id)}>
     {@render avatar(l)}
     <span class="who">
       <b>{l.title || t('untitled')}</b>
@@ -384,7 +546,7 @@
         {@render svg('more')}
       </button>
       {#if menuFor === l.id}
-        <div class="pop" class:up={menuUp} in:scale={{ start: 0.94, duration: ms(130), easing: cubicOut }} role="menu" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.key === 'Escape' && (menuFor = null)}>
+        <div class="pop" class:up={menuUp} in:scale={{ start: 0.94, duration: ms(130), easing: cubicOut }} role="menu" tabindex="-1" use:menuKeys onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
           {#if onSite(l.id)}
             <button role="menuitem" onclick={() => run({ type: 'fill', id: l.id })}>{@render svg('fill')}{t('fill')}</button>
           {/if}
@@ -404,6 +566,41 @@
       {/if}
     </span>
   </div>
+{/snippet}
+
+{#snippet siteList(key: 'neverSites' | 'offSites')}
+  {@const here = host && !prefs[key].includes(host)}
+  <h2>{t(key === 'offSites' ? 'off_sites' : 'never_sites')}</h2>
+  <form
+    class="card form"
+    onsubmit={(e) => {
+      e.preventDefault();
+      const site = siteKey(siteDraft[key]);
+      if (!site) return;
+      if (!prefs[key].includes(site)) setPref(key, [...prefs[key], site]);
+      siteDraft[key] = '';
+    }}
+  >
+    <div class="input">
+      <small>{t(key === 'offSites' ? 'off_sites_add' : 'never_sites_add')}</small>
+      <span class="with">
+        <input bind:value={siteDraft[key]} placeholder="example.com, localhost:3000" autocomplete="off" spellcheck="false" />
+        <button class="ghost small" type="submit" disabled={!siteKey(siteDraft[key])}>{t('add')}</button>
+      </span>
+    </div>
+  </form>
+  {#if here}
+    <button class="outline small site" onclick={() => setPref(key, [...prefs[key], host])}>{@render svg('plus')}{host}</button>
+  {/if}
+  {#if prefs[key].length === 0}
+    <p class="hint pad">{t(key === 'offSites' ? 'off_sites_empty' : 'never_sites_empty')}</p>
+  {:else}
+    <section class="card">
+      {#each prefs[key] as s (s)}
+        <div class="field"><span class="val">{s}</span><button class="ghost small" onclick={() => setPref(key, prefs[key].filter((x) => x !== s))}>{t('remove')}</button></div>
+      {/each}
+    </section>
+  {/if}
 {/snippet}
 
 {#snippet skeleton(n: number)}
@@ -426,6 +623,9 @@
     <header class="bar">
       <button class="icon" title={t('back')} onclick={() => ((back = true), (view = { kind: 'list' }))}>{@render svg('back')}</button>
       <span class="title">{t('view_entry')}</span>
+      {#if item.editable}
+        <button class="small" onclick={startEdit}>{@render svg('edit')}{t('edit')}</button>
+      {/if}
     </header>
     <main class="scroll">
       <div class="hero">
@@ -435,8 +635,11 @@
           <small>{item.group || t('vault')}</small>
         </div>
       </div>
+      {#if item.tags?.length}
+        <div class="tags">{#each item.tags as tag (tag)}<span>#{tag}</span>{/each}</div>
+      {/if}
       <!-- у заметки без логина раздел входа пустой: не показываем его вовсе -->
-      {#if !(item.kind === 'note' && !item.username && !item.has_password && !item.totp)}
+      {#if item.username || item.has_password || item.totp || !['note', 'card', 'identity'].includes(item.kind ?? '')}
       <h2>{t('login_details')}</h2>
       <section class="card">
         {#if item.username}
@@ -447,7 +650,8 @@
         {/if}
         {#if item.has_password}
           <div class="field">
-            <span><small>{t('password')}</small><span class="val mono">••••••••••••</span></span>
+            <span><small>{t('password')}</small><span class="val mono" class:wrap={'password' in revealed}>{revealed.password ?? '••••••••••••'}</span></span>
+            <button class="icon" title={t('password' in revealed ? 'hide' : 'show')} onclick={() => reveal(item!.id, 'password')}>{@render svg('eye')}</button>
             <button class="icon" title={t('copy')} onclick={() => copy(item!.id, 'password')}>{@render copyIcon(`${item!.id}:password`)}</button>
           </div>
         {/if}
@@ -461,12 +665,28 @@
             <button class="icon" title={t('copy')} onclick={() => copy(item!.id, 'totp')}>{@render copyIcon(`${item!.id}:totp`)}</button>
           </div>
         {/if}
-        {#if item.kind === 'card' || item.kind === 'identity'}
-          <p class="hint pad">{t('fill_on_site_hint')}</p>
-        {:else if !item.username && !item.has_password && !item.totp && !item.notes}
+        {#if !item.username && !item.has_password && !item.totp && !item.notes}
           <p class="hint pad">{t('no_login_password')}</p>
         {/if}
       </section>
+      {/if}
+      {#if item.fields?.length}
+        <h2>{t('fields')}</h2>
+        <section class="card">
+          {#each item.fields as f (f.name)}
+            {@const ref = `field:${f.name}` as FieldRef}
+            <div class="field">
+              <span><small>{f.label}</small><span class="val" class:mono={f.protected} class:wrap={ref in revealed}>{f.value ?? revealed[ref] ?? '••••••••'}</span></span>
+              {#if f.protected}
+                <button class="icon" title={t(ref in revealed ? 'hide' : 'show')} onclick={() => reveal(item!.id, ref)}>{@render svg('eye')}</button>
+              {/if}
+              <button class="icon" title={t('copy')} onclick={() => copy(item!.id, ref)}>{@render copyIcon(`${item!.id}:${ref}`)}</button>
+            </div>
+          {/each}
+        </section>
+      {/if}
+      {#if item.kind === 'card' || item.kind === 'identity'}
+        <p class="hint">{t('fill_on_site_hint')}</p>
       {/if}
       {#if item.notes}
         <h2>{t('notes')}</h2>
@@ -509,35 +729,62 @@
       </footer>
     {/if}
    </div>
-  {:else if view.kind === 'new'}
+  {:else if view.kind === 'form'}
    <div class="screen" in:fly={{ x: 28, duration: ms(220), easing: cubicOut }}>
     <header class="bar">
-      <button class="icon" title={t('back')} onclick={() => ((back = true), (view = { kind: 'list' }))}>{@render svg('back')}</button>
-      <span class="title">{t('new_entry')}</span>
+      <button class="icon" title={t('back')} onclick={closeForm}>{@render svg('back')}</button>
+      <span class="title">{t(draft.id ? 'edit_entry' : 'new_entry')}</span>
     </header>
     <main class="scroll">
-      <h2>{t('login_details')}</h2>
+      {#if !draft.id}
+        <div class="pick">
+          <Select value={draft.kind} options={templates.map((x) => ({ value: x.kind, label: x.label }))} onchange={(v) => (draft.kind = v)}>
+            {#snippet icon()}{@render svg(draft.kind)}{/snippet}
+          </Select>
+        </div>
+      {/if}
+      <h2>{t('entry_details')}</h2>
       <section class="card form">
         <label class="input"><small>{t('title')}</small><input bind:value={draft.title} placeholder={t('title_placeholder')} /></label>
-        <label class="input"><small>{t('username')}</small><input bind:value={draft.username} placeholder={t('username_placeholder')} autocomplete="off" /></label>
-        <div class="input">
-          <small>{t('password')}</small>
-          <span class="with">
-            <input class="mono" type={draft.show ? 'text' : 'password'} bind:value={draft.password} autocomplete="new-password" />
-            <button class="icon" title={t('show')} onclick={() => (draft.show = !draft.show)}>{@render svg('eye')}</button>
-            <button class="icon" title={t('generate')} onclick={async () => (draft.password = await ask<string>({ type: 'generate' }))}>{@render svg('regen')}</button>
-          </span>
-        </div>
+        {#each formFields as f (f.name)}
+          <div class="input">
+            <small>{f.label}</small>
+            <span class="with">
+              {#if f.protected}
+                <input class="mono" type={draft.show[f.name] ? 'text' : 'password'} bind:value={draft.values[f.name]}
+                  placeholder={draft.id ? t('keep_secret') : f.hint} aria-label={f.label} autocomplete="new-password" spellcheck="false" />
+                <button class="icon" title={t(draft.show[f.name] ? 'hide' : 'show')} onclick={() => (draft.show[f.name] = !draft.show[f.name])}>{@render svg('eye')}</button>
+                {#if f.name === 'Password'}
+                  <button class="icon" title={t('generate')} onclick={async () => ((draft.values.Password = await ask<string>({ type: 'generate' })), (draft.show.Password = true))}>{@render svg('regen')}</button>
+                {/if}
+              {:else}
+                <input bind:value={draft.values[f.name]} placeholder={f.hint} aria-label={f.label} autocomplete="off" spellcheck="false" />
+              {/if}
+            </span>
+          </div>
+        {/each}
       </section>
-      <h2>{t('site')}</h2>
+      <h2>{t('notes')}</h2>
       <section class="card form">
-        <label class="input"><small>{t('address')}</small><input bind:value={draft.url} placeholder="https://example.com" /></label>
+        <label class="input"><textarea rows="3" bind:value={draft.notes} aria-label={t('notes')}></textarea></label>
       </section>
-      <p class="hint">{t('new_entry_hint')}</p>
+      <h2>{t('folder_and_tags')}</h2>
+      <div class="pick">
+        <Select
+          value={draft.group}
+          options={[{ value: '', label: t(draft.id ? 'folder_keep' : 'folder_browser') }, ...folders.map((f) => ({ value: f.id, label: f.name, depth: f.depth }))]}
+          onchange={(v) => (draft.group = v)}
+        >
+          {#snippet icon()}{@render svg('folder')}{/snippet}
+        </Select>
+      </div>
+      <section class="card form">
+        <label class="input"><small>{t('tags')}</small><input bind:value={draft.tags} placeholder={t('tags_placeholder')} autocomplete="off" spellcheck="false" /></label>
+      </section>
     </main>
     <footer class="actions">
-      <button onclick={() => ((back = true), (view = { kind: 'list' }))}>{t('cancel')}</button>
-      <button class="primary grow" disabled={busy} onclick={createItem}>{t('save')}</button>
+      <button onclick={closeForm}>{t('cancel')}</button>
+      <button class="primary grow" disabled={busy} onclick={saveForm}>{t('save')}</button>
     </footer>
    </div>
   {:else}
@@ -557,7 +804,7 @@
       <div class="searchbar">
         <label class="search">
           {@render svg('search')}
-          <input bind:this={searchEl} bind:value={query} oninput={onQuery} placeholder={t('search_placeholder')} />
+          <input bind:this={searchEl} bind:value={query} oninput={onQuery} onkeydown={searchKey} placeholder={t('search_placeholder')} />
         </label>
       </div>
       <!-- фильтры всегда на виду: тип, папка и тег в один щелчок -->
@@ -648,7 +895,7 @@
               </section>
             {/if}
           {/if}
-          <h2>{t(query || filtered ? 'found' : 'all_entries')}<span class="count">{loading ? '' : others.length}</span></h2>
+          <h2>{t(query || filtered ? 'found' : 'all_entries')}<span class="count">{loading ? '' : all.length >= 200 ? '200+' : others.length}</span></h2>
           {#if loading}
             {@render skeleton(4)}
           {:else if listError}
@@ -740,50 +987,28 @@
           <label class="field toggle"><span><b>{t('pref_basic')}</b><small>{t('pref_basic_hint')}</small></span><input type="checkbox" class="switch" checked={basicAuth} onchange={(e) => setBasicAuth(e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_fill_load')}</b><small>{t('pref_fill_load_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.fillOnLoad} onchange={(e) => setPref('fillOnLoad', e.currentTarget.checked)} /></label>
         </section>
-        <h2>{t('never_sites')}</h2>
-        <form
-          class="card form"
-          onsubmit={(e) => {
-            e.preventDefault();
-            const key = siteKey(neverDraft);
-            if (!key) return;
-            if (!prefs.neverSites.includes(key)) setPref('neverSites', [...prefs.neverSites, key]);
-            neverDraft = '';
-          }}
-        >
-          <div class="input">
-            <small>{t('never_sites_add')}</small>
-            <span class="with">
-              <input bind:value={neverDraft} placeholder="example.com, localhost:3000" autocomplete="off" spellcheck="false" />
-              <button class="ghost small" type="submit" disabled={!siteKey(neverDraft)}>{t('add')}</button>
-            </span>
-          </div>
-        </form>
-        {#if prefs.neverSites.length === 0}
-          <p class="hint pad">{t('never_sites_empty')}</p>
-        {:else}
-          <section class="card">
-            {#each prefs.neverSites as s (s)}
-              <div class="field"><span class="val">{s}</span><button class="ghost small" onclick={() => setPref('neverSites', prefs.neverSites.filter((x) => x !== s))}>{t('remove')}</button></div>
-            {/each}
-          </section>
-        {/if}
+        {@render siteList('offSites')}
+        {@render siteList('neverSites')}
         <h2>{t('shortcuts')}</h2>
         <section class="card">
-          <div class="field"><span><b>{t('fill_on_page')}</b></span><span class="keys"><kbd>Ctrl</kbd><kbd>Shift</kbd><kbd>L</kbd></span></div>
+          <div class="field">
+            <span><b>{t('fill_on_page')}</b>{#if !firefox}<small>{t('shortcut_change_hint')}</small>{/if}</span>
+            <span class="keys">{#each shortcut as k (k)}<kbd>{k}</kbd>{:else}<small>{t('shortcut_unset')}</small>{/each}</span>
+            {#if !firefox}<button class="ghost small" onclick={() => browser.tabs.create({ url: 'chrome://extensions/shortcuts' })}>{t('change')}</button>{/if}
+          </div>
         </section>
       {/if}
     </main>
     {/key}
 
-    <nav class="tabs">
-      <button class:active={tab === 'vault'} onclick={() => (tab = 'vault')}>{@render svg('vault')}{t('vault')}</button>
-      <button class:active={tab === 'generator'} onclick={() => (tab = 'generator')}>{@render svg('regen')}{t('generator')}</button>
-      <button class:active={tab === 'settings'} onclick={() => (tab = 'settings')}>{@render svg('sliders')}{t('settings')}</button>
+    <nav class="tabs" aria-label="Keywarden">
+      <button class:active={tab === 'vault'} aria-current={tab === 'vault' ? 'page' : undefined} onclick={() => (tab = 'vault')}>{@render svg('vault')}{t('vault')}</button>
+      <button class:active={tab === 'generator'} aria-current={tab === 'generator' ? 'page' : undefined} onclick={() => (tab = 'generator')}>{@render svg('regen')}{t('generator')}</button>
+      <button class:active={tab === 'settings'} aria-current={tab === 'settings' ? 'page' : undefined} onclick={() => (tab = 'settings')}>{@render svg('sliders')}{t('settings')}</button>
     </nav>
    </div>
   {/if}
-  {#if toast}<div class="toast" in:fly={{ y: 10, duration: ms(200), easing: cubicOut }} out:fade={{ duration: ms(150) }}>{toast}</div>{/if}
+  {#if toast}<div class="toast" role="status" aria-live="polite" in:fly={{ y: 10, duration: ms(200), easing: cubicOut }} out:fade={{ duration: ms(150) }}>{toast}</div>{/if}
 </div>
 
 <style>
@@ -794,6 +1019,11 @@
     background: var(--kw-backdrop, #0b0b0d);
     color: var(--kw-fg, #ececef);
     font: 13px/1.45 Inter, system-ui, sans-serif;
+    /* слои рисуем цветом текста с прозрачностью: так они подходят к любой теме окна */
+    --kw-layer: color-mix(in srgb, var(--kw-fg, #ececef) 12%, transparent);
+    --kw-layer-hover: color-mix(in srgb, var(--kw-fg, #ececef) 22%, transparent);
+    --kw-field: color-mix(in srgb, var(--kw-fg, #ececef) 8%, transparent);
+    --kw-hair: color-mix(in srgb, var(--kw-fg, #ececef) 12%, transparent);
   }
   :global(*) {
     box-sizing: border-box;
@@ -840,7 +1070,7 @@
     flex-direction: column;
     position: relative;
     overflow: hidden;
-    border-radius: 14px;
+    border-radius: 20px;
     border: 1px solid var(--kw-line, #26262b);
     background: var(--kw-sunken, #141417);
     box-shadow: 0 0 0 1px #0006;
@@ -899,10 +1129,10 @@
     align-items: center;
     gap: 8px;
     height: 36px;
-    padding: 0 12px;
-    border-radius: 10px;
-    border: 1px solid var(--kw-input-border, #2c2d33);
-    background: var(--kw-sunken, #1b1b1f);
+    padding: 0 14px;
+    border-radius: 999px;
+    border: 1px solid var(--kw-hair);
+    background: var(--kw-field);
     color: var(--kw-muted, #8e8e98);
     transition: border-color 0.12s;
   }
@@ -957,8 +1187,8 @@
   }
   .card {
     border: 1px solid var(--kw-border, #28292e);
-    border-radius: 12px;
-    background: var(--kw-sunken, #1b1b1f);
+    border-radius: 18px;
+    background: color-mix(in srgb, var(--kw-fg, #ececef) 4%, transparent);
   }
   .emptycard {
     display: flex;
@@ -986,13 +1216,13 @@
     border-radius: 0;
   }
   .card > .item:first-child {
-    border-radius: 11px 11px 0 0;
+    border-radius: 17px 17px 0 0;
   }
   .card > .item:last-child {
-    border-radius: 0 0 11px 11px;
+    border-radius: 0 0 17px 17px;
   }
   .card > .item:only-child {
-    border-radius: 11px;
+    border-radius: 17px;
   }
   .item:hover,
   .item:focus-visible {
@@ -1002,7 +1232,7 @@
     flex: none;
     width: 32px;
     height: 32px;
-    border-radius: 9px;
+    border-radius: 10px;
     background: var(--kw-surface, #222227);
     border: 1px solid var(--kw-input-border, #2c2d33);
     display: grid;
@@ -1024,7 +1254,7 @@
   .av.big {
     width: 44px;
     height: 44px;
-    border-radius: 12px;
+    border-radius: 14px;
     font-size: 17px;
   }
   .av.big img {
@@ -1058,8 +1288,8 @@
     top: 30px;
     z-index: 10;
     width: 210px;
-    padding: 4px;
-    border-radius: 12px;
+    padding: 5px;
+    border-radius: 16px;
     background: var(--kw-segment, #1f1f23);
     border: 1px solid var(--kw-input-border, #2c2d33);
     box-shadow: 0 14px 32px #000a;
@@ -1072,7 +1302,7 @@
     border: 0;
     background: transparent;
     padding: 7px 9px;
-    border-radius: 8px;
+    border-radius: 11px;
     text-align: left;
     font-weight: 400;
     justify-content: flex-start;
@@ -1239,7 +1469,7 @@
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 12px;
     padding: 6px 10px;
-    border-radius: 8px;
+    border-radius: 10px;
     background: var(--kw-sunken, #1b1b1f);
     border: 1px solid var(--kw-input-border, #2c2d33);
     user-select: all;
@@ -1247,7 +1477,7 @@
   .big {
     width: 48px;
     height: 48px;
-    border-radius: 14px;
+    border-radius: 16px;
     background: var(--kw-sunken, #1b1b1f);
     border: 1px solid var(--kw-input-border, #2c2d33);
     color: var(--kw-accent, #a18bff);
@@ -1330,9 +1560,9 @@
     gap: 2px;
     padding: 3px;
     margin: 12px 0 8px;
-    border: 1px solid var(--kw-border, #28292e);
-    border-radius: 11px;
-    background: var(--kw-sunken, #1b1b1f);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    background: var(--kw-field);
   }
   .seg button,
   .chips button {
@@ -1343,8 +1573,8 @@
   }
   .seg button.active,
   .chips button.active {
-    background: var(--kw-input-border, #2c2d33);
-    border-color: var(--kw-border-strong, #34353c);
+    background: var(--kw-layer-hover);
+    border-color: transparent;
     color: var(--kw-fg, #ececef);
   }
   .chips {
@@ -1370,7 +1600,8 @@
     height: 26px;
     padding: 0 !important;
     font-size: 15px;
-    border-radius: 8px !important;
+    border-radius: 50% !important;
+    min-height: 0;
   }
   .sets {
     display: grid !important;
@@ -1380,9 +1611,9 @@
   }
   .set {
     height: 34px;
-    border-radius: 10px;
-    background: var(--kw-segment, #1f1f23);
-    border-color: var(--kw-input-border, #2c2d33);
+    border-radius: 999px;
+    background: var(--kw-layer);
+    border-color: transparent;
     color: var(--kw-muted, #8e8e98);
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 12px;
@@ -1418,7 +1649,7 @@
     padding: 8px 10px;
     border-top: 1px solid var(--kw-line, #26262b);
     background: var(--kw-bg, #18181b);
-    border-radius: 0 0 12px 12px;
+    border-radius: 0 0 17px 17px;
   }
   .sp {
     flex: 1;
@@ -1431,10 +1662,10 @@
   button {
     font: 500 12px Inter, system-ui, sans-serif;
     color: var(--kw-fg, #ececef);
-    background: var(--kw-surface, #222227);
-    border: 1px solid var(--kw-input-border, #2c2d33);
-    border-radius: 9px;
-    padding: 6px 12px;
+    background: var(--kw-layer);
+    border: 1px solid transparent;
+    border-radius: 999px;
+    padding: 6px 14px;
     cursor: pointer;
     white-space: nowrap;
     display: inline-flex;
@@ -1442,9 +1673,10 @@
     justify-content: center;
     gap: 5px;
     transition: background 0.12s, border-color 0.12s, transform 0.08s;
+    min-height: 28px;
   }
   button:hover {
-    background: var(--kw-surface-hover, #2a2a30);
+    background: var(--kw-layer-hover);
   }
   button svg {
     width: 14px;
@@ -1466,13 +1698,15 @@
     background: var(--kw-active, #26272d);
   }
   button.small {
-    padding: 4px 10px;
-    border-radius: 8px;
+    padding: 4px 12px;
+    border-radius: 999px;
+    min-height: 24px;
   }
   button.wide,
   button.grow {
     flex: 1;
     padding: 9px;
+    min-height: 38px;
   }
   button.ghost {
     background: transparent;
@@ -1480,7 +1714,7 @@
     color: var(--kw-muted, #8e8e98);
   }
   button.ghost:hover {
-    background: var(--kw-surface, #222227);
+    background: var(--kw-layer);
     color: var(--kw-fg, #ececef);
   }
   button.icon {
@@ -1488,9 +1722,10 @@
     border-color: transparent;
     color: var(--kw-muted, #8e8e98);
     padding: 6px;
+    min-width: 28px;
   }
   button.icon:hover {
-    background: var(--kw-active, #26272d);
+    background: var(--kw-layer);
     color: var(--kw-fg, #ececef);
   }
   button.icon svg {
@@ -1554,7 +1789,7 @@
     gap: 3px;
     padding: 7px 0 6px;
     border: 0;
-    border-radius: 11px;
+    border-radius: 14px;
     background: transparent;
     color: var(--kw-muted, #8e8e98);
     font-size: 11px;
@@ -1566,11 +1801,11 @@
   }
   .tabs button:hover {
     color: var(--kw-fg, #ececef);
-    background: var(--kw-segment, #1f1f23);
+    background: var(--kw-field);
   }
   .tabs button.active {
     color: var(--kw-fg, #ececef);
-    background: var(--kw-active, #26272d);
+    background: var(--kw-layer);
   }
   .tabs button.active svg {
     color: var(--kw-accent, #a18bff);
@@ -1618,7 +1853,7 @@
     right: 12px;
     bottom: 70px;
     padding: 10px 12px;
-    border-radius: 11px;
+    border-radius: 16px;
     background: var(--kw-active, #26272d);
     border: 1px solid var(--kw-border-strong, #34353c);
     box-shadow: 0 10px 28px #000a;
@@ -1635,10 +1870,52 @@
   kbd {
     font: 10px Inter, system-ui, sans-serif;
     padding: 2px 5px;
-    border-radius: 5px;
+    border-radius: 6px;
     border: 1px solid var(--kw-input-border, #2c2d33);
     background: var(--kw-surface, #222227);
     color: var(--kw-fg, #ececef);
+  }
+  .tags {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 6px 2px 0;
+  }
+  .tags span {
+    padding: 2px 9px;
+    border-radius: 999px;
+    background: var(--kw-chip, #2a2440);
+    color: var(--kw-accent-hover, #c2b4ff);
+    font-size: 11px;
+    font-weight: 500;
+  }
+  .val.wrap {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .pick {
+    margin-top: 12px;
+  }
+  h2 + .pick {
+    margin: 0 0 8px;
+  }
+  .form textarea {
+    all: unset;
+    display: block;
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 58px;
+    color: var(--kw-fg, #ececef);
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    resize: vertical;
+  }
+  button.site {
+    margin: 8px 0 0 2px;
+  }
+  .item:focus-visible {
+    box-shadow: inset 0 0 0 1px var(--kw-ring, #5d5f6a);
   }
   /* заметка: переносы строк как в записи, длинная прокручивается */
   .field.notes { align-items: flex-start; }
