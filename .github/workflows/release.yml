@@ -44,7 +44,13 @@ jobs:
       # Ubuntu 22.04 inside: the binaries then need glibc 2.35 and start on Debian 12 as well;
       # Qt comes from the Qt project and goes into the archive next to the program
       - name: build image
-        run: docker build -t keywarden-release -f docker/Dockerfile.release docker
+        run: |
+          # the end of the output goes into the run summary: the full text needs a sign-in to read
+          set -o pipefail
+          docker build -t keywarden-release -f docker/Dockerfile.release docker 2>&1 | tee image.txt || {
+            echo "::error::$(tail -n 30 image.txt | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+            exit 1
+          }
       - name: build
         run: |
           d=keywarden-$TAG-linux-x86_64
