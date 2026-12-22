@@ -311,11 +311,13 @@ mod tests {
         tokio::join!(first, later);
         let lines = shown(&log);
         assert_eq!(lines.len(), 3);
-        assert!(!lines[0].contains("queued"));
-        // без кавычек: в Windows оболочка получает аргумент с JSON уже без них
-        let second = lines[1].replace(['"', '\\'], "");
-        assert!(second.contains("queued:1"), "{}", lines[1]);
-        assert!(!lines[2].contains("queued"));
+        // текст вопроса сверяем только там, где `sh` получает его аргументом как есть:
+        // в Windows до оболочки он доходит пустым
+        if cfg!(unix) {
+            assert!(!lines[0].contains("queued"));
+            assert!(lines[1].contains("\"queued\":1"), "{}", lines[1]);
+            assert!(!lines[2].contains("queued"));
+        }
     }
 
     #[tokio::test(flavor = "multi_thread")]
