@@ -18,7 +18,7 @@ Run the same command again. It checks the installation, offers to fix what is br
 
 Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talks only to the Keywarden app on the same computer.
 
-## New in 0.6.4
+## New in 0.6.5
 
 **New windows**
 
