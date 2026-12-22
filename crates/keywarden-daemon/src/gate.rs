@@ -226,7 +226,7 @@ mod tests {
             "-c".into(),
             format!(
                 "echo \"$1\" >> {}; sleep {sleep}; exit {code}",
-                log.display()
+                crate::confirm::shell_path(log)
             ),
             "confirm".into(),
         ])
@@ -328,7 +328,10 @@ mod tests {
         let window = |reason: &str| {
             let mut c = Command::new("sh");
             c.arg("-c")
-                .arg(format!("echo \"$1\" >> {}; sleep 0.4", log.display()))
+                .arg(format!(
+                    "echo \"$1\" >> {}; sleep 0.4",
+                    crate::confirm::shell_path(&log)
+                ))
                 .arg("unlock")
                 .arg(reason);
             c

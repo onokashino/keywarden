@@ -1438,7 +1438,10 @@ pub(crate) mod tests {
             let command = vec![
                 "sh".to_string(),
                 "-c".into(),
-                format!("echo \"$1\" >> {}; exit {code}", log.display()),
+                format!(
+                    "echo \"$1\" >> {}; exit {code}",
+                    crate::confirm::shell_path(&log)
+                ),
                 "confirm".into(),
             ];
             let d = d.clone();

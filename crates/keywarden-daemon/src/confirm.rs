@@ -137,6 +137,12 @@ fn pick_ui(dir: Option<&std::path::Path>) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from(UI))
 }
 
+/// Путь для команды `sh` в тестах: обратные черты Windows оболочка приняла бы за экранирование.
+#[cfg(test)]
+pub(crate) fn shell_path(path: &std::path::Path) -> String {
+    path.display().to_string().replace('\\', "/")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
