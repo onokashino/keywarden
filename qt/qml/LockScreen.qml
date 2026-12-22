@@ -46,7 +46,8 @@ Rectangle {
             radius: Theme.radiusLarge
             color: Theme.surface
             border.color: Theme.border
-            Icon { anchors.centerIn: parent; name: "lock"; color: Theme.accent; size: 24 }
+            // значок говорит, какое это окно: у менеджера паролей и кошелька экран блокировки общий
+            Icon { anchors.centerIn: parent; name: screen.walletMode ? "wallet" : "key-round"; color: Theme.accent; size: 24 }
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
@@ -54,6 +55,13 @@ Rectangle {
             color: Theme.text
             font.pixelSize: Theme.fontDisplay
             font.weight: Font.DemiBold
+        }
+        Badge {
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: !screen.ownStorage
+            text: screen.walletMode ? qsTr("Кошелёк") : qsTr("Пароли")
+            tone: Theme.accentInk
+            fill: Qt.alpha(Theme.accent, 0.16)
         }
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
