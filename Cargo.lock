@@ -3443,7 +3443,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-cli"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "clap",
@@ -3457,7 +3457,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "aes 0.8.4",
  "bech32",
@@ -3504,7 +3504,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-daemon"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "arboard",
@@ -3546,7 +3546,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-ext"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "crypto_box",
  "data-encoding",
@@ -3561,7 +3561,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-host"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "anyhow",
  "keywarden-core",
@@ -3570,7 +3570,7 @@ dependencies = [
 
 [[package]]
 name = "keywarden-wallet-core"
-version = "0.6.3"
+version = "0.6.4"
 dependencies = [
  "arti-client",
  "bitcoin",
