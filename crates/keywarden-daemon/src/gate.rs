@@ -312,7 +312,9 @@ mod tests {
         let lines = shown(&log);
         assert_eq!(lines.len(), 3);
         assert!(!lines[0].contains("queued"));
-        assert!(lines[1].contains("\"queued\":1"), "{}", lines[1]);
+        // без кавычек: в Windows оболочка получает аргумент с JSON уже без них
+        let second = lines[1].replace(['"', '\\'], "");
+        assert!(second.contains("queued:1"), "{}", lines[1]);
         assert!(!lines[2].contains("queued"));
     }
 
