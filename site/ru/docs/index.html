@@ -80,19 +80,17 @@
 <p>Keywarden состоит из четырёх частей, которые ставятся вместе:</p>
 <ul>
   <li><b><code>keywardend</code></b>, демон. Он открывает файл <code>.kdbx</code>, держит его разблокированным в памяти, сохраняет изменения, сам блокируется, запускает SSH-агент и общается с браузером.</li>
-  <li><b><code>keywarden-ui</code></b>, главное окно. С флагом <code>--launcher</code> это окно быстрого поиска, которое вызывается горячей клавишей.</li>
+  <li><b><code>keywarden-qt</code></b>, главное окно. С флагом <code>--launcher</code> это окно быстрого поиска, которое вызывается горячей клавишей.</li>
   <li><b><code>kw</code></b>, клиент командной строки: поиск, копирование, добавление, 2FA, импорт, всё можно автоматизировать скриптами.</li>
   <li><b><code>keywarden-host</code></b> и <b>расширение для браузера</b>: расширение общается с хостом, а хост пересылает зашифрованные сообщения демону.</li>
 </ul>
-<p>Все клиенты общаются с демоном через локальный сокет (Linux, macOS) или именованный канал (Windows). Демон принимает только процессы вашего пользователя. Если демон не запущен, окно запустит его само.</p>
+<p>Все клиенты общаются с демоном через локальный сокет. Демон принимает только процессы вашего пользователя. Если демон не запущен, окно запустит его само.</p>
 
 <h2 id="install">Установка</h2>
 <p>Скачайте архив для своей системы из <a href="https://github.com/onokashino/keywarden/releases/latest" target="_blank" rel="noopener">последнего релиза</a>. При желании сверьте его с <code>SHA256SUMS</code>. Все способы, включая расширение браузера и то, что готовится, на <a href="../install/">странице установки</a>.</p>
 <div class="os-tabs">
   <div class="tabs" role="tablist" aria-label="Система">
     <button class="tab" role="tab" aria-selected="true" aria-controls="inst-linux" id="t-inst-linux">Linux</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="inst-win" id="t-inst-win">Windows</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="inst-mac" id="t-inst-mac">macOS</button>
   </div>
   <div class="panel" id="inst-linux" role="tabpanel" aria-labelledby="t-inst-linux">
 <pre><code>curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh</code></pre>
@@ -103,30 +101,15 @@ cd keywarden-*-linux-x86_64
     <p>Скрипту не нужен root. Он кладёт бинарники в <code>~/.local/bin</code>, ставит пользовательскую службу systemd для демона и запускает её, добавляет ярлык в меню и регистрирует хост браузера для Firefox. Браузерам на основе Chromium нужен id расширения, см. <a href="#browser">Расширение для браузера</a>.</p>
     <p>Необязательные пакеты: <code>wtype</code> (автоввод на Wayland) или <code>xdotool</code> (автоввод на X11).</p>
   </div>
-  <div class="panel" id="inst-win" role="tabpanel" aria-labelledby="t-inst-win" hidden>
-    <p>В PowerShell:</p>
-<pre><code>irm https://onokashino.github.io/keywarden/install.ps1 | iex</code></pre>
-    <p>Команда скачивает архив последнего релиза, сверяет его с <code>SHA256SUMS</code> и ставит в <code>%LOCALAPPDATA%\Programs\Keywarden</code> без прав администратора: программы, ярлык в меню «Пуск», <code>kw</code> в PATH и связь с браузером. Определённая версия: <code>$env:KEYWARDEN_VERSION='v0.1.0'</code> перед командой. То же вручную:</p>
-    <p>Распакуйте <code>keywarden-*-windows-x86_64.zip</code> в постоянную папку, например <code>%LOCALAPPDATA%\Programs\Keywarden</code>, и запустите <code>keywarden-ui.exe</code>. Демон стартует по требованию.</p>
-    <p>Бинарники пока не подписаны, поэтому SmartScreen один раз переспросит: выберите «Подробнее», затем «Выполнить в любом случае».</p>
-    <p>Зарегистрируйте хост браузера из этой папки:</p>
-<pre><code>.\kw.exe browser-setup</code></pre>
-  </div>
-  <div class="panel" id="inst-mac" role="tabpanel" aria-labelledby="t-inst-mac" hidden>
-<pre><code>curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh</code></pre>
-    <p>Ставит бинарники в <code>~/.local/bin</code> и регистрирует хост браузера. Файл, скачанный через curl, macOS не помечает карантином, так что <code>xattr</code> не нужен. Вручную из архива:</p>
-<pre><code>tar xzf keywarden-*-macos-arm64.tar.gz
-cd keywarden-*-macos-arm64
-xattr -dr com.apple.quarantine .
-./keywarden-ui</code></pre>
-    <p>Сборки для Apple Silicon пока не нотаризованы, отсюда шаг с <code>xattr</code>. Затем зарегистрируйте хост браузера командой <code>./kw browser-setup</code>.</p>
-  </div>
 </div>
 <h3>Из исходников</h3>
-<p>Нужен Rust 1.92 или новее. На Linux также нужны библиотеки для GPUI (<code>libxkbcommon</code>, <code>wayland</code>, <code>vulkan</code>, <code>fontconfig</code>).</p>
+<p>Нужны Rust 1.92 или новее для службы и <code>kw</code> и Qt 6.8 или новее с CMake и Ninja для окон.</p>
 <pre><code>git clone https://github.com/onokashino/keywarden
 cd keywarden
-cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui</code></pre>
+cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-wallet-core
+cmake -S qt -B target/qt-docker -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build target/qt-docker
+sh scripts/install.sh</code></pre>
 
 <h3>Если система необычная</h3>
 <p>Установщик ничего не меняет, пока скачанные программы один раз не запустились на вашей системе, и обычными словами говорит, почему остановился.</p>
@@ -134,7 +117,7 @@ cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p 
   <li><b>Старый Linux</b>: готовой сборке нужен glibc 2.35, то есть она работает на Ubuntu 22.04, Debian 12 и новее. На более старых системах (Ubuntu 20.04, Debian 11) установщик сообщит об этом и ничего не тронет; соберите из исходников.</li>
   <li><b>Нет systemd</b> (Alpine, Void, Artix, контейнеры, WSL без systemd): шаг со службой пропускается, приложение само запускает фоновую службу при открытии. Для Alpine нужна сборка из исходников из-за другой библиотеки C.</li>
   <li><b>За прокси или при недоступном GitHub</b>: задайте <code>https_proxy</code> либо укажите версию в <code>KEYWARDEN_VERSION</code> и зеркало в <code>KEYWARDEN_MIRROR</code>.</li>
-  <li><b>Другая папка</b>: <code>BIN=~/bin</code> в Linux и macOS, <code>$env:KEYWARDEN_DIR</code> в Windows.</li>
+  <li><b>Другая папка</b>: <code>BIN=~/bin</code>.</li>
   <li><b>Не запускайте через sudo</b>: всё ставится в вашу домашнюю папку.</li>
 </ul>
 
@@ -148,7 +131,7 @@ cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p 
 <p>Расширение из магазина обновляется само.</p>
 
 <h2 id="first-vault">Первая база</h2>
-<p>Запустите <code>keywarden-ui</code>. На первом экране два пути:</p>
+<p>Запустите <code>keywarden-qt</code>. На первом экране два пути:</p>
 <ul>
   <li><b>Открыть существующий <code>.kdbx</code></b> из KeePassXC, KeePassDX, KeePassium или KeePass. Ничего не конвертируется: файл по-прежнему читается этими приложениями.</li>
   <li><b>Создать новую базу</b>: выберите место (синхронизируемая папка подойдёт хорошо), задайте мастер-пароль, при желании добавьте ключевой файл или YubiKey.</li>
@@ -212,30 +195,22 @@ kw unlock --db ~/Sync/passwords.kdbx  # открыть; путь запомни�
 </ul>
 <p>Скопированное значение скрыто от истории буфера обмена и облачного буфера и очищается через 30 секунд, но только если оно всё ещё в буфере. Если открыто несколько баз, лаунчер ищет по всем.</p>
 <h3>Назначение горячей клавиши</h3>
-<p>Лаунчер запускается командой <code>keywarden-ui --launcher</code>. Назначьте её на клавишу в своей системе:</p>
+<p>Лаунчер запускается командой <code>keywarden-qt --launcher</code>. Назначьте её на клавишу в своей системе:</p>
 <div class="os-tabs">
   <div class="tabs" role="tablist" aria-label="Рабочий стол">
     <button class="tab" role="tab" aria-selected="true" aria-controls="hk-niri" id="t-hk-niri">niri</button>
     <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-de" id="t-hk-de">GNOME, KDE, Sway</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-win" id="t-hk-win">Windows</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-mac" id="t-hk-mac">macOS</button>
   </div>
   <div class="panel" id="hk-niri" role="tabpanel" aria-labelledby="t-hk-niri">
     <p>Скопируйте <code>dist/niri/keywarden.kdl</code> рядом с конфигом niri и добавьте <code>include "keywarden.kdl"</code>. Там назначено:</p>
-<pre><code>Mod+Shift+P { spawn "keywarden-ui" "--launcher"; }   // лаунчер
+<pre><code>Mod+Shift+P { spawn "keywarden-qt" "--launcher"; }   // лаунчер
 Mod+Shift+A { spawn "kw" "autotype"; }               // автоввод
 Mod+Shift+Alt+L { spawn "kw" "lock"; }               // блокировка</code></pre>
   </div>
   <div class="panel" id="hk-de" role="tabpanel" aria-labelledby="t-hk-de" hidden>
-    <p><b>GNOME</b>: «Параметры», «Клавиатура», «Просмотр и настройка комбинаций клавиш», «Пользовательские комбинации», добавьте <code>keywarden-ui --launcher</code>.</p>
+    <p><b>GNOME</b>: «Параметры», «Клавиатура», «Просмотр и настройка комбинаций клавиш», «Пользовательские комбинации», добавьте <code>keywarden-qt --launcher</code>.</p>
     <p><b>KDE Plasma</b>: «Параметры системы», «Комбинации клавиш», «Добавить», «Команда или сценарий».</p>
-    <p><b>Sway</b>: <code>bindsym $mod+Shift+p exec keywarden-ui --launcher</code></p>
-  </div>
-  <div class="panel" id="hk-win" role="tabpanel" aria-labelledby="t-hk-win" hidden>
-    <p>Создайте ярлык <code>keywarden-ui.exe</code> на рабочем столе или в меню «Пуск», откройте его свойства, укажите объект <code>keywarden-ui.exe --launcher</code> и выберите клавишу в поле «Быстрый вызов», например <kbd>Ctrl+Alt+K</kbd>.</p>
-  </div>
-  <div class="panel" id="hk-mac" role="tabpanel" aria-labelledby="t-hk-mac" hidden>
-    <p>В приложении «Команды» создайте команду с действием «Запуск скрипта оболочки» <code>/path/to/keywarden-ui --launcher</code>, затем назначьте ей сочетание клавиш в её свойствах.</p>
+    <p><b>Sway</b>: <code>bindsym $mod+Shift+p exec keywarden-qt --launcher</code></p>
   </div>
 </div>
 <p>В настройках на вкладке <b>«Этот компьютер»</b> есть точные инструкции для вашей системы.</p>
@@ -283,7 +258,7 @@ Mod+Shift+Alt+L { spawn "kw" "lock"; }               // блокировка</co
 <figure><div class="shot"><img src="../../assets/shots/ru/otp.webp" alt="Страница кодов 2FA" loading="lazy" width="1276" height="771"></div></figure>
 <p>Раздел <b>«Коды 2FA»</b> работает как приложение-аутентификатор: живые коды с обратным отсчётом, следующий код ближе к концу периода, копирование щелчком.</p>
 <ul>
-  <li>Код можно добавить из секрета, ссылки <code>otpauth://</code>, QR в буфере обмена или картинки с QR. Сделайте скриншот QR сочетанием <kbd>Win+Shift+S</kbd> в Windows или <kbd>Cmd+Ctrl+Shift+4</kbd> в macOS, затем добавьте его из буфера.</li>
+  <li>Код можно добавить из секрета, ссылки <code>otpauth://</code>, QR в буфере обмена или картинки с QR. Сделайте скриншот QR, затем добавьте его из буфера.</li>
   <li>Покажите QR, чтобы перенести код на телефон.</li>
   <li>Импорт и экспорт резервных копий <code>.2fas</code> (незашифрованных).</li>
   <li>Поддерживаются коды Steam Guard и старые поля KeePass <code>TOTP Seed</code>.</li>
@@ -302,8 +277,6 @@ kw autotype github    # конкретная запись</code></pre>
     <tr><td>Sway, другие wlroots</td><td><code>wtype</code>; запись выбирается в лаунчере</td></tr>
     <tr><td>X11</td><td><code>xdotool</code></td></tr>
     <tr><td>GNOME на Wayland</td><td>невозможно: GNOME не позволяет приложениям печатать в чужие окна</td></tr>
-    <tr><td>Windows</td><td>SendInput</td></tr>
-    <tr><td>macOS</td><td>нужно разрешение «Универсальный доступ», а для чтения заголовков окон ещё и «Запись экрана»</td></tr>
   </tbody>
 </table></div>
 
@@ -316,13 +289,11 @@ kw autotype github    # конкретная запись</code></pre>
   <li><b>Перенести всё из ~/.ssh</b>: карточка «Ключи на диске» на вкладке SSH, кнопка «Перенести в базу…»: в окне отмечаете нужные ключи и решаете, удалить ли приватные файлы (<code>.pub</code> остаются). Или <code>kw ssh-migrate --import [--delete]</code>.</li>
 </ul>
 <h3>Для всех программ</h3>
-<p>Нажмите «Подключить ко всем программам» (или <code>kw ssh-setup</code>): Keywarden пропишет <code>SSH_AUTH_SOCK</code> в окружение сессии, и после следующего входа агента увидят ssh, git, IDE и git-клиенты. В Linux это <code>~/.config/environment.d</code>, в macOS LaunchAgent, в Windows пользовательская переменная. В настройках видно, работает ли это или переменную перехватил другой агент (например, gcr-ssh-agent в GNOME). В уже открытых терминалах:</p>
+<p>Нажмите «Подключить ко всем программам» (или <code>kw ssh-setup</code>): Keywarden пропишет <code>SSH_AUTH_SOCK</code> в окружение сессии, и после следующего входа агента увидят ssh, git, IDE и git-клиенты. Это файл в <code>~/.config/environment.d</code>. В настройках видно, работает ли это или переменную перехватил другой агент (например, gcr-ssh-agent в GNOME). В уже открытых терминалах:</p>
 <pre><code># bash, zsh
 eval "$(kw ssh-env)"
 # fish
-kw ssh-env | source
-# PowerShell
-kw ssh-env | Invoke-Expression</code></pre>
+kw ssh-env | source</code></pre>
 <h3>Свой ключ для каждого сервера</h3>
 <p>Впишите сервер в поле «Хост» ключа (<code>github.com</code>, <code>git@host</code>, <code>ssh://user@host:2222</code>, несколько через запятую) и включите «Серверы в ssh» (<code>kw ssh-setup --hosts</code>). Keywarden ведёт <code>~/.ssh/keywarden/config</code> с <code>IdentitiesOnly yes</code> для каждого хоста и подключает его к <code>~/.ssh/config</code> одной строкой. ssh предлагает серверу ровно один ключ, а не перебирает все, и ошибка «Too many authentication failures» уходит.</p>
 <h3>Серверы SSH в базе: настройки едут на все компьютеры</h3>
@@ -355,7 +326,7 @@ kw ssh-env | Invoke-Expression</code></pre>
 ╰────────────────────────────────────────────────────────────────╯
  Enter войти  o в новом окне  c команда  / поиск  ? все клавиши</code></pre>
 <h3>Подключение из лаунчера</h3>
-<p>Найдите в лаунчере ключ SSH с хостом и нажмите <kbd>Enter</kbd>: откроется терминал с <code>ssh</code> на этот сервер. Keywarden находит ghostty, kitty, foot, alacritty, WezTerm, GNOME Terminal, Konsole или xterm (в macOS Terminal, в Windows Windows Terminal); выбрать другой можно на вкладке SSH, строка «Терминал».</p>
+<p>Найдите в лаунчере ключ SSH с хостом и нажмите <kbd>Enter</kbd>: откроется терминал с <code>ssh</code> на этот сервер. Keywarden находит ghostty, kitty, foot, alacritty, WezTerm, GNOME Terminal, Konsole или xterm; выбрать другой можно на вкладке SSH, строка «Терминал».</p>
 <p>Поддерживаются ключи ed25519, ECDSA и RSA; записи хранят настройки KeeAgent, так что KeePassXC видит те же ключи.</p>
 
 <h2 id="wallet">Кошелёк (предварительная версия)</h2>
@@ -480,17 +451,17 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 
 <h2 id="platforms">Поддержка платформ</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Возможность</th><th>Linux</th><th>Windows</th><th>macOS</th></tr></thead>
+  <thead><tr><th>Возможность</th><th>Linux</th></tr>
   <tbody>
-    <tr><td>Окно, лаунчер, kw, расширение, синхронизация</td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>Лаунчер поверх всех окон</td><td><span class="pill ok">Да</span><small>layer-shell на niri, Sway, KDE; в остальных окружениях окно по центру</small></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>Буфер обмена скрыт от истории</td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>Автоввод</td><td><span class="pill part">Почти везде</span><small>кроме GNOME на Wayland</small></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>Блокировка при блокировке экрана и сне</td><td><span class="pill ok">Да</span><small>systemd-logind</small></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>SSH-агент</td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td><td><span class="pill ok">Да</span></td></tr>
-    <tr><td>YubiKey</td><td><span class="pill ok">Да</span></td><td><span class="pill part">Бета</span><small>через системный HID</small></td><td><span class="pill part">Бета</span><small>через системный HID</small></td></tr>
-    <tr><td>Значок в трее</td><td><span class="pill ok">Да</span><small>KDE, waybar, noctalia; в GNOME нужно расширение AppIndicator</small></td><td><span class="pill ok">Да</span></td><td><span class="pill no">Пока нет</span></td></tr>
-    <tr><td>Запуск при входе в систему</td><td><span class="pill ok">Да</span><small>служба systemd</small></td><td><span class="pill ok">Да</span><small>автозагрузка Windows</small></td><td><span class="pill ok">Да</span><small>LaunchAgent</small></td></tr>
+    <tr><td>Окно, лаунчер, kw, расширение, синхронизация</td><td><span class="pill ok">Да</span></td></tr>
+    <tr><td>Лаунчер поверх всех окон</td><td><span class="pill ok">Да</span><small>layer-shell на niri, Sway, KDE; в остальных окружениях окно по центру</small></td></tr>
+    <tr><td>Буфер обмена скрыт от истории</td><td><span class="pill ok">Да</span></td></tr>
+    <tr><td>Автоввод</td><td><span class="pill part">Почти везде</span><small>кроме GNOME на Wayland</small></td></tr>
+    <tr><td>Блокировка при блокировке экрана и сне</td><td><span class="pill ok">Да</span><small>systemd-logind</small></td></tr>
+    <tr><td>SSH-агент</td><td><span class="pill ok">Да</span></td></tr>
+    <tr><td>YubiKey</td><td><span class="pill ok">Да</span></td></tr>
+    <tr><td>Значок в трее</td><td><span class="pill ok">Да</span><small>KDE, waybar, noctalia; в GNOME нужно расширение AppIndicator</small></td></tr>
+    <tr><td>Запуск при входе в систему</td><td><span class="pill ok">Да</span><small>служба systemd</small></td></tr>
   </tbody>
 </table></div>
 
@@ -499,8 +470,8 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 <ul>
   <li>Файл базы использует шифрование KDBX 4 (AES-256 или ChaCha20, вывод ключа Argon2 с настройкой под ваш компьютер).</li>
   <li>Расшифрованные данные живут только в демоне. Секреты обнуляются после использования и никогда не попадают в логи.</li>
-  <li>Демон отключает дампы памяти и подключение отладчика (<code>PR_SET_DUMPABLE</code> и <code>RLIMIT_CORE</code> на Linux, <code>PT_DENY_ATTACH</code> на macOS, без дампов WER на Windows) и блокирует свою память там, где это разрешено.</li>
-  <li>Локальные сокеты имеют права <code>0600</code> и проверяют uid собеседника; именованные каналы Windows сверяют SID пользователя клиента и отклоняют удалённых клиентов.</li>
+  <li>Демон отключает дампы памяти и подключение отладчика (<code>PR_SET_DUMPABLE</code> и <code>RLIMIT_CORE</code>) и блокирует свою память там, где это разрешено.</li>
+  <li>Локальные сокеты имеют права <code>0600</code> и проверяют uid собеседника.</li>
   <li>Канал с браузером зашифрован из конца в конец; каждый новый сайт подтверждаете вы.</li>
   <li>В сеть приложение выходит только по запросу: проверка через Have I Been Pwned с k-анонимностью (компьютер покидают только 5 символов хеша SHA-1) и загрузка иконки сайта.</li>
   <li>Расширение браузера и его программа-мост в сеть не ходят совсем: мост только передаёт зашифрованные сообщения между браузером и локальной службой. Системный монитор при этом может показывать у <code>keywarden-host</code> соединения самого браузера: браузер запускает мост, и процесс их наследует.</li>
@@ -515,7 +486,7 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 <h3>Можно продолжать пользоваться KeePassXC?</h3>
 <p>Да. Оба приложения читают и пишут один и тот же файл, даже одновременно: Keywarden сливает изменения, которые KeePassXC вносит, пока база открыта.</p>
 <h3>Где хранятся настройки?</h3>
-<p>Linux: <code>~/.config/keywarden</code>. macOS: <code>~/Library/Application Support/Keywarden</code>. Windows: <code>%APPDATA%\Keywarden</code>.</p>
+<p><code>~/.config/keywarden</code>.</p>
 <h3>Есть ли мобильное приложение?</h3>
 <p>Пока нет. Используйте KeePassDX на Android или KeePassium на iOS с тем же синхронизируемым файлом.</p>
 <h3>Как сменить язык?</h3>

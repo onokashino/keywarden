@@ -5,7 +5,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Du+OJKJSbdUgz5nrHeWWINvez6XKDDU/tyj/5c2uvwo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Установка · Keywarden</title>
-<meta name="description" content="Все способы установить Keywarden: приложение для Linux, Windows и macOS, расширение браузера и что будет на телефонах.">
+<meta name="description" content="Все способы установить Keywarden: приложение для Linux, расширение браузера и что будет на телефонах.">
 <meta name="theme-color" content="#0d0d10">
 <link rel="icon" href="../../assets/favicon.svg" type="image/svg+xml">
 <link rel="alternate" hreflang="en" href="https://onokashino.github.io/keywarden/install/">
@@ -50,7 +50,7 @@
       <p class="lead">Две части: приложение на компьютере хранит базу, расширение браузера заполняет из неё логины. Бесплатно, без аккаунта.</p>
     </div>
     <div class="quick">
-      <p class="quick-label">Linux и macOS, одна команда</p>
+      <p class="quick-label">Linux, одна команда</p>
       <pre class="term" data-copy="curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh"><span class="p">$ </span><span data-type>curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh</span></pre>
       <p class="quick-note">Сверяет загрузку с <code>SHA256SUMS</code> и ставит в <code>~/.local/bin</code> без root. <a href="../../install.sh" target="_blank" rel="noopener">Прочитать скрипт</a>. Запустите ту же команду позже: она проверит установку, предложит починить сломанное, обновит и даст выбрать дополнительные части (связь с браузером, SSH-агент для всех программ).</p>
     </div>
@@ -58,12 +58,7 @@
 
   <section id="app">
     <h2 class="reveal">1 · Приложение</h2>
-    <p class="sub reveal" style="--d:1">Выберите систему. Приложение работает в фоне и запускается вместе с сеансом.</p>
-    <div class="os-keys reveal" style="--d:2" role="tablist" aria-label="Система" data-tabs="os">
-      <button class="key" role="tab" aria-controls="os-linux" data-os="linux"><span>Linux<small>основная</small></span></button>
-      <button class="key" role="tab" aria-controls="os-windows" data-os="windows"><span>Windows<small>бета</small></span></button>
-      <button class="key" role="tab" aria-controls="os-macos" data-os="macos"><span>macOS<small>бета</small></span></button>
-    </div>
+    <p class="sub reveal" style="--d:1">Приложение работает в фоне и запускается вместе с сеансом.</p>
     <div class="os-panel" id="os-linux" role="tabpanel">
       <pre class="term" data-copy="curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh"><span class="c"># x86_64</span>
 <span class="p">$ </span><span data-type>curl -fsSL https://onokashino.github.io/keywarden/install.sh \</span>
@@ -74,32 +69,6 @@
         <details class="hand"><summary>Вручную из архива</summary><pre class="term"><span class="p">$ </span><span data-type>tar xzf keywarden-*-linux-x86_64.tar.gz</span>
 <span class="p">$ </span><span data-type>cd keywarden-*-linux-x86_64</span>
 <span class="p">$ </span><span data-type>./install.sh</span></pre></details>
-      </div>
-    </div>
-    <div class="os-panel" id="os-windows" role="tabpanel">
-      <pre class="term" data-copy="irm https://onokashino.github.io/keywarden/install.ps1 | iex"><span class="c"># PowerShell, x86_64</span>
-<span class="p">&gt; </span><span data-type>irm https://onokashino.github.io/keywarden/install.ps1 | iex</span></pre>
-      <div>
-        <h3>Windows<span class="badge">бета</span></h3>
-        <p>Проверяет загрузку и ставит в <code>%LOCALAPPDATA%\Programs\Keywarden</code> без прав администратора: программы, ярлык в меню «Пуск», <code>kw</code> в PATH и связь с браузером. <a href="../../install.ps1" target="_blank" rel="noopener">Прочитать скрипт</a>. Повторный запуск проверяет, чинит и обновляет установку. Программы пока не подписаны, поэтому SmartScreen при первом запуске может переспросить: «Подробнее», затем «Выполнить в любом случае».</p>
-        <details class="hand"><summary>Вручную из архива</summary><pre class="term"><span class="c"># keywarden-*-windows-x86_64.zip из Releases</span>
-<span class="c"># распакуйте в постоянную папку и там:</span>
-<span class="p">&gt; </span><span data-type>.\keywarden-ui.exe</span>
-<span class="p">&gt; </span><span data-type>.\kw.exe browser-setup</span></pre></details>
-      </div>
-    </div>
-    <div class="os-panel" id="os-macos" role="tabpanel">
-      <pre class="term" data-copy="curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh"><span class="c"># Apple Silicon</span>
-<span class="p">$ </span><span data-type>curl -fsSL https://onokashino.github.io/keywarden/install.sh \</span>
-<span data-type>  | sh</span></pre>
-      <div>
-        <h3>macOS<span class="badge">бета</span></h3>
-        <p>Apple Silicon. Кладёт программы в <code>~/.local/bin</code> и подключает браузер. Файлы из curl не попадают в карантин.</p>
-        <details class="hand"><summary>Вручную из архива</summary><pre class="term"><span class="p">$ </span><span data-type>tar xzf keywarden-*-macos-arm64.tar.gz</span>
-<span class="p">$ </span><span data-type>cd keywarden-*-macos-arm64</span>
-<span class="p">$ </span><span data-type>xattr -dr com.apple.quarantine .</span>
-<span class="p">$ </span><span data-type>./kw browser-setup</span>
-<span class="p">$ </span><span data-type>./keywarden-ui</span></pre></details>
       </div>
     </div>
   </section>
@@ -148,7 +117,10 @@
       <p>Rust 1.92 или новее. Зависимости для сборки в <a href="../docs/#install">документации</a>.</p>
       <pre class="term"><span class="p">$ </span><span data-type>git clone https://github.com/onokashino/keywarden</span>
 <span class="p">$ </span><span data-type>cd keywarden</span>
-<span class="p">$ </span><span data-type>cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui</span></pre>
+<span class="p">$ </span><span data-type>cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-wallet-core</span>
+<span class="p">$ </span><span data-type>cmake -S qt -B target/qt-docker -G Ninja -DCMAKE_BUILD_TYPE=Release</span>
+<span class="p">$ </span><span data-type>cmake --build target/qt-docker</span>
+<span class="p">$ </span><span data-type>sh scripts/install.sh</span></pre>
     </div>
   </section>
 </main>

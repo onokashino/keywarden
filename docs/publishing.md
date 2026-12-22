@@ -19,7 +19,7 @@
    ```sh
    git tag v0.2.0 && git push origin main v0.2.0
    ```
-3. `release.yml` builds archives for Linux, Windows and macOS, extension zips for Chrome and Firefox,
+3. `release.yml` builds the Linux archive (Qt inside), extension zips for Chrome and Firefox,
    the source archive for AMO and `SHA256SUMS`, and publishes the release at once. The release text
    comes from `.github/release-notes.md` (`{TAG}` is replaced with the tag); GitHub appends the
    list of changes below it.
@@ -101,7 +101,7 @@ Secrets go into the `stores` environment (Settings, Environments, stores, Add se
 
 ## 6. App updates
 
-There are no package manager channels: the installer scripts (`install.sh`, `install.ps1`) and the release archives are the only
+There are no package manager channels: the installer script (`install.sh`) and the release archive are the only
 sources, so there is one thing to sign and one thing to check. Users update by running the
 install command again. The app can tell
 them a new version is out: Settings, This computer, Updates (off by default).

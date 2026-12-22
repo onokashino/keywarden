@@ -2,23 +2,15 @@ Keywarden is a local password manager for KeePass (KDBX 4) databases with a desk
 
 ## Install
 
-**Linux (x86_64) and macOS (Apple Silicon)**
+**Linux (x86_64)**
 
 ```sh
 curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh
 ```
 
-The script downloads the archive for your system, checks it against `SHA256SUMS` and installs into `~/.local/bin` without root. On Linux it also adds a systemd user service and a menu entry. Read the script first if you like: https://onokashino.github.io/keywarden/install.sh
+The script downloads the archive, checks it against `SHA256SUMS` and installs into `~/.local/bin` without root, with a systemd user service and a menu entry. Read the script first if you like: https://onokashino.github.io/keywarden/install.sh
 
-**Windows (x86_64)**
-
-```powershell
-irm https://onokashino.github.io/keywarden/install.ps1 | iex
-```
-
-Installs into `%LOCALAPPDATA%\Programs\Keywarden` without administrator rights, adds `kw` to PATH, a Start menu shortcut and the browser link.
-
-**Later, on any system**
+**Later**
 
 Run the same command again. It checks the installation, offers to fix what is broken, updates to the latest release, and lets you choose the optional parts (browser link, SSH agent for all programs). The installer speaks English and Russian.
 
@@ -39,7 +31,5 @@ Firefox: https://addons.mozilla.org/firefox/addon/keywarden/. The extension talk
 ```sh
 sha256sum -c SHA256SUMS --ignore-missing
 ```
-
-The macOS build is not notarized yet. If you download the archive with a browser instead of the script, run `xattr -dr com.apple.quarantine keywarden-*` before starting it.
 
 Docs: https://onokashino.github.io/keywarden/docs/ · Privacy: https://onokashino.github.io/keywarden/privacy/

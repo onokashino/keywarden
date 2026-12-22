@@ -4,8 +4,8 @@
 
 **English** · [Русский](README.ru.md) · [Website & docs](https://onokashino.github.io/keywarden/)
 
-A fast, keyboard-first password manager built on the KeePass format (KDBX 4) for Linux,
-Windows and macOS. Your database stays a plain `.kdbx` file: KeePassXC, KeePassDX and
+A fast, keyboard-first password manager built on the KeePass format (KDBX 4) for Linux.
+Your database stays a plain `.kdbx` file: KeePassXC, KeePassDX and
 KeePassium open it without conversion, and any file sync (Syncthing, Nextcloud, Dropbox)
 keeps your devices in step.
 
@@ -23,7 +23,7 @@ keeps your devices in step.
 - **2FA codes** like an authenticator app, with QR import and `.2fas` import and export.
 - **SSH agent** with per-use confirmation, `kw ssh`, a terminal server picker by vault folder, and `kw ssh add` to add a server step by step; **autotype**, **password health** (weak, reused,
   Have I Been Pwned with k-anonymity), Secret Service replacement on Linux.
-- **Wallet** (preview, a separate app `keywarden-wallet`): Bitcoin, Litecoin, Dogecoin, Ethereum,
+- **Wallet** (preview, its own window: `keywarden-qt --wallet`): Bitcoin, Litecoin, Dogecoin, Ethereum,
   BNB, Solana and TRON with their tokens, over a built-in Tor and open servers that need no key.
   Seed phrases and keys stay in the vault: every transfer is parsed, shown and signed by Keywarden
   itself after your PIN or master password. History in every network, coin control, fee bumping,
@@ -37,8 +37,7 @@ One command, no root or administrator rights:
 
 | System | Command |
 | --- | --- |
-| Linux x86_64, macOS (Apple Silicon) | `curl -fsSL https://onokashino.github.io/keywarden/install.sh \| sh` |
-| Windows x86_64 (PowerShell) | `irm https://onokashino.github.io/keywarden/install.ps1 \| iex` |
+| Linux x86_64 | `curl -fsSL https://onokashino.github.io/keywarden/install.sh \| sh` |
 
 The script downloads the latest release, checks it against `SHA256SUMS` and installs it. Run it
 again later to update, to fix a broken installation, or to choose the optional parts (browser
@@ -50,12 +49,17 @@ Then install the [Firefox extension](https://addons.mozilla.org/firefox/addon/ke
 
 ## Building from source
 
-Rust 1.92+ is required. On Linux install the GPUI system libraries first
-(`libxkbcommon`, `wayland`, `vulkan`, `fontconfig`).
+Rust 1.92+ for the service, `kw` and the wallet service; Qt 6.8+ with CMake for the windows
+(`keywarden-qt`, folder `qt/`).
 
 ```sh
-cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui -p keywarden-wallet
+cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-wallet-core
+cmake -S qt -B target/qt-docker -G Ninja -DCMAKE_BUILD_TYPE=Release && cmake --build target/qt-docker
+sh scripts/install.sh
 ```
+
+A release archive is built in Docker, with Qt inside: `docker/Dockerfile.release` and
+`scripts/release-linux.sh`.
 
 The project's own checks run in Docker; see [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -5,9 +5,9 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'sha256-Du+OJKJSbdUgz5nrHeWWINvez6XKDDU/tyj/5c2uvwo='; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Keywarden: пароли, 2FA и ключи SSH в одном файле KeePass</title>
-<meta name="description" content="Keywarden: менеджер паролей для Linux, Windows и macOS на формате KeePass. Лаунчер поверх окон, расширение для браузера, ключи доступа, коды 2FA, SSH-агент. Данные только у вас.">
+<meta name="description" content="Keywarden: менеджер паролей для Linux на формате KeePass. Лаунчер поверх окон, расширение для браузера, ключи доступа, коды 2FA, SSH-агент. Данные только у вас.">
 <meta property="og:title" content="Keywarden">
-<meta property="og:description" content="Пароли, коды 2FA и ключи SSH в одном файле KeePass. Linux, Windows, macOS.">
+<meta property="og:description" content="Пароли, коды 2FA и ключи SSH в одном файле KeePass. Linux.">
 <meta property="og:image" content="https://onokashino.github.io/keywarden/assets/shots/ru/main.webp">
 <meta name="theme-color" content="#0d0d10">
 <link rel="icon" href="../assets/favicon.svg" type="image/svg+xml">
@@ -50,7 +50,7 @@
   <section class="hero">
     <div>
       <h1>Пароли, коды 2FA и&nbsp;ключи SSH <em>в одном файле KeePass</em></h1>
-      <p class="lead">Менеджер паролей для Linux, Windows и macOS. Файл остаётся вашим: его открывают KeePassXC, KeePassDX и KeePassium, а синхронизирует ваша папка, а не наш сервер.</p>
+      <p class="lead">Менеджер паролей для Linux. Файл остаётся вашим: его открывают KeePassXC, KeePassDX и KeePassium, а синхронизирует ваша папка, а не наш сервер.</p>
       <div class="cta">
         <a class="btn primary" href="#install">Установить</a>
         <a class="btn ghost" href="#move">Как переехать</a>
@@ -233,12 +233,7 @@
 
   <section id="install">
     <h2 class="reveal">Установка</h2>
-    <p class="sub reveal" style="--d:1">Выберите систему. Менеджеры пакетов, архивы и остальное на <a href="install/">странице установки</a>.</p>
-    <div class="os-keys reveal" style="--d:2" role="tablist" aria-label="Система" data-tabs="os">
-      <button class="key" role="tab" aria-controls="os-linux" data-os="linux"><span>Linux<small>основная</small></span></button>
-      <button class="key" role="tab" aria-controls="os-windows" data-os="windows"><span>Windows<small>бета</small></span></button>
-      <button class="key" role="tab" aria-controls="os-macos" data-os="macos"><span>macOS<small>бета</small></span></button>
-    </div>
+    <p class="sub reveal" style="--d:1">Одна команда. Архивы и остальное на <a href="install/">странице установки</a>.</p>
     <div class="os-panel" id="os-linux" role="tabpanel">
 <pre class="term" data-copy="curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh"><span class="c"># любой дистрибутив, без root</span>
 <span class="p">$ </span><span data-type>curl -fsSL https://onokashino.github.io/keywarden/install.sh \</span>
@@ -246,26 +241,6 @@
       <div>
         <h3>Linux</h3>
         <p>Полная поддержка: Wayland, значок в трее, YubiKey, SSH-агент, связка ключей вместо gnome-keyring, автоввод в niri.</p>
-        <a class="btn ghost" href="install/">Все способы установки</a>
-      </div>
-    </div>
-    <div class="os-panel" id="os-windows" role="tabpanel">
-<pre class="term"><span class="c"># keywarden-*-windows-x86_64.zip из Releases</span>
-<span class="c"># распакуйте и запустите в этой папке</span>
-<span class="p">&gt; </span><span data-type>.\keywarden-ui.exe</span></pre>
-      <div>
-        <h3>Windows<span class="badge">бета</span></h3>
-        <p>Окно, лаунчер, расширение браузера, SSH-агент для встроенного OpenSSH, значок в трее и автозапуск. YubiKey пока проверен только на протоколе.</p>
-        <a class="btn ghost" href="install/">Все способы установки</a>
-      </div>
-    </div>
-    <div class="os-panel" id="os-macos" role="tabpanel">
-<pre class="term" data-copy="curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh"><span class="c"># Apple Silicon, без root</span>
-<span class="p">$ </span><span data-type>curl -fsSL https://onokashino.github.io/keywarden/install.sh \</span>
-<span data-type>  | sh</span></pre>
-      <div>
-        <h3>macOS<span class="badge">бета</span></h3>
-        <p>Окно, лаунчер, расширение браузера, SSH-агент и автозапуск. Значка в строке меню пока нет.</p>
         <a class="btn ghost" href="install/">Все способы установки</a>
       </div>
     </div>
@@ -299,7 +274,7 @@
           <details><summary><span class="n">1</span>Моя база из KeePassXC откроется?</summary><p>Да, без конвертации. Keywarden пишет тот же KDBX 4, и KeePassXC продолжает её открывать. Можно пользоваться обоими по очереди.</p></details>
           <details><summary><span class="n">2</span>Что будет, если я перестану пользоваться Keywarden?</summary><p>Ничего не потеряется: файл остаётся обычной базой KeePass, его откроет любой клиент KeePass. Привязки к нам нет.</p></details>
           <details><summary><span class="n">3</span>Почему не облако?</summary><p>Чтобы пароли не лежали на чужом сервере, который могут взломать или закрыть. Синхронизацию делает папка, которую вы выбираете сами, и туда попадает только зашифрованный файл.</p></details>
-          <details><summary><span class="n">4</span>Windows и macOS готовы?</summary><p>Работают, но пока в статусе бета: основное проверено, часть функций (YubiKey, значок в строке меню на macOS) ещё обкатывается. На Linux проверено всё.</p></details>
+          <details><summary><span class="n">4</span>А Windows и macOS?</summary><p>Пока нет. Keywarden собирается только под Linux; сборки под Windows и macOS вернутся позже.</p></details>
           <details><summary><span class="n">5</span>Сколько это стоит?</summary><p>Нисколько. Keywarden распространяется под GPL-3.0, исходники открыты, подписок и платных функций нет.</p></details>
         </div>
       </div>

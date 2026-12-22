@@ -4,7 +4,7 @@
 
 [English](README.md) · **Русский** · [Сайт и документация](https://onokashino.github.io/keywarden/ru/)
 
-Менеджер паролей поверх KeePass (KDBX 4) для Linux, Windows и macOS. Та же база без
+Менеджер паролей поверх KeePass (KDBX 4) для Linux. Та же база без
 конвертации открывается в KeePassXC, KeePassDX и KeePassium; синхронизация файлом через
 Syncthing, Nextcloud, Dropbox или любую другую папку.
 
@@ -47,7 +47,8 @@ Syncthing, Nextcloud, Dropbox или любую другую папку.
 | `crates/keywarden-core` | KDBX, модель записей, TOTP, поиск, генератор, слияние, KeeAgent, passkeys, импорт Bitwarden, протокол IPC |
 | `crates/keywarden-daemon` | `keywardend`: база в памяти, сохранение, автоблокировка, буфер, браузер, SSH-агент, синхронизация, API |
 | `crates/keywarden-cli` | `kw` |
-| `crates/keywarden-ui` | `keywarden-ui` (главное окно), `--launcher`, `--confirm` (окно подтверждения); GPUI / gpui-kit |
+| `qt/` | `keywarden-qt`: главное окно, `--wallet`, `--launcher`, `--confirm`, `--unlock`; C++ и QML (Qt 6.8+) |
+| `crates/keywarden-wallet-core` | сети кошелька и служба `keywarden-walletd`, с которой говорит окно кошелька |
 | `crates/keywarden-host` | native messaging host: пересылает зашифрованные сообщения расширения демону |
 | `crates/keywarden-ext` | логика расширения на Rust (WASM) и её же правила в демоне: адреса, поля формы, протокол, шифрование |
 | `extension/` | WXT + Svelte 5: background (WASM), content script, ключи доступа (MAIN world), popup |
@@ -78,10 +79,10 @@ make e2e-wine     # демон и kw для Windows под Wine
 ## CI и релизы
 
 - `.github/workflows/ci.yml`: на каждый push в main и PR. Формат, clippy, тесты и сборка
-  на Linux, Windows и macOS (интерфейс GPUI собирается только на своей системе), сборка и
+  на Linux, Windows и macOS (служба и `kw`), сборка окон и архива выпуска под Linux, сборка и
   проверка типов расширения.
-- `.github/workflows/release.yml`: по тегу `vX.Y.Z`. Архивы под Linux x86_64, Windows x86_64,
-  macOS arm64, zip расширения для Chrome и Firefox, `SHA256SUMS`. Релиз публикуется сразу,
+- `.github/workflows/release.yml`: по тегу `vX.Y.Z`. Архив под Linux x86_64 со своим Qt
+  внутри (`docker/Dockerfile.release`, `scripts/release-linux.sh`), zip расширения для Chrome и Firefox, `SHA256SUMS`. Релиз публикуется сразу,
   текст берётся из `.github/release-notes.md`.
 
 Выпуск версии:
@@ -90,9 +91,6 @@ make e2e-wine     # демон и kw для Windows под Wine
 # версия в Cargo.toml ([workspace.package]) и extension/package.json должна совпадать с тегом
 git tag v0.1.0 && git push origin v0.1.0
 ```
-
-Бинарники пока без подписи: Windows SmartScreen предупредит при первом запуске, на macOS
-снять карантин: `xattr -dr com.apple.quarantine keywarden-*`.
 
 ## Установка (домашний каталог, без root)
 
@@ -142,7 +140,7 @@ kw --profile ИМЯ …   kw profiles   kw profile-add ИМЯ ФАЙЛ.kdbx
 - Автоввод: niri и Sway (`wtype`), X11 (`xdotool`), Windows и macOS (enigo). В GNOME под Wayland
   не работает: система не даёт печатать в чужие окна. Активное окно на Wayland знает только niri.
 - Связка ключей (Secret Service) только в Linux; YubiKey на Windows и macOS в бете.
-- Интерфейс под Windows и macOS собирается в CI, вживую на этих системах ещё не проверялся.
+- Сборки только под Linux. Под Windows и macOS выпусков сейчас нет.
 - Связка ключей: имя `org.freedesktop.secrets` занимает gnome-keyring; Keywarden его не отнимает. Сначала «Перенести из текущей связки», затем отключить компонент secrets у gnome-keyring и перезапустить keywardend.
 - Импорт `.2fas` проверен на собственном экспорте, а не на файле из приложения 2FAS; зашифрованные бэкапы 2FAS не читаются.
 - Расширение и Secret Service работают с основной базой; дополнительные базы доступны в окне, лаунчере и `kw`.

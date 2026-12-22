@@ -1,5 +1,5 @@
 #!/bin/sh
-# Keywarden installer for Linux (x86_64) and macOS (Apple Silicon):
+# Keywarden installer for Linux (x86_64):
 #   curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh
 # Downloads the release archive from GitHub, checks it against SHA256SUMS and installs
 # into ~/.local/bin without root. A specific version: ... | KEYWARDEN_VERSION=v0.1.0 sh
@@ -40,7 +40,6 @@ main() {
   fi
   case "$(uname -s)-$(uname -m)" in
     Linux-x86_64) target=linux-x86_64 ;;
-    Darwin-arm64) target=macos-arm64 ;;
     *) die "$(m 'no ready build for %s. Build from source: %s' "$(uname -s) $(uname -m)" https://onokashino.github.io/keywarden/docs/#install)" ;;
   esac
   need curl
@@ -117,30 +116,13 @@ main() {
   # another C library (musl) or a system without the usual loader (NixOS) shows up right now
   why=$("$dir/kw" --version 2>&1) || die "$(m 'the downloaded programs do not start on this system, nothing was changed. The system says: %s. Usually the system is older than this build needs. Build from source: %s' "$(printf '%s' "$why" | head -n 1)" https://onokashino.github.io/keywarden/docs/#install)"
   running=
-  [ -z "$have" ] || ! command -v pgrep >/dev/null 2>&1 || ! pgrep -x keywarden-ui >/dev/null 2>&1 || running=1
-
-  if [ "$target" = linux-x86_64 ]; then
-    # the archive's own script: binaries, service, menu entry, browsers, niri, Noctalia
-    (cd "$dir" && BIN="$bin" sh ./install.sh)
-  else
-    mkdir -p "$bin"
-    for b in keywardend kw keywarden-ui keywarden-host; do
-      install -m 0755 "$dir/$b" "$bin/$b"
-    done
-    # the wallet is a separate app; archives older than it do not have the binary
-    [ ! -x "$dir/keywarden-wallet" ] || install -m 0755 "$dir/keywarden-wallet" "$bin/keywarden-wallet"
-    ok "$(m 'programs in %s' "$bin")"
-    parts=${KEYWARDEN_PARTS-browser}
-    case " $parts " in *" browser "*)
-      if "$bin/kw" browser-setup >/dev/null 2>&1; then ok "$(m 'browsers can reach Keywarden')"; else warn "$(m 'browser host not registered, run: %s' 'kw browser-setup')"; fi ;;
-    esac
-    case " $parts " in *" ssh "*)
-      if "$bin/kw" ssh-setup >/dev/null 2>&1; then ok "$(m 'SSH agent for all programs (after the next login; undo: %s)' 'kw ssh-setup --off')"; else warn "$(m 'SSH agent not connected, run: %s' 'kw ssh-setup')"; fi ;;
-    esac
-    if [ -z "${KEYWARDEN_NO_LAUNCH:-}" ]; then
-      (nohup "$bin/keywarden-ui" >/dev/null 2>&1 </dev/null &) && ok "$(m 'opening Keywarden')"
-    fi
+  # keywarden-ui: the window of the releases up to 0.6.3, it may still be open during the update
+  if [ -n "$have" ] && command -v pgrep >/dev/null 2>&1; then
+    for name in keywarden-qt keywarden-ui; do ! pgrep -x "$name" >/dev/null 2>&1 || running=1; done
   fi
+
+  # the archive's own script: binaries, service, menu entry, browsers, niri, Noctalia
+  (cd "$dir" && BIN="$bin" sh ./install.sh)
 
   [ -z "$running" ] || warn "$(m 'the Keywarden window that is open is still the old version: close it and open it again')"
   case ":$PATH:" in
@@ -254,7 +236,7 @@ diagnose() {
   if [ "v$have" = "$tag" ]; then ok "$(m 'Keywarden %s is installed, this is the latest version' "$B$have$N")"
   else warn "$(m 'Keywarden %s is installed, the latest is %s' "$B$have$N" "$B$tag$N")"; fi
   miss=
-  for b in keywardend kw keywarden-ui keywarden-host; do [ -x "$bin/$b" ] || miss="$miss $b"; done
+  for b in keywardend kw keywarden-qt keywarden-host; do [ -x "$bin/$b" ] || miss="$miss $b"; done
   if [ -n "$miss" ]; then problems="$problems files"; bad "$(m 'missing programs:%s' "$miss")"; else ok "$(m 'programs in %s' "$bin")"; fi
   if [ "$target" = linux-x86_64 ] && command -v systemctl >/dev/null 2>&1 && systemctl --user show-environment >/dev/null 2>&1; then
     if systemctl --user is-active --quiet keywardend.service 2>/dev/null \

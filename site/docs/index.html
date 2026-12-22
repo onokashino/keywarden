@@ -80,19 +80,17 @@
 <p>Keywarden has four parts that you install together:</p>
 <ul>
   <li><b><code>keywardend</code></b>, the daemon. It opens your <code>.kdbx</code> file, keeps it unlocked in memory, saves changes, locks itself, runs the SSH agent and talks to the browser.</li>
-  <li><b><code>keywarden-ui</code></b>, the main window. With <code>--launcher</code> it is the quick search box you call with a hotkey.</li>
+  <li><b><code>keywarden-qt</code></b>, the main window. With <code>--launcher</code> it is the quick search box you call with a hotkey.</li>
   <li><b><code>kw</code></b>, the command line client: search, copy, add, 2FA, import, everything scriptable.</li>
   <li><b><code>keywarden-host</code></b> and the <b>browser extension</b>: the extension talks to the host, the host forwards encrypted messages to the daemon.</li>
 </ul>
-<p>All clients talk to the daemon over a local socket (Linux, macOS) or a named pipe (Windows). The daemon accepts only processes of your own user. If the daemon is not running, the window starts it for you.</p>
+<p>All clients talk to the daemon over a local socket. The daemon accepts only processes of your own user. If the daemon is not running, the window starts it for you.</p>
 
 <h2 id="install">Install</h2>
 <p>Download the archive for your system from the <a href="https://github.com/onokashino/keywarden/releases/latest" target="_blank" rel="noopener">latest release</a>. Check it against <code>SHA256SUMS</code> if you like. All options, including the browser extension and what is coming, are on the <a href="../install/">install page</a>.</p>
 <div class="os-tabs">
   <div class="tabs" role="tablist" aria-label="System">
     <button class="tab" role="tab" aria-selected="true" aria-controls="inst-linux" id="t-inst-linux">Linux</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="inst-win" id="t-inst-win">Windows</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="inst-mac" id="t-inst-mac">macOS</button>
   </div>
   <div class="panel" id="inst-linux" role="tabpanel" aria-labelledby="t-inst-linux">
 <pre><code>curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh</code></pre>
@@ -103,30 +101,15 @@ cd keywarden-*-linux-x86_64
     <p>The script needs no root. It puts the binaries in <code>~/.local/bin</code>, installs a systemd user service for the daemon and starts it, adds a desktop entry and registers the browser host for Firefox. Chromium-based browsers need the extension id, see <a href="#browser">Browser extension</a>.</p>
     <p>Optional packages: <code>wtype</code> (autotype on Wayland) or <code>xdotool</code> (autotype on X11).</p>
   </div>
-  <div class="panel" id="inst-win" role="tabpanel" aria-labelledby="t-inst-win" hidden>
-    <p>In PowerShell:</p>
-<pre><code>irm https://onokashino.github.io/keywarden/install.ps1 | iex</code></pre>
-    <p>The command downloads the latest release archive, checks it against <code>SHA256SUMS</code> and installs into <code>%LOCALAPPDATA%\Programs\Keywarden</code> without administrator rights: programs, Start menu shortcut, <code>kw</code> in PATH and the browser link. A specific version: <code>$env:KEYWARDEN_VERSION='v0.1.0'</code> before the command. The same by hand:</p>
-    <p>Unpack <code>keywarden-*-windows-x86_64.zip</code> to a folder you keep, for example <code>%LOCALAPPDATA%\Programs\Keywarden</code>, and run <code>keywarden-ui.exe</code>. It starts the daemon on demand.</p>
-    <p>The binaries are not signed yet, so SmartScreen asks once: choose "More info", then "Run anyway".</p>
-    <p>Register the browser host from that folder:</p>
-<pre><code>.\kw.exe browser-setup</code></pre>
-  </div>
-  <div class="panel" id="inst-mac" role="tabpanel" aria-labelledby="t-inst-mac" hidden>
-<pre><code>curl -fsSL https://onokashino.github.io/keywarden/install.sh | sh</code></pre>
-    <p>It puts the binaries in <code>~/.local/bin</code> and registers the browser host. macOS does not quarantine files downloaded by curl, so no <code>xattr</code> step is needed. By hand from the archive:</p>
-<pre><code>tar xzf keywarden-*-macos-arm64.tar.gz
-cd keywarden-*-macos-arm64
-xattr -dr com.apple.quarantine .
-./keywarden-ui</code></pre>
-    <p>The builds are for Apple Silicon and are not notarized yet, hence the <code>xattr</code> step. Then register the browser host with <code>./kw browser-setup</code>.</p>
-  </div>
 </div>
 <h3>From source</h3>
-<p>Rust 1.92 or newer. On Linux you also need the GPUI libraries (<code>libxkbcommon</code>, <code>wayland</code>, <code>vulkan</code>, <code>fontconfig</code>).</p>
+<p>Rust 1.92 or newer for the service and <code>kw</code>, Qt 6.8 or newer with CMake and Ninja for the windows.</p>
 <pre><code>git clone https://github.com/onokashino/keywarden
 cd keywarden
-cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-ui</code></pre>
+cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p keywarden-wallet-core
+cmake -S qt -B target/qt-docker -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build target/qt-docker
+sh scripts/install.sh</code></pre>
 
 <h3>When the system is unusual</h3>
 <p>The installer changes nothing until the downloaded programs have started once on your system, and it says in plain words why it stopped.</p>
@@ -134,7 +117,7 @@ cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p 
   <li><b>Older Linux</b>: the ready build needs glibc 2.35, so it runs on Ubuntu 22.04, Debian 12 and newer. On older systems (Ubuntu 20.04, Debian 11) the installer reports this and leaves the system untouched; build from source instead.</li>
   <li><b>No systemd</b> (Alpine, Void, Artix, containers, WSL without systemd): the service step is skipped, the app starts its background service itself when you open it. Alpine needs a build from source because of its C library.</li>
   <li><b>Behind a proxy or with GitHub blocked</b>: set <code>https_proxy</code>, or name the version with <code>KEYWARDEN_VERSION</code> and a mirror with <code>KEYWARDEN_MIRROR</code>.</li>
-  <li><b>Another folder</b>: <code>BIN=~/bin</code> on Linux and macOS, <code>$env:KEYWARDEN_DIR</code> on Windows.</li>
+  <li><b>Another folder</b>: <code>BIN=~/bin</code>.</li>
   <li><b>Do not run it with sudo</b>: everything goes into your home directory.</li>
 </ul>
 
@@ -148,7 +131,7 @@ cargo build --release -p keywarden-daemon -p keywarden-cli -p keywarden-host -p 
 <p>The browser extension from a store updates itself.</p>
 
 <h2 id="first-vault">Your first vault</h2>
-<p>Start <code>keywarden-ui</code>. The first screen offers two paths:</p>
+<p>Start <code>keywarden-qt</code>. The first screen offers two paths:</p>
 <ul>
   <li><b>Open an existing <code>.kdbx</code></b> from KeePassXC, KeePassDX, KeePassium or KeePass. Nothing is converted: the file stays readable by those apps.</li>
   <li><b>Create a new vault</b>: pick a place (a synced folder is a good idea), set a master password, optionally add a key file or YubiKey.</li>
@@ -212,30 +195,22 @@ kw unlock --db ~/Sync/passwords.kdbx  # open; the path is remembered</code></pre
 </ul>
 <p>The copied value is hidden from clipboard history and cloud clipboard and is cleared after 30 seconds, but only if the clipboard still holds it. With several vaults open, the launcher searches all of them.</p>
 <h3>Binding a hotkey</h3>
-<p>The launcher is the command <code>keywarden-ui --launcher</code>. Bind it to a key in your system:</p>
+<p>The launcher is the command <code>keywarden-qt --launcher</code>. Bind it to a key in your system:</p>
 <div class="os-tabs">
   <div class="tabs" role="tablist" aria-label="Desktop">
     <button class="tab" role="tab" aria-selected="true" aria-controls="hk-niri" id="t-hk-niri">niri</button>
     <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-de" id="t-hk-de">GNOME, KDE, Sway</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-win" id="t-hk-win">Windows</button>
-    <button class="tab" role="tab" aria-selected="false" tabindex="-1" aria-controls="hk-mac" id="t-hk-mac">macOS</button>
   </div>
   <div class="panel" id="hk-niri" role="tabpanel" aria-labelledby="t-hk-niri">
     <p>Copy <code>dist/niri/keywarden.kdl</code> next to your niri config and add <code>include "keywarden.kdl"</code>. It binds:</p>
-<pre><code>Mod+Shift+P { spawn "keywarden-ui" "--launcher"; }   // launcher
+<pre><code>Mod+Shift+P { spawn "keywarden-qt" "--launcher"; }   // launcher
 Mod+Shift+A { spawn "kw" "autotype"; }               // autotype
 Mod+Shift+Alt+L { spawn "kw" "lock"; }               // lock</code></pre>
   </div>
   <div class="panel" id="hk-de" role="tabpanel" aria-labelledby="t-hk-de" hidden>
-    <p><b>GNOME</b>: Settings, Keyboard, View and Customize Shortcuts, Custom Shortcuts, add <code>keywarden-ui --launcher</code>.</p>
+    <p><b>GNOME</b>: Settings, Keyboard, View and Customize Shortcuts, Custom Shortcuts, add <code>keywarden-qt --launcher</code>.</p>
     <p><b>KDE Plasma</b>: System Settings, Shortcuts, Add New, Command or Script.</p>
-    <p><b>Sway</b>: <code>bindsym $mod+Shift+p exec keywarden-ui --launcher</code></p>
-  </div>
-  <div class="panel" id="hk-win" role="tabpanel" aria-labelledby="t-hk-win" hidden>
-    <p>Create a shortcut to <code>keywarden-ui.exe</code> on the desktop or in the Start menu, open its Properties, set the target to <code>keywarden-ui.exe --launcher</code> and choose a key in the "Shortcut key" field, for example <kbd>Ctrl+Alt+K</kbd>.</p>
-  </div>
-  <div class="panel" id="hk-mac" role="tabpanel" aria-labelledby="t-hk-mac" hidden>
-    <p>In the Shortcuts app create a shortcut with the "Run Shell Script" action <code>/path/to/keywarden-ui --launcher</code>, then assign it a keyboard shortcut in its details.</p>
+    <p><b>Sway</b>: <code>bindsym $mod+Shift+p exec keywarden-qt --launcher</code></p>
   </div>
 </div>
 <p>Settings, <b>This computer</b>, shows the exact instructions for the system you are on.</p>
@@ -283,7 +258,7 @@ Mod+Shift+Alt+L { spawn "kw" "lock"; }               // lock</code></pre>
 <figure><div class="shot"><img src="../assets/shots/otp.webp" alt="2FA codes page" loading="lazy" width="1276" height="771"></div></figure>
 <p>The <b>2FA codes</b> section works like an authenticator app: live codes with a countdown, the next code shown near the end of a period, click to copy.</p>
 <ul>
-  <li>Add a code from a secret, an <code>otpauth://</code> link, a QR in the clipboard or a QR image. Take a screenshot of the QR with <kbd>Win+Shift+S</kbd> on Windows or <kbd>Cmd+Ctrl+Shift+4</kbd> on macOS, then add it from the clipboard.</li>
+  <li>Add a code from a secret, an <code>otpauth://</code> link, a QR in the clipboard or a QR image. Take a screenshot of the QR, then add it from the clipboard.</li>
   <li>Show a QR to move a code to your phone.</li>
   <li>Import and export <code>.2fas</code> backups (unencrypted ones).</li>
   <li>Steam Guard codes and the old KeePass <code>TOTP Seed</code> fields are understood.</li>
@@ -302,8 +277,6 @@ kw autotype github    # a specific entry</code></pre>
     <tr><td>Sway, other wlroots</td><td><code>wtype</code>; pick the entry in the launcher</td></tr>
     <tr><td>X11</td><td><code>xdotool</code></td></tr>
     <tr><td>GNOME on Wayland</td><td>not possible: GNOME does not let apps type into other windows</td></tr>
-    <tr><td>Windows</td><td>SendInput</td></tr>
-    <tr><td>macOS</td><td>needs the Accessibility permission, and Screen Recording to read window titles</td></tr>
   </tbody>
 </table></div>
 
@@ -316,13 +289,11 @@ kw autotype github    # a specific entry</code></pre>
   <li><b>Move everything from ~/.ssh</b>: the <b>Keys on disk</b> card on the SSH tab, <b>Move to the vault…</b>: tick the keys you want and choose whether to delete the private files (the <code>.pub</code> files stay). Or <code>kw ssh-migrate --import [--delete]</code>.</li>
 </ul>
 <h3>Works for every app</h3>
-<p>Press <b>Connect to all programs</b> (or run <code>kw ssh-setup</code>): Keywarden puts <code>SSH_AUTH_SOCK</code> into the session environment, so ssh, git, IDEs and git clients see the agent after the next login. On Linux this is <code>~/.config/environment.d</code>, on macOS a LaunchAgent, on Windows the user environment. Settings shows whether it is active or another agent (like GNOME's gcr-ssh-agent) holds the variable. In terminals that are already open:</p>
+<p>Press <b>Connect to all programs</b> (or run <code>kw ssh-setup</code>): Keywarden puts <code>SSH_AUTH_SOCK</code> into the session environment, so ssh, git, IDEs and git clients see the agent after the next login. This is a file in <code>~/.config/environment.d</code>. Settings shows whether it is active or another agent (like GNOME's gcr-ssh-agent) holds the variable. In terminals that are already open:</p>
 <pre><code># bash, zsh
 eval "$(kw ssh-env)"
 # fish
-kw ssh-env | source
-# PowerShell
-kw ssh-env | Invoke-Expression</code></pre>
+kw ssh-env | source</code></pre>
 <h3>The right key for each server</h3>
 <p>Put the server into the key's <b>Host</b> field (<code>github.com</code>, <code>git@host</code>, <code>ssh://user@host:2222</code>, several separated by commas) and turn on <b>Servers in ssh</b> (<code>kw ssh-setup --hosts</code>). Keywarden keeps <code>~/.ssh/keywarden/config</code> with <code>IdentitiesOnly yes</code> for each host and includes it from <code>~/.ssh/config</code> with one line. ssh then offers exactly one key instead of trying them all, so "Too many authentication failures" goes away.</p>
 <h3>SSH servers in the vault: settings travel to every computer</h3>
@@ -355,7 +326,7 @@ kw ssh-env | Invoke-Expression</code></pre>
 ╰────────────────────────────────────────────────────────────────╯
  Enter connect  o new window  c command  / search  ? all keys</code></pre>
 <h3>Connect from the launcher</h3>
-<p>Search for an SSH key with a host and press <kbd>Enter</kbd>: a terminal opens with <code>ssh</code> to that server. Keywarden finds ghostty, kitty, foot, alacritty, WezTerm, GNOME Terminal, Konsole or xterm (Terminal on macOS, Windows Terminal on Windows); pick another one on the SSH tab, Terminal row.</p>
+<p>Search for an SSH key with a host and press <kbd>Enter</kbd>: a terminal opens with <code>ssh</code> to that server. Keywarden finds ghostty, kitty, foot, alacritty, WezTerm, GNOME Terminal, Konsole or xterm; pick another one on the SSH tab, Terminal row.</p>
 <p>ed25519, ECDSA and RSA keys are supported; entries keep KeeAgent settings, so KeePassXC sees the same keys.</p>
 
 <h2 id="wallet">Wallet (preview)</h2>
@@ -480,17 +451,17 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 
 <h2 id="platforms">Platform support</h2>
 <div class="table-wrap"><table>
-  <thead><tr><th>Feature</th><th>Linux</th><th>Windows</th><th>macOS</th></tr></thead>
+  <thead><tr><th>Feature</th><th>Linux</th></tr>
   <tbody>
-    <tr><td>Window, launcher, kw, extension, sync</td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>Launcher over all windows</td><td><span class="pill ok">Yes</span><small>layer-shell on niri, Sway, KDE; centered window elsewhere</small></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>Clipboard hidden from history</td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>Autotype</td><td><span class="pill part">Most</span><small>not GNOME on Wayland</small></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>Lock on screen lock and sleep</td><td><span class="pill ok">Yes</span><small>systemd-logind</small></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>SSH agent</td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>YubiKey</td><td><span class="pill ok">Yes</span></td><td><span class="pill part">Beta</span><small>via system HID</small></td><td><span class="pill part">Beta</span><small>via system HID</small></td></tr>
-    <tr><td>Tray icon</td><td><span class="pill ok">Yes</span><small>KDE, waybar, noctalia; GNOME needs the AppIndicator extension</small></td><td><span class="pill ok">Yes</span></td><td><span class="pill no">Not yet</span></td></tr>
-    <tr><td>Start at login</td><td><span class="pill ok">Yes</span><small>systemd service</small></td><td><span class="pill ok">Yes</span><small>Windows startup</small></td><td><span class="pill ok">Yes</span><small>LaunchAgent</small></td></tr>
+    <tr><td>Window, launcher, kw, extension, sync</td><td><span class="pill ok">Yes</span></td></tr>
+    <tr><td>Launcher over all windows</td><td><span class="pill ok">Yes</span><small>layer-shell on niri, Sway, KDE; centered window elsewhere</small></td></tr>
+    <tr><td>Clipboard hidden from history</td><td><span class="pill ok">Yes</span></td></tr>
+    <tr><td>Autotype</td><td><span class="pill part">Most</span><small>not GNOME on Wayland</small></td></tr>
+    <tr><td>Lock on screen lock and sleep</td><td><span class="pill ok">Yes</span><small>systemd-logind</small></td></tr>
+    <tr><td>SSH agent</td><td><span class="pill ok">Yes</span></td></tr>
+    <tr><td>YubiKey</td><td><span class="pill ok">Yes</span></td></tr>
+    <tr><td>Tray icon</td><td><span class="pill ok">Yes</span><small>KDE, waybar, noctalia; GNOME needs the AppIndicator extension</small></td></tr>
+    <tr><td>Start at login</td><td><span class="pill ok">Yes</span><small>systemd service</small></td></tr>
   </tbody>
 </table></div>
 
@@ -499,8 +470,8 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 <ul>
   <li>The vault file uses KDBX 4 encryption (AES-256 or ChaCha20, Argon2 key derivation tuned to your computer).</li>
   <li>Decrypted data lives only in the daemon. Secrets are zeroized after use and never printed to logs.</li>
-  <li>The daemon disables core dumps and debugger attachment (<code>PR_SET_DUMPABLE</code> and <code>RLIMIT_CORE</code> on Linux, <code>PT_DENY_ATTACH</code> on macOS, no WER dumps on Windows) and locks its memory where allowed.</li>
-  <li>Local sockets are <code>0600</code> and check the peer user id; Windows named pipes compare the client's user SID and refuse remote clients.</li>
+  <li>The daemon disables core dumps and debugger attachment (<code>PR_SET_DUMPABLE</code> and <code>RLIMIT_CORE</code>) and locks its memory where allowed.</li>
+  <li>Local sockets are <code>0600</code> and check the peer user id.</li>
   <li>The browser channel is encrypted end to end; each new site is confirmed by you.</li>
   <li>Network access happens only on request: a Have I Been Pwned check with k-anonymity (only 5 characters of the SHA-1 hash leave your computer) and fetching a site icon.</li>
   <li>The browser extension and its host program make no network requests at all: the host only passes encrypted messages between the browser and the local service. A system monitor can still list the browser's own connections under <code>keywarden-host</code>, because the browser starts it and the process inherits them.</li>
@@ -515,7 +486,7 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
 <h3>Can I keep using KeePassXC?</h3>
 <p>Yes. Both apps read and write the same file, even at the same time: Keywarden merges changes KeePassXC makes while the vault is open.</p>
 <h3>Where are settings stored?</h3>
-<p>Linux: <code>~/.config/keywarden</code>. macOS: <code>~/Library/Application Support/Keywarden</code>. Windows: <code>%APPDATA%\Keywarden</code>.</p>
+<p><code>~/.config/keywarden</code>.</p>
 <h3>Is there a mobile app?</h3>
 <p>Not yet. Use KeePassDX on Android or KeePassium on iOS with the same synced file.</p>
 <h3>How do I change the language?</h3>
