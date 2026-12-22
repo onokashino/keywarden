@@ -692,6 +692,7 @@ impl Service {
                 coin_of(request)?,
                 request["from_index"].as_u64().unwrap_or(0) as u32,
             ),
+            "swap_info" => self.swap_info(coin_of(request)?),
             "swap_quote" => self.swap_quote(coin_of(request)?, request),
             "swap_more" => self.swap_more(coin_named(&text(request, "to")?)?),
             "swap_go" => self.swap_go(coin_of(request)?),

@@ -164,25 +164,39 @@ fn describe_call(
         "Комиссия сети до {fee}",
         fee = format!("{} {unit}", evm::units_text(fee, 18))
     );
+    // у обмена V2 и V3 человеку важно одно и то же: что отдаётся, какой минимум придёт и кому
+    let swap = match call {
+        Call::Swap(r, s) => Some((
+            r,
+            s.path[0],
+            s.path[s.path.len() - 1],
+            s.amount_in,
+            s.min_out,
+            s.to,
+        )),
+        Call::Single(r, s) => Some((r, s.token_in, s.token_out, s.amount_in, s.min_out, s.to)),
+        Call::Approve(..) => None,
+    };
     Ok(match call {
-        Call::Swap(r, s) => {
+        Call::Swap(..) | Call::Single(..) => {
+            let (r, give, get, amount_in, min_out, to) = swap.expect("обмен разобран выше");
             let text =
                 |token: &[u8; 20], amount| token_text(tx.chain_id, token, amount, &r.wrapped, unit);
             [
                 tr!("Обмен через {name}", name = r.name),
-                tr!("Отдаёте {amount}", amount = text(&s.path[0], s.amount_in)),
-                if s.to == *from {
+                tr!("Отдаёте {amount}", amount = text(&give, amount_in)),
+                if to == *from {
                     tr!(
                         "Получите не меньше {amount} на свой адрес {to}",
-                        amount = text(&s.path[s.path.len() - 1], s.min_out),
+                        amount = text(&get, min_out),
                         to = evm::address_text(from)
                     )
                 } else {
                     // получатель не сам отправитель: это видно сразу и отдельной строкой
                     tr!(
                         "Не меньше {amount} получит ДРУГОЙ адрес {to}. Это не адрес этого кошелька: сверьте его по буквам",
-                        amount = text(&s.path[s.path.len() - 1], s.min_out),
-                        to = evm::address_text(&s.to)
+                        amount = text(&get, min_out),
+                        to = evm::address_text(&to)
                     )
                 },
                 tr!("Если курс окажется хуже, контракт отменит обмен: уйдёт только комиссия сети")

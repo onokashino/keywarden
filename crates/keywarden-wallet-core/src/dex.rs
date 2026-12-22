@@ -3,8 +3,9 @@
 //! подсунуть ему ни чужого получателя, ни обмен без нижней границы.
 
 use crate::chains::{self, Net};
-use keywarden_core::dex::{Approval, Kind, Router, Swap};
+use keywarden_core::dex::{Approval, Kind, Router, Swap, V3};
 use keywarden_core::evm::{self, Tx};
+use keywarden_core::sun::Single;
 use keywarden_core::tr;
 use serde_json::json;
 
@@ -132,10 +133,102 @@ pub fn quote(
     })
 }
 
+/// Оценка V3: лучший из пулов пары. Спрашивается у контракта оценки
+/// `quoteExactInputSingle((отдаваемое, получаемое, сумма, комиссия, 0))`, первое слово ответа
+/// это сумма на выходе. Пулы спрашиваются разом: через Tor каждый запрос идёт секунды.
+pub fn quote_v3(
+    net: &dyn Net,
+    server: &str,
+    v3: &V3,
+    from: &str,
+    (give, get): (Option<[u8; 20]>, Option<[u8; 20]>),
+    amount_in: u128,
+) -> Result<Quote, String> {
+    let wrapped = v3.router.wrapped;
+    let kind = match (give, get) {
+        (None, Some(t)) if t != wrapped => Kind::CoinForTokens,
+        (Some(t), None) if t != wrapped => Kind::TokensForCoin,
+        (Some(a), Some(b)) if a != b => Kind::TokensForTokens,
+        _ => return Err(tr!("такую пару здесь не поменять").to_string()),
+    };
+    let pair = (give.unwrap_or(wrapped), get.unwrap_or(wrapped));
+    let first_word = |to: &[u8; 20], data: String| {
+        let params = json!([{"to": evm::address_text(to), "data": data}, "latest"]);
+        chains::rpc(net, from, server, "eth_call", params)
+            .ok()
+            .and_then(|v| {
+                let text = v.as_str()?.trim_start_matches("0x").to_string();
+                // сумма больше 128 бит здесь значит ошибку, а не курс
+                let word = text.get(..64)?;
+                word[..32]
+                    .bytes()
+                    .all(|b| b == b'0')
+                    .then(|| u128::from_str_radix(&word[32..], 16).ok())
+                    .flatten()
+            })
+            .unwrap_or(0)
+    };
+    let (out, fee) = std::thread::scope(|s| {
+        let asked: Vec<_> = v3
+            .fees
+            .map(|fee| {
+                let data = format!(
+                    "0xc6a5026a{}{}{}{}{}",
+                    address_word(&pair.0),
+                    address_word(&pair.1),
+                    word(amount_in),
+                    word(u128::from(fee)),
+                    word(0)
+                );
+                s.spawn(move || (first_word(&v3.quoter, data), fee))
+            })
+            .into_iter()
+            .collect();
+        asked
+            .into_iter()
+            .filter_map(|t| t.join().ok())
+            .max()
+            .unwrap_or((0, 0))
+    });
+    if out == 0 {
+        return Err(tr!("Курс не получен: возможно, такой пары нет или сумма слишком мала").into());
+    }
+    let call = |to: &[u8; 20], data: String| {
+        let params = json!([{"to": evm::address_text(to), "data": data}, "latest"]);
+        chains::rpc(net, from, server, "eth_call", params).and_then(|v| hex_u128(&v))
+    };
+    let (allowed, have) = match give {
+        None => {
+            let have = chains::rpc(net, from, server, "eth_getBalance", json!([from, "latest"]))
+                .and_then(|v| hex_u128(&v))?;
+            (true, have)
+        }
+        Some(token) => {
+            let owner = address_word(&evm::parse_address(from)?);
+            let allowance = format!("0xdd62ed3e{owner}{}", address_word(&v3.router.address));
+            (
+                call(&token, allowance)? >= amount_in,
+                call(&token, format!("0x70a08231{owner}"))?,
+            )
+        }
+    };
+    Ok(Quote {
+        kind,
+        path: vec![pair.0, pair.1],
+        amount_in,
+        out,
+        allowed,
+        have,
+        router: v3.router,
+        fee: Some(fee),
+    })
+}
+
 /// Транзакция по оценке: разрешение на точную сумму, если его ещё нет, иначе сам обмен.
 /// Номер, цена газа и газ в ней нулевые: их спрашивает у сети `finish`.
 /// `to`: кому придёт результат; `bps`: допуск курса.
-pub fn call(r: &Router, q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u64) -> Tx {
+pub fn call(q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u64) -> Tx {
+    let r = &q.router;
     let base = Tx {
         nonce: 0,
         gas_price: 0,
@@ -156,6 +249,29 @@ pub fn call(r: &Router, q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u
             ..base
         };
     }
+    let value = if q.kind == Kind::CoinForTokens {
+        q.amount_in
+    } else {
+        0
+    };
+    // у V3 оценка знает комиссию пула: обмен идёт через него одного
+    if let Some(fee) = q.fee {
+        let single = Single {
+            token_in: q.path[0],
+            token_out: q.path[q.path.len() - 1],
+            fee,
+            to,
+            deadline: now + DEADLINE,
+            amount_in: q.amount_in,
+            min_out: floor(q.out, bps),
+            unwrap: q.kind == Kind::TokensForCoin,
+        };
+        return Tx {
+            value,
+            data: single.data(),
+            ..base
+        };
+    }
     let swap = Swap {
         kind: q.kind,
         amount_in: q.amount_in,
@@ -165,11 +281,7 @@ pub fn call(r: &Router, q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u
         deadline: now + DEADLINE,
     };
     Tx {
-        value: if q.kind == Kind::CoinForTokens {
-            q.amount_in
-        } else {
-            0
-        },
+        value,
         data: swap.data(),
         ..base
     }
@@ -270,13 +382,13 @@ mod tests {
         let r = ROUTERS[0];
         let (kind, path) = route(&r, Some(usdt()), None).unwrap();
         // разрешения ещё нет: первой идёт транзакция к самому токену, на точную сумму
-        let approve = call(&r, &quoted(kind, path.clone(), false), ME, 100, 1, NOW);
+        let approve = call(&quoted(kind, path.clone(), false), ME, 100, 1, NOW);
         assert_eq!(approve.to, usdt());
         match dex::review(&approve, NOW) {
             Ok(Some(Call::Approve(_, a))) => assert_eq!(a.amount, 5_000_000),
             other => panic!("{other:?}"),
         }
-        let swap = call(&r, &quoted(kind, path, true), ME, 100, 1, NOW);
+        let swap = call(&quoted(kind, path, true), ME, 100, 1, NOW);
         match dex::review(&swap, NOW) {
             Ok(Some(Call::Swap(_, s))) => {
                 assert_eq!(s.min_out, 1_980_000_000_000_000);
@@ -286,9 +398,63 @@ mod tests {
         }
         // монета сети идёт суммой транзакции
         let (kind, path) = route(&r, None, Some(usdt())).unwrap();
-        let swap = call(&r, &quoted(kind, path, true), ME, 100, 1, NOW);
+        let swap = call(&quoted(kind, path, true), ME, 100, 1, NOW);
         assert_eq!(swap.value, 5_000_000);
         assert!(matches!(dex::review(&swap, NOW), Ok(Some(Call::Swap(..)))));
+    }
+
+    #[test]
+    fn v3_quote_builds_a_call_keywarden_accepts() {
+        use keywarden_core::dex::{Call, V3S, review};
+        let v3 = V3S[0];
+        let usdt = evm::parse_address("0xdAC17F958D2ee523a2206206994597C13D831ec7").unwrap();
+        let quote = |kind, path: Vec<[u8; 20]>, allowed| Quote {
+            kind,
+            path,
+            amount_in: 10u128.pow(18),
+            out: 1_500_000_000,
+            allowed,
+            have: 10u128.pow(19),
+            router: v3.router,
+            fee: Some(500),
+        };
+        // монета на токен: сумма идёт в самой транзакции, обмен через пул 0,05%
+        let coin = call(
+            &quote(Kind::CoinForTokens, vec![v3.router.wrapped, usdt], true),
+            ME,
+            100,
+            1,
+            NOW,
+        );
+        assert_eq!((coin.to, coin.value), (v3.router.address, 10u128.pow(18)));
+        let Ok(Some(Call::Single(_, s))) = review(&coin, NOW) else {
+            panic!("обмен V3 не разобран");
+        };
+        assert_eq!(
+            (s.fee, s.min_out, s.to, s.unwrap),
+            (500, 1_485_000_000, ME, false)
+        );
+        // токен на монету: результат разворачивается получателю вторым вызовом
+        let back = call(
+            &quote(Kind::TokensForCoin, vec![usdt, v3.router.wrapped], true),
+            ME,
+            100,
+            1,
+            NOW,
+        );
+        let Ok(Some(Call::Single(_, s))) = review(&back, NOW) else {
+            panic!("обмен V3 не разобран");
+        };
+        assert!(s.unwrap && back.value == 0);
+        // без разрешения сначала уходит оно, и именно роутеру V3
+        let approve = call(
+            &quote(Kind::TokensForCoin, vec![usdt, v3.router.wrapped], false),
+            ME,
+            100,
+            1,
+            NOW,
+        );
+        assert!(matches!(review(&approve, NOW), Ok(Some(Call::Approve(r, _))) if r == v3.router));
     }
 
     #[test]

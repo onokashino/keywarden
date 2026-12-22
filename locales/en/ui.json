@@ -1013,5 +1013,9 @@
   "сначала откройте обмен": "open the swap first",
   "сначала откройте операции сети": "open the network operations first",
   "у этого адреса нет ключа для подписи": "this address has no key to sign with",
-  "На адресе Solana должно остаться не меньше {rent} или ничего: уменьшите сумму или отправьте всё": "A Solana address must keep at least {rent} or nothing: lower the amount or send everything"
+  "На адресе Solana должно остаться не меньше {rent} или ничего: уменьшите сумму или отправьте всё": "A Solana address must keep at least {rent} or nothing: lower the amount or send everything",
+  "внутри сети": "on this network",
+  "между сетями": "across networks",
+  "одна транзакция": "one transaction",
+  "около {minutes} мин": "about {minutes} min"
 }

@@ -42,6 +42,8 @@ pub(super) struct Asked {
     dest: String,
     bps: u32,
     quoted: Quoted,
+    /// все найденные маршруты внутри сети, лучший первым: провайдер и сколько он даёт
+    routes: Vec<(&'static str, u128)>,
 }
 
 /// Форма обмена, как её описало окно.
@@ -56,6 +58,8 @@ struct Form {
     dest_own: usize,
     dest_more: usize,
     slip: usize,
+    /// провайдер, выбранный человеком; пусто: лучший по курсу
+    provider: String,
 }
 
 fn form(request: &Value) -> Result<Form, String> {
@@ -81,6 +85,7 @@ fn form(request: &Value) -> Result<Form, String> {
         dest_own: number("dest_own"),
         dest_more: number("dest_more").min(OWN_MAX - 1),
         slip: number("slip").min(2),
+        provider: request["provider"].as_str().unwrap_or_default().to_string(),
     })
 }
 
@@ -201,8 +206,22 @@ fn quote_json(asked: &Asked, list: &[Token], now: i64, have8: Option<u128>) -> V
         }
         Asset::There(to) => (chains::symbol(to).to_string(), 8),
     };
+    // маршруты на выбор: показываются, когда их больше одного
+    let providers: Vec<Value> = asked
+        .routes
+        .iter()
+        .enumerate()
+        .map(|(at, (name, out))| {
+            json!({
+                "name": name,
+                "get": format!("{} {get_name}", brief(evm::units_text(*out, get_decimals))),
+                "best": at == 0,
+            })
+        })
+        .collect();
     match &asked.quoted {
         Quoted::Dex(q, _) => json!({
+            "providers": providers,
             "get": format!("{} {get_name}", brief(evm::units_text(q.out, get_decimals))),
             "rate": rate_text(q.amount_in, give_decimals, q.out, get_decimals)
                 .map(|rate| format!("1 {give_name} = {rate} {get_name}")),
@@ -215,6 +234,9 @@ fn quote_json(asked: &Asked, list: &[Token], now: i64, have8: Option<u128>) -> V
             // роутеру ещё не разрешено тратить токен: сначала уйдёт разрешение
             "approve": !q.allowed,
             "provider": q.router.name,
+            "scope": tr!("внутри сети").to_string(),
+            "fee": format!("{}%", q.fee.map_or(0.3, |fee| f64::from(fee) / 10_000.0)),
+            "time": tr!("одна транзакция").to_string(),
             "provider_note": tr!(
                 "внутри сети одной транзакцией, комиссия пула {percent}% уже в оценке",
                 percent = q.fee.map_or(0.3, |fee| f64::from(fee) / 10_000.0)
@@ -234,6 +256,9 @@ fn quote_json(asked: &Asked, list: &[Token], now: i64, have8: Option<u128>) -> V
             "short": have8.is_some_and(|have| u128::from(*amount) > have),
             "approve": false,
             "provider": "THORChain",
+            "scope": tr!("между сетями").to_string(),
+            "fee": format!("{:.2}%", q.fee_bps as f64 / 100.0),
+            "time": tr!("около {minutes} мин", minutes = q.seconds.div_ceil(60).max(1)).to_string(),
             "provider_note": tr!(
                 "обмен между сетями без регистрации: комиссии {percent}%, около {minutes} мин",
                 percent = format!("{:.2}", q.fee_bps as f64 / 100.0),
@@ -345,6 +370,19 @@ impl Service {
     /// Открыть обмен: подготовить отправителя, как для перевода, и рассказать окну, что на
     /// что здесь меняется.
     pub(super) fn swap_open(&self, coin: Coin, index: u32) -> Result<Value, String> {
+        self.swap_info(coin)?;
+        // подпись и отправка идут тем же путём, что перевод: ему нужны адрес и монеты
+        match family(coin) {
+            Family::Coins => self.send_prepare(coin)?,
+            Family::Evm => self.evm_prepare(coin, index)?,
+            Family::Acct => self.acct_prepare(coin, index)?,
+        };
+        Ok(json!({"prepared": true}))
+    }
+
+    /// Что на что меняется в этой сети. Сеть для этого не спрашивается: окно рисует форму
+    /// сразу, а отправитель готовится следом.
+    pub(super) fn swap_info(&self, coin: Coin) -> Result<Value, String> {
         if !can_swap(coin) {
             return Err(tr!("из этой сети обмена нет").to_string());
         }
@@ -354,12 +392,6 @@ impl Service {
                 tr!("Обмен работает только в Mainnet: в Testnet менять нечего").to_string(),
             );
         }
-        // подпись и отправка идут тем же путём, что перевод: ему нужны адрес и монеты
-        match family(coin) {
-            Family::Coins => self.send_prepare(coin)?,
-            Family::Evm => self.evm_prepare(coin, index)?,
-            Family::Acct => self.acct_prepare(coin, index)?,
-        };
         let list = swap_tokens(coin, &config);
         let name = |at: usize| swap_asset(coin, &list, at).0;
         let here = swaps_here(coin);
@@ -416,6 +448,7 @@ impl Service {
             0 => Err(tr!("Укажите сумму больше нуля").to_string()),
             amount => Ok(amount),
         };
+        let mut named = vec![];
         let quoted = match form.get {
             Asset::Here(to) if coin == Coin::Tron => {
                 let (_, decimals, give_token) = swap_asset(coin, &list, form.give);
@@ -423,8 +456,15 @@ impl Service {
                 let amount = positive(decimals)?;
                 let recipient = tron20(&dest)?;
                 let from = self.swap_from(coin)?;
-                let q = sun::quote(net, &scan.server, &from, (give_token, get_token), amount)?;
-                Quoted::Dex(q, recipient)
+                let mut routes =
+                    sun::quotes(net, &scan.server, &from, (give_token, get_token), amount)?;
+                named = routes.iter().map(|q| (q.router.name, q.out)).collect();
+                // выбор человека, пока такой маршрут есть; иначе лучший по курсу
+                let at = routes
+                    .iter()
+                    .position(|q| q.router.name == form.provider)
+                    .unwrap_or(0);
+                Quoted::Dex(routes.swap_remove(at), recipient)
             }
             Asset::Here(to) => {
                 let router =
@@ -435,8 +475,35 @@ impl Service {
                 let recipient = evm::parse_address(&dest)?;
                 let from = self.swap_from(coin)?;
                 let pair = (give_token, get_token);
-                let q = dex::quote(net, &scan.server, &router, &from, pair, amount)?;
-                Quoted::Dex(q, recipient)
+                let server = scan.server.as_str();
+                let v3 = keywarden_core::dex::v3_of(router.chain);
+                // оба роутера спрашиваются разом: через Tor каждый запрос идёт секунды
+                let (old, new) = std::thread::scope(|s| {
+                    let from = from.as_str();
+                    let old = s.spawn(move || dex::quote(net, server, &router, from, pair, amount));
+                    let new = v3.map(|v| {
+                        s.spawn(move || dex::quote_v3(net, server, &v, from, pair, amount))
+                    });
+                    (old.join(), new.map(|t| t.join()))
+                });
+                let lost = || Err(tr!("сервер ответил не так, как ожидалось").to_string());
+                let mut found = vec![old.unwrap_or_else(|_| lost())];
+                found.extend(new.map(|n| n.unwrap_or_else(|_| lost())));
+                let mut routes: Vec<dex::Quote> =
+                    found.iter().filter_map(|q| q.clone().ok()).collect();
+                if routes.is_empty() {
+                    return Err(found
+                        .remove(0)
+                        .expect_err("оценок нет: все ответы это ошибки"));
+                }
+                routes.sort_by_key(|q| std::cmp::Reverse(q.out));
+                named = routes.iter().map(|q| (q.router.name, q.out)).collect();
+                // выбор человека, пока такой маршрут есть; иначе лучший по курсу
+                let at = routes
+                    .iter()
+                    .position(|q| q.router.name == form.provider)
+                    .unwrap_or(0);
+                Quoted::Dex(routes.swap_remove(at), recipient)
             }
             Asset::There(to) => {
                 let usdt = keywarden_core::swap::TRON_USDT;
@@ -478,6 +545,7 @@ impl Service {
             dest,
             bps: SLIPS[form.slip],
             quoted,
+            routes: named,
         })
     }
 
@@ -514,10 +582,8 @@ impl Service {
                     let (contract, value, data) = sun::call(&q, to, asked.bps, now.max(0) as u64);
                     return self.tron_call(coin, &from, &contract, value, &data);
                 }
-                let router =
-                    dex_router(coin).ok_or_else(|| tr!("из этой сети обмена нет").to_string())?;
                 let chain = evm::chain_id(coin == Coin::Bnb, false);
-                let tx = dex::call(&router, &q, to, asked.bps, chain, now.max(0) as u64);
+                let tx = dex::call(&q, to, asked.bps, chain, now.max(0) as u64);
                 let tx = dex::finish(net, server, &from, tx)?;
                 self.evm_sign(coin, &tx)
             }
@@ -731,6 +797,7 @@ mod tests {
             dest: BTC.into(),
             bps: 300,
             quoted: Quoted::Thor(100_000_000, thor(1_000)),
+            routes: vec![],
         };
         let body = quote_json(&asked, &[], 999, Some(50_000_000));
         assert_eq!(body["get"], "0.025 BTC");

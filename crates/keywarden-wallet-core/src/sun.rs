@@ -112,16 +112,27 @@ fn v3_out(
         .unwrap_or(0)
 }
 
-/// Спросить курс у V2 и у пулов V3 и взять лучший; заодно остаток отдаваемого и выданное
-/// роутеру разрешение. `None` вместо токена это TRX. Оценки идут разом: через Tor каждый
-/// запрос занимает секунды.
+/// Лучшая из оценок `quotes`.
 pub fn quote(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    pair: (Option<[u8; 20]>, Option<[u8; 20]>),
+    amount_in: u128,
+) -> Result<Quote, String> {
+    Ok(quotes(net, server, from, pair, amount_in)?.swap_remove(0))
+}
+
+/// Спросить курс у V2 и у пулов V3: все найденные маршруты, лучший первым. У каждого свой
+/// остаток отдаваемого и своё разрешение роутеру. `None` вместо токена это TRX. Оценки идут
+/// разом: через Tor каждый запрос занимает секунды.
+pub fn quotes(
     net: &dyn Net,
     server: &str,
     from: &str,
     (give, get): (Option<[u8; 20]>, Option<[u8; 20]>),
     amount_in: u128,
-) -> Result<Quote, String> {
+) -> Result<Vec<Quote>, String> {
     let (kind, path) = dex::route(&V2, give, get)
         .ok_or_else(|| tr!("такую пару здесь не поменять").to_string())?;
     let pair = (give.unwrap_or(WTRX), get.unwrap_or(WTRX));
@@ -142,44 +153,62 @@ pub fn quote(
     if v2 == 0 && v3.0 == 0 {
         return Err(tr!("Курс не получен: возможно, такой пары нет или сумма слишком мала").into());
     }
-    let (router, fee, path, out) = if v3.0 > v2 {
-        (V3, Some(v3.1), vec![pair.0, pair.1], v3.0)
-    } else {
-        (V2, None, path, v2)
-    };
-    let (allowed, have) = match give {
-        None => (true, u128::from(balance(net, server, from)?)),
-        Some(token) => {
-            let me = tron::parse_address(from)?;
-            let owner = address_word(me[1..].try_into().expect("20 байт"));
-            let ask = |data: String| {
-                dry(net, server, from, &token, 0, &data).and_then(|r| {
-                    last_word(&r)
-                        .ok_or_else(|| tr!("сервер ответил не так, как ожидалось").to_string())
-                })
-            };
-            // allowance(владелец, кому разрешено) и balanceOf(владелец)
-            let allowance = ask(format!("dd62ed3e{owner}{}", address_word(&router.address)))?;
-            // USDT не даёт сменить ненулевое разрешение: сначала его надо истратить
-            if full(&token) == TRON_USDT && allowance > 0 && allowance < amount_in {
-                return Err(tr!(
-                    "Контракту обмена уже разрешена меньшая сумма: {amount} USDT. Обменяйте её, тогда можно будет разрешить новую",
-                    amount = keywarden_core::evm::units_text(allowance, 6)
-                ));
+    let mut found = vec![];
+    if v2 > 0 {
+        found.push((V2, None, path, v2));
+    }
+    if v3.0 > 0 {
+        found.push((V3, Some(v3.1), vec![pair.0, pair.1], v3.0));
+    }
+    found.sort_by_key(|route| std::cmp::Reverse(route.3));
+    let mut routes = vec![];
+    let mut blocked = None;
+    for (router, fee, path, out) in found {
+        let (allowed, have) = match give {
+            None => (true, u128::from(balance(net, server, from)?)),
+            Some(token) => {
+                let me = tron::parse_address(from)?;
+                let owner = address_word(me[1..].try_into().expect("20 байт"));
+                let ask = |data: String| {
+                    dry(net, server, from, &token, 0, &data).and_then(|r| {
+                        last_word(&r)
+                            .ok_or_else(|| tr!("сервер ответил не так, как ожидалось").to_string())
+                    })
+                };
+                // allowance(владелец, кому разрешено) и balanceOf(владелец)
+                let allowance = ask(format!("dd62ed3e{owner}{}", address_word(&router.address)))?;
+                // USDT не даёт сменить ненулевое разрешение: сначала его надо истратить.
+                // Маршрут через этот роутер сейчас закрыт, второй остаётся
+                if full(&token) == TRON_USDT && allowance > 0 && allowance < amount_in {
+                    blocked = Some(
+                        tr!(
+                            "Контракту обмена уже разрешена меньшая сумма: {amount} USDT. Обменяйте её, тогда можно будет разрешить новую",
+                            amount = keywarden_core::evm::units_text(allowance, 6)
+                        )
+                        .to_string(),
+                    );
+                    continue;
+                }
+                (allowance >= amount_in, ask(format!("70a08231{owner}"))?)
             }
-            (allowance >= amount_in, ask(format!("70a08231{owner}"))?)
-        }
-    };
-    Ok(Quote {
-        kind,
-        path,
-        amount_in,
-        out,
-        allowed,
-        have,
-        router,
-        fee,
-    })
+        };
+        routes.push(Quote {
+            kind,
+            path,
+            amount_in,
+            out,
+            allowed,
+            have,
+            router,
+            fee,
+        });
+    }
+    if routes.is_empty() {
+        return Err(blocked.unwrap_or_else(|| {
+            tr!("Курс не получен: возможно, такой пары нет или сумма слишком мала").to_string()
+        }));
+    }
+    Ok(routes)
 }
 
 /// Сколько sun на адресе.

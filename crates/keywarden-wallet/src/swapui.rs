@@ -494,7 +494,7 @@ impl WalletWindow {
         match asked.quoted {
             Quoted::Dex(q, to) if coin == Coin::Tron => self.tron_dex(q, to, asked.bps, cx),
             Quoted::Dex(q, to) => {
-                let (Some(r), Some(evm_form)) = (Self::dex_router(coin), &self.evm) else {
+                let (Some(_), Some(evm_form)) = (Self::dex_router(coin), &self.evm) else {
                     return;
                 };
                 if !matches!(evm_form.stage(), Stage::Edit) {
@@ -506,7 +506,7 @@ impl WalletWindow {
                     return self.evm_fail(tr!("Для обмена столько на адресе нет").into(), cx);
                 }
                 let now = chrono::Utc::now().timestamp().max(0) as u64;
-                let tx = dex::call(&r, &q, to, asked.bps, self.evm_chain(), now);
+                let tx = dex::call(&q, to, asked.bps, self.evm_chain(), now);
                 let (server, tor, epoch) = (self.evm_server(), self.tor.clone(), self.epoch);
                 self.evm_stage(Stage::Busy(tr!("Собираю обмен").into()), cx);
                 self.tasks.push(cx.spawn(async move |this, cx| {

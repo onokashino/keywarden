@@ -6,7 +6,9 @@
 //! Вызов разбирается, собирается заново и сравнивается байт в байт; что не совпало, то не
 //! подписывается. Описания функций вшиты сюда, а не спрашиваются у сервера.
 //!
-//! Роутеры: Uniswap V2 в Ethereum и PancakeSwap V2 в BNB Smart Chain, функции у них одни.
+//! Роутеры V2: Uniswap V2 в Ethereum и PancakeSwap V2 в BNB Smart Chain, функции у них
+//! одни. Роутеры V3 (Uniswap V3, PancakeSwap V3): обмен через один пул, `exactInputSingle`,
+//! разбор общий с SunSwap V3 (`sun::Single`).
 
 use crate::evm::Tx;
 
@@ -62,6 +64,52 @@ pub fn router(chain: u64, address: &[u8; 20]) -> Option<Router> {
     ROUTERS
         .into_iter()
         .find(|r| r.chain == chain && r.address == *address)
+}
+
+/// Роутер V3 и то, что нужно знать о его пулах.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct V3 {
+    pub router: Router,
+    /// контракт оценки (QuoterV2): им кошелёк спрашивает курс, вызовы к нему не подписываются
+    pub quoter: [u8; 20],
+    /// комиссии пулов, в миллионных долях: других пулов фабрика не создаёт
+    pub fees: [u32; 4],
+}
+
+/// Известные роутеры V3. Адреса из документации (docs.uniswap.org, раздел v3 Ethereum
+/// Deployments: SwapRouter и QuoterV2; developer.pancakeswap.finance, v3 Addresses:
+/// SwapRouter (v3) и QuoterV2) и сверены с сетью: `factory()` роутера и прогон обмена.
+pub const V3S: [V3; 2] = [
+    V3 {
+        router: Router {
+            name: "Uniswap V3",
+            chain: 1,
+            address: hex20("0xE592427A0AEce92De3Edee1F18E0157C05861564"),
+            wrapped: hex20("0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2"),
+        },
+        quoter: hex20("0x61fFE014bA17989E743c5F6cB21bF9697530B21e"),
+        fees: [100, 500, 3000, 10_000],
+    },
+    V3 {
+        router: Router {
+            name: "PancakeSwap V3",
+            chain: 56,
+            address: hex20("0x1b81D678ffb9C0263b24A97847620C99d213eB14"),
+            wrapped: hex20("0xbb4CdB9CBd36B01bD1cBaEBF2De08d9173bc095c"),
+        },
+        quoter: hex20("0xB048Bbc1Ee6b733FFfCFb9e9CeF7375518e25997"),
+        fees: [100, 500, 2500, 10_000],
+    },
+];
+
+/// Роутер V3 сети, если он есть.
+pub fn v3_of(chain: u64) -> Option<V3> {
+    V3S.into_iter().find(|v| v.router.chain == chain)
+}
+
+fn v3(chain: u64, address: &[u8; 20]) -> Option<V3> {
+    V3S.into_iter()
+        .find(|v| v.router.chain == chain && v.router.address == *address)
 }
 
 /// Роутер сети, если он есть.
@@ -242,6 +290,8 @@ impl Approval {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
     Swap(Router, Swap),
+    /// обмен через один пул V3
+    Single(Router, crate::sun::Single),
     /// разрешение известному роутеру тратить токен `tx.to`
     Approve(Router, Approval),
 }
@@ -283,11 +333,23 @@ pub fn review(tx: &Tx, now: u64) -> Result<Option<Call>, String> {
         check(&swap, &r.wrapped, now)?;
         return Ok(Some(Call::Swap(r, swap)));
     }
+    if let Some(v) = v3(tx.chain_id, &tx.to) {
+        let Some(single) = crate::sun::Single::parse(&tx.data) else {
+            return Err(crate::tr!(
+                "вызов контракта обмена не разобран: такие транзакции не подписываются"
+            )
+            .into());
+        };
+        crate::sun::check_single(&single, tx.value, &v.router.wrapped, &v.fees, now)?;
+        return Ok(Some(Call::Single(v.router, single)));
+    }
     if tx.value == 0
         && let Some(a) = Approval::parse(&tx.data)
     {
         // разрешать тратить токен можно только известному роутеру
-        let Some(r) = router(tx.chain_id, &a.spender) else {
+        let known =
+            router(tx.chain_id, &a.spender).or(v3(tx.chain_id, &a.spender).map(|v| v.router));
+        let Some(r) = known else {
             return Err(crate::tr!("разрешение тратить токен просит неизвестный контракт").into());
         };
         if a.amount == 0 {
@@ -320,6 +382,55 @@ mod tests {
             data,
             chain_id: 1,
         }
+    }
+
+    fn single(v: &V3, fee: u32) -> crate::sun::Single {
+        crate::sun::Single {
+            token_in: v.router.wrapped,
+            token_out: USDT,
+            fee,
+            to: ME,
+            deadline: NOW + 1200,
+            amount_in: 10u128.pow(18),
+            min_out: 1_400_000_000,
+            unwrap: false,
+        }
+    }
+
+    #[test]
+    fn v3_swap_is_read_only_on_its_own_router_and_pools() {
+        let (uni, cake) = (V3S[0], V3S[1]);
+        let s = single(&uni, 500);
+        let reviewed = review(&tx(uni.router.address, s.amount_in, s.data()), NOW).unwrap();
+        assert_eq!(reviewed, Some(Call::Single(uni.router, s.clone())));
+        // пула с комиссией 0,25% у Uniswap нет: такой вызов не подписывается
+        let odd = single(&uni, 2500);
+        assert!(review(&tx(uni.router.address, odd.amount_in, odd.data()), NOW).is_err());
+        // а у PancakeSwap в своей сети есть
+        let own = single(&cake, 2500);
+        let mut there = tx(cake.router.address, own.amount_in, own.data());
+        there.chain_id = 56;
+        assert_eq!(
+            review(&there, NOW).unwrap(),
+            Some(Call::Single(cake.router, own))
+        );
+        // монета сети входит суммой транзакции: без неё или с другой суммой это отказ
+        assert!(review(&tx(uni.router.address, 0, s.data()), NOW).is_err());
+        assert!(review(&tx(uni.router.address, 5, s.data()), NOW).is_err());
+        // обмен без нижней границы и с вышедшим сроком не подписывается
+        let mut free = s.clone();
+        free.min_out = 0;
+        assert!(review(&tx(uni.router.address, free.amount_in, free.data()), NOW).is_err());
+        assert!(review(&tx(uni.router.address, s.amount_in, s.data()), NOW + 4000).is_err());
+        // разрешение тратить токен роутеру V3 читается, чужому контракту нет
+        let approve = Approval {
+            spender: uni.router.address,
+            amount: 7,
+        };
+        assert_eq!(
+            review(&tx(USDT, 0, approve.data()), NOW).unwrap(),
+            Some(Call::Approve(uni.router, approve))
+        );
     }
 
     fn coin_for_usdt() -> Swap {

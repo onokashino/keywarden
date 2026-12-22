@@ -166,6 +166,38 @@ impl Single {
     }
 }
 
+/// Годится ли разобранный обмен V3 для подписи: есть нижняя граница, срок близкий, пул из
+/// известных, а монета сети входит суммой транзакции под видом обёрнутой (`wrapped`) и
+/// выходит только развёрнутой. Правило общее для SunSwap V3 и роутеров V3 в сетях EVM.
+pub(crate) fn check_single(
+    s: &Single,
+    value: u128,
+    wrapped: &[u8; 20],
+    fees: &[u32],
+    now: u64,
+) -> Result<(), String> {
+    if s.min_out == 0 || s.amount_in == 0 {
+        return Err(crate::tr!("обмен без нижней границы не подписывается").into());
+    }
+    if s.deadline <= now || s.deadline > now + 3600 {
+        return Err(crate::tr!("срок обмена вышел или слишком далёк").into());
+    }
+    let coin_in = value > 0;
+    let fits = fees.contains(&s.fee)
+        && s.token_in != s.token_out
+        && coin_in == (s.token_in == *wrapped)
+        && (!coin_in || value == s.amount_in)
+        && s.unwrap == (s.token_out == *wrapped);
+    if fits {
+        Ok(())
+    } else {
+        Err(
+            crate::tr!("вызов контракта обмена не разобран: такие транзакции не подписываются")
+                .into(),
+        )
+    }
+}
+
 /// Что это за вызов контракта, если Keywarden его понимает.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Call {
@@ -192,24 +224,8 @@ pub fn review(contract: &[u8; 20], value: u128, data: &[u8], now: u64) -> Result
     }
     if *contract == V3.address {
         let s = Single::parse(data).ok_or_else(refused)?;
-        if s.min_out == 0 || s.amount_in == 0 {
-            return Err(crate::tr!("обмен без нижней границы не подписывается").into());
-        }
-        if s.deadline <= now || s.deadline > now + 3600 {
-            return Err(crate::tr!("срок обмена вышел или слишком далёк").into());
-        }
-        // TRX входит суммой транзакции под видом обёрнутого и выходит только развёрнутым
-        let coin_in = value > 0;
-        let fits = FEES.contains(&s.fee)
-            && s.token_in != s.token_out
-            && coin_in == (s.token_in == WTRX)
-            && (!coin_in || value == s.amount_in)
-            && s.unwrap == (s.token_out == WTRX);
-        return if fits {
-            Ok(Call::Single(s))
-        } else {
-            Err(refused())
-        };
+        check_single(&s, value, &WTRX, &FEES, now)?;
+        return Ok(Call::Single(s));
     }
     let approval = Approval::parse(data)
         .filter(|_| value == 0)
