@@ -205,7 +205,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+N"; enabled: !window.locked; onActivated: { createForm.mode = "new"; window.screen = "create" } }
     Shortcut { sequence: "Ctrl+Shift+R"; enabled: !window.locked && window.network.watch !== true; onActivated: { window.screen = "seed"; seedView.start() } }
     Shortcut { sequence: "Ctrl+T"; enabled: !window.locked; onActivated: wallet.setSetting("testnet", !wallet.testnet) }
-    Shortcut { sequence: "Ctrl+H"; enabled: !window.locked; onActivated: wallet.ask({ cmd: "settings" }, now => wallet.setSetting("hide_balances", now.hide_balances !== true)) }
+    // спрятать суммы на экране или показать снова
+    function toggleHidden() {
+        wallet.ask({ cmd: "settings" }, now => wallet.setSetting("hide_balances", now.hide_balances !== true))
+    }
+    Shortcut { sequence: "Ctrl+H"; enabled: !window.locked; onActivated: window.toggleHidden() }
     Shortcut { sequence: "Alt+Down"; enabled: !window.locked; onActivated: walletMenu.open() }
     // в поле ввода Ctrl+C копирует выделенное, как обычно
     Shortcut {
@@ -499,6 +503,10 @@ ApplicationWindow {
                         color: Theme.text
                         font.pixelSize: window.priced ? Theme.fontHero : Theme.fontDisplay
                         font.weight: Font.DemiBold
+                        // нажатие на сумму прячет все суммы и показывает снова
+                        HoverHandler { id: totalHover; cursorShape: Qt.PointingHandCursor }
+                        TapHandler { onTapped: window.toggleHidden() }
+                        Tip { visible: totalHover.hovered; text: qsTr("Скрыть или показать суммы") + "  Ctrl+H" }
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
@@ -685,6 +693,16 @@ ApplicationWindow {
                         HoverHandler { id: emptyHover; cursorShape: Qt.PointingHandCursor }
                         // открытая монета остаётся открытой: без этого выбор прыгнул бы на первую строку
                         TapHandler { onTapped: { window.coin = window.network.id || ""; window.showEmpty = !window.showEmpty } }
+                    }
+                    Text {
+                        visible: wallet.wallets.length > 0 && wallet.networks.length === 0 && wallet.failure.length === 0
+                        anchors.centerIn: parent
+                        width: parent.width - 2 * window.margin
+                        horizontalAlignment: Text.AlignHCenter
+                        wrapMode: Text.Wrap
+                        text: qsTr("Все сети скрыты. Включите нужные в настройках.")
+                        color: Theme.faint
+                        font.pixelSize: Theme.fontLabel
                     }
                     Text {
                         visible: wallet.wallets.length === 0 && wallet.failure.length === 0

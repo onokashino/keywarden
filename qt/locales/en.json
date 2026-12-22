@@ -901,5 +901,10 @@
   "спрашиваем комиссии…": "asking for fees…",
   "Маршруты": "Routes",
   "лучший курс": "best rate",
-  "Обмен между сетями публичен: адрес отправки и адрес получения будут связаны в открытых записях.": "A cross-network swap is public: the sending and receiving addresses will be linked in open records."
+  "Обмен между сетями публичен: адрес отправки и адрес получения будут связаны в открытых записях.": "A cross-network swap is public: the sending and receiving addresses will be linked in open records.",
+  "Все сети скрыты. Включите нужные в настройках.": "All networks are hidden. Turn on the ones you need in settings.",
+  "Новый перевод": "New transfer",
+  "Скрыть или показать суммы": "Hide or show amounts",
+  "Хранится на этом компьютере. После смены кошелёк запустится заново": "Stored on this computer. The wallet restarts after a change",
+  "Язык": "Language"
 }

@@ -207,6 +207,27 @@ Item {
 
             Card {
                 visible: page.section === "general"
+                title: qsTr("Язык")
+                note: qsTr("Хранится на этом компьютере. После смены кошелёк запустится заново")
+                SettingRow {
+                    kind: "custom"
+                    title: qsTr("Язык интерфейса")
+                    Select {
+                        width: 220
+                        model: vault.languages
+                        textRole: "name"
+                        valueRole: "code"
+                        Component.onCompleted: currentIndex = Math.max(0, indexOfValue(vault.language))
+                        onActivated: {
+                            vault.setLanguage(currentValue)
+                            // язык читается при запуске и окном, и службой кошелька
+                            wallet.restart()
+                        }
+                    }
+                }
+            }
+            Card {
+                visible: page.section === "general"
                 title: qsTr("Журнал")
                 note: qsTr("Что кошелёк делает прямо сейчас: запросы к серверам сетей и обращения к Keywarden. Секретов в журнале нет")
                 SettingRow {

@@ -670,6 +670,14 @@ Item {
                 font.pixelSize: Theme.fontSmall
             }
         }
+        Btn {
+            // после перевода форму можно открыть заново, не уходя с экрана
+            visible: form.bare.length === 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            icon: "plus"
+            text: qsTr("Новый перевод")
+            onClicked: wallet.prepareSend(form.network.id, form.fromIndex)
+        }
     }
 
     Text {
