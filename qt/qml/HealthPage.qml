@@ -112,7 +112,7 @@ Item {
             required property var modelData
             width: list.width
             height: 57
-            radius: Theme.radius
+            radius: Theme.radiusRow
             color: hover.hovered ? Theme.hover : Theme.clear
             Behavior on color { ColorAnimation { duration: Theme.fast } }
             HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }

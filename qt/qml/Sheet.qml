@@ -17,7 +17,8 @@ Popup {
     }
     enter: Transition {
         NumberAnimation { property: "opacity"; from: 0; to: 1; duration: Theme.smooth; easing.type: Easing.OutCubic }
-        NumberAnimation { property: "scale"; from: 0.97; to: 1; duration: Theme.smooth; easing.type: Easing.OutCubic }
+        // окно появляется с лёгким проскоком
+        NumberAnimation { property: "scale"; from: 0.95; to: 1; duration: Theme.reveal + 60; easing.type: Easing.OutBack; easing.overshoot: 1.3 }
     }
     exit: Transition {
         NumberAnimation { property: "opacity"; from: 1; to: 0; duration: Theme.fast }

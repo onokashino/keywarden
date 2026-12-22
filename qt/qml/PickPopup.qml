@@ -33,8 +33,9 @@ Sheet {
                 required property var modelData
                 width: ListView.view.width
                 height: 44
-                radius: Theme.radius
+                radius: Theme.radiusRow
                 color: hover.hovered ? Theme.hover : Theme.clear
+                Behavior on color { ColorAnimation { duration: Theme.fast } }
                 HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
                 TapHandler { onTapped: { popup.picked(row.modelData.id); popup.close() } }
                 Column {

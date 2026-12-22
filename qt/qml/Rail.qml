@@ -29,14 +29,16 @@ Rectangle {
         anchors.horizontalCenter: parent.horizontalCenter
         width: 36
         height: 36
-        radius: Theme.radius
+        radius: Theme.radiusRow
         color: current ? Qt.alpha(Theme.accent, 0.16) : hover.hovered ? Theme.hover : Theme.clear
         activeFocusOnTab: true
         Accessible.role: Accessible.Button
         Accessible.name: tip
         Behavior on color { ColorAnimation { duration: Theme.fast } }
         HoverHandler { id: hover; cursorShape: Qt.PointingHandCursor }
-        TapHandler { onTapped: button.clicked() }
+        TapHandler { id: railTap; onTapped: button.clicked() }
+        scale: railTap.pressed ? 0.92 : 1
+        Behavior on scale { NumberAnimation { duration: Theme.fast } }
         Keys.onReturnPressed: clicked()
         Keys.onSpacePressed: clicked()
         FocusRing {}

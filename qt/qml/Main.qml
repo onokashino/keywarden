@@ -360,6 +360,7 @@ ApplicationWindow {
                                     height: 26
                                     radius: Theme.radiusSmall
                                     color: crumbHover.hovered && !crumb.last ? Theme.hover : Theme.clear
+                                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                                     HoverHandler { id: crumbHover; cursorShape: crumb.last ? Qt.ArrowCursor : Qt.PointingHandCursor }
                                     TapHandler {
                                         enabled: !crumb.last
@@ -792,8 +793,9 @@ ApplicationWindow {
                     required property int index
                     width: ListView.view.width
                     height: 42
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: ListView.isCurrentItem ? Theme.selected : optionHover.hovered ? Theme.hover : Theme.clear
+                    Behavior on color { ColorAnimation { duration: Theme.fast } }
                     HoverHandler { id: optionHover; cursorShape: Qt.PointingHandCursor }
                     TapHandler { onTapped: palette.run(option.modelData) }
                     Icon { id: optionIcon; x: 12; anchors.verticalCenter: parent.verticalCenter; name: option.modelData.run ? "chevron-right" : "key-round" }
@@ -823,7 +825,7 @@ ApplicationWindow {
         z: 100
         width: Math.min(ghostText.implicitWidth + 24, 260)
         height: 30
-        radius: Theme.radius
+        radius: Theme.radiusRow
         color: Theme.selected
         border.color: Theme.accent
         Drag.active: visible

@@ -93,6 +93,19 @@ int main(int argc, char *argv[])
                      [] { QCoreApplication::exit(1); }, Qt::QueuedConnection);
 
     const QStringList args = app.arguments();
+    // все окна выглядят как остальная система: пилюли, радиус 18, Inter и JetBrains Mono.
+    // Вернуть прежний вид: убрать этот блок
+    if (QObject *theme = engine.singletonInstance<QObject *>("Keywarden", "Theme")) {
+        theme->setProperty("system", true);
+        if (QFontDatabase::hasFamily("JetBrains Mono"))
+            theme->setProperty("mono", "JetBrains Mono");
+    }
+    if (QFontDatabase::hasFamily("Inter")) {
+        QFont font("Inter");
+        // цифры одной ширины: суммы и коды в столбик не прыгают
+        font.setFeature(QFont::Tag("tnum"), 1);
+        app.setFont(font);
+    }
     // --confirm JSON: вопрос от службы; со службой окно не говорит, ответ это код выхода
     if (const qsizetype at = args.indexOf("--confirm"); at >= 0) {
         const QJsonObject prompt = QJsonDocument::fromJson(args.value(at + 1).toUtf8()).object();
@@ -122,19 +135,6 @@ int main(int argc, char *argv[])
     if (args.contains("--wallet")) {
         Wallet wallet;
         engine.rootContext()->setContextProperty("wallet", &wallet);
-        // кошелёк выглядит как остальная система: пилюли, радиус 18, Inter и JetBrains Mono.
-        // Вернуть прежний вид: убрать этот блок
-        if (QObject *theme = engine.singletonInstance<QObject *>("Keywarden", "Theme")) {
-            theme->setProperty("system", true);
-            if (QFontDatabase::hasFamily("JetBrains Mono"))
-                theme->setProperty("mono", "JetBrains Mono");
-        }
-        if (QFontDatabase::hasFamily("Inter")) {
-            QFont font("Inter");
-            // цифры одной ширины: суммы в столбик не прыгают
-            font.setFeature(QFont::Tag("tnum"), 1);
-            app.setFont(font);
-        }
         engine.loadFromModule("Keywarden", "WalletMain");
         return app.exec();
     }

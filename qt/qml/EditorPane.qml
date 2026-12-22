@@ -289,7 +289,7 @@ Flickable {
                 spacing: 8
                 Input {
                     id: expires
-                    width: Math.min(260, parent.width)
+                    width: Math.min(Theme.system ? 150 : 260, parent.width)
                     placeholderText: qsTr("ГГГГ-ММ-ДД, пусто: без срока")
                     validator: RegularExpressionValidator { regularExpression: /^(\d{4}-\d{2}-\d{2})?$/ }
                 }
@@ -336,7 +336,7 @@ Flickable {
                 wrapMode: TextEdit.Wrap
                 padding: 9
                 background: Rectangle {
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: Theme.field
                     border.color: windows.activeFocus ? Theme.accent : Theme.fieldBorder
                 }
@@ -357,7 +357,7 @@ Flickable {
                 wrapMode: TextEdit.Wrap
                 padding: 11
                 background: Rectangle {
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: Theme.field
                     border.color: notes.activeFocus ? Theme.accent : Theme.fieldBorder
                 }

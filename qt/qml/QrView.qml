@@ -10,7 +10,7 @@ Rectangle {
     onCellsChanged: canvas.requestPaint()
 
     height: width
-    radius: Theme.radius
+    radius: Theme.radiusRow
     color: "white"
 
     Canvas {

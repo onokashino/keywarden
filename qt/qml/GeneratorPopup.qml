@@ -36,7 +36,7 @@ Sheet {
         Rectangle {
             width: parent.width
             height: Math.max(52, result.implicitHeight + 24)
-            radius: Theme.radius
+            radius: Theme.radiusRow
             color: Theme.surface
             border.color: Theme.border
             Text {

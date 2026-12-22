@@ -49,7 +49,7 @@ Rectangle {
     signal reordered(string movedId, bool after)
 
     height: Theme.compact ? 38 : 48
-    radius: Theme.radius
+    radius: Theme.radiusRow
     color: chosen ? Qt.alpha(Theme.accent, 0.22) : current ? Theme.selected : hover.hovered ? Theme.hover : Theme.clear
     border.width: chosen ? 1 : 0
     border.color: Qt.alpha(Theme.accent, 0.6)

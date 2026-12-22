@@ -45,7 +45,7 @@ Window {
                 Rectangle {
                     width: 36
                     height: 36
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: Theme.surface
                     border.color: Theme.border
                     Icon { anchors.centerIn: parent; name: "lock"; color: Theme.accent; size: 18 }

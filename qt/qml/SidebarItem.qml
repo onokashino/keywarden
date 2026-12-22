@@ -28,7 +28,7 @@ Rectangle {
     signal dragEnded()
 
     height: 32
-    radius: Theme.radius
+    radius: Theme.radiusRow
     color: drop.containsDrag ? Qt.alpha(Theme.accent, 0.25)
          : current ? Theme.selected : hover.hovered ? Theme.hover : Theme.clear
     border.width: drop.containsDrag ? 1 : 0

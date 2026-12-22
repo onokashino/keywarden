@@ -50,7 +50,7 @@ Window {
                 Rectangle {
                     width: 36
                     height: 36
-                    radius: Theme.radius
+                    radius: Theme.radiusRow
                     color: Theme.surface
                     border.color: Theme.border
                     Icon { anchors.centerIn: parent; name: "shield-check"; color: Theme.accent; size: 18 }
@@ -73,7 +73,7 @@ Window {
             Rectangle {
                 width: parent.width
                 height: Math.max(72, body.implicitHeight + 20)
-                radius: Theme.radius
+                radius: Theme.radiusRow
                 color: Theme.surface
                 border.color: Theme.border
                 Text {
@@ -94,7 +94,7 @@ Window {
                 visible: !!prompt.reason
                 width: parent.width
                 height: reason.implicitHeight + 20
-                radius: Theme.radius
+                radius: Theme.radiusRow
                 color: "transparent"
                 border.color: Theme.border
                 Column {
