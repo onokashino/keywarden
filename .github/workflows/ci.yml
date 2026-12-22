@@ -66,7 +66,7 @@ jobs:
           # the failed tests go into the run summary: the full text needs a sign-in to read
           set -o pipefail
           cargo test --workspace --exclude keywarden-ext 2>&1 | tee tests.txt || {
-            echo "::error::$(grep -aE '^test .* FAILED$|panicked at' tests.txt | head -n 30 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+            echo "::error::$(grep -aE -A3 '^test .* FAILED$|panicked at' tests.txt | head -n 40 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
             exit 1
           }
       - name: build
