@@ -55,6 +55,13 @@ Item {
     // оценка для прежней формы не годится: новую спрашиваем, когда правки утихнут
     function touch() { if (ready) ask.restart() }
     Timer { id: ask; interval: 700; onTriggered: if (form.ready) wallet.quoteSwap(form.request()) }
+    // курс уходит, а адрес хранилища у обмена между сетями меняется: оценку на экране держим свежей
+    Timer {
+        interval: 60000
+        repeat: true
+        running: form.visible && form.quoted && !form.asking
+        onTriggered: wallet.quoteSwap(form.request())
+    }
     onGiveChanged: {
         // менять актив на самого себя незачем
         if (!cross && here === give)
@@ -71,10 +78,12 @@ Item {
     onReadyChanged: {
         if (!ready)
             return
-        slip = swapping.slip !== undefined ? swapping.slip : 1
+        // производные свойства к этому моменту ещё не пересчитаны: читаем сам ответ службы
+        const here = wallet.swapping.here || [], other = wallet.swapping.there || []
         // у сети без своего обмена получить можно только монету другой сети
-        if (heres.length === 0 && theres.length > 0)
-            there = theres[0].id
+        if (here.length === 0 && other.length > 0)
+            there = other[0].id
+        slip = wallet.swapping.slip !== undefined ? wallet.swapping.slip : 1
         touch()
     }
 
@@ -156,7 +165,9 @@ Item {
                     anchors.right: parent.right
                     anchors.bottom: parent.bottom
                     anchors.bottomMargin: 8
-                    text: qsTr("на адресе %1").arg(form.quote.have || "")
+                    // у сетей с обходом адресов обмен берёт монеты со всего кошелька
+                    text: form.network.many === true ? qsTr("в кошельке %1").arg(form.quote.have || "")
+                                                     : qsTr("на адресе %1").arg(form.quote.have || "")
                     color: Theme.faint
                     font.pixelSize: Theme.fontSmall
                 }

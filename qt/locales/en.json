@@ -897,5 +897,6 @@
   "Транзакция": "Transaction",
   "От кого": "From",
   "Когда": "When",
-  "Другой сервер": "Another server"
+  "Другой сервер": "Another server",
+  "в кошельке %1": "in the wallet: %1"
 }

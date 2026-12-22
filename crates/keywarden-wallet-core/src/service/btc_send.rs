@@ -110,7 +110,7 @@ impl Service {
         )
     }
 
-    fn frozen(&self, wallet: &str, coin: Coin) -> Vec<String> {
+    pub(super) fn frozen(&self, wallet: &str, coin: Coin) -> Vec<String> {
         let state = self.state();
         state
             .config

@@ -174,8 +174,25 @@ fn fits(coin: Coin, get: Asset, text: &str) -> bool {
     }
 }
 
+/// Сумма для показа: не больше восьми знаков после запятой, без хвоста нулей. У токенов
+/// с восемнадцатью знаками остальное только мешает читать.
+fn brief(text: String) -> String {
+    match text.split_once('.') {
+        Some((whole, part)) if part.len() > 8 => {
+            let part = part[..8].trim_end_matches('0');
+            if part.is_empty() {
+                whole.to_string()
+            } else {
+                format!("{whole}.{part}")
+            }
+        }
+        _ => text,
+    }
+}
+
 /// Оценка для окна: сколько придёт, курс, нижняя граница и через кого идёт обмен.
-fn quote_json(asked: &Asked, list: &[Token], now: i64) -> Value {
+/// `have8`: сколько отдаваемого есть для обмена между сетями, в единицах 10^-8.
+fn quote_json(asked: &Asked, list: &[Token], now: i64, have8: Option<u128>) -> Value {
     let (give_name, give_decimals, _) = swap_asset(asked.coin, list, asked.give);
     let (get_name, get_decimals) = match asked.get {
         Asset::Here(at) => {
@@ -186,14 +203,14 @@ fn quote_json(asked: &Asked, list: &[Token], now: i64) -> Value {
     };
     match &asked.quoted {
         Quoted::Dex(q, _) => json!({
-            "get": format!("{} {get_name}", evm::units_text(q.out, get_decimals)),
+            "get": format!("{} {get_name}", brief(evm::units_text(q.out, get_decimals))),
             "rate": rate_text(q.amount_in, give_decimals, q.out, get_decimals)
                 .map(|rate| format!("1 {give_name} = {rate} {get_name}")),
             "floor": format!(
                 "{} {get_name}",
-                evm::units_text(dex::floor(q.out, asked.bps), get_decimals)
+                brief(evm::units_text(dex::floor(q.out, asked.bps), get_decimals))
             ),
-            "have": format!("{} {give_name}", evm::units_text(q.have, give_decimals)),
+            "have": format!("{} {give_name}", brief(evm::units_text(q.have, give_decimals))),
             "short": q.amount_in > q.have,
             // роутеру ещё не разрешено тратить токен: сначала уйдёт разрешение
             "approve": !q.allowed,
@@ -208,8 +225,13 @@ fn quote_json(asked: &Asked, list: &[Token], now: i64) -> Value {
             "get": format!("{} {get_name}", evm::units_text(u128::from(q.expected), 8)),
             "rate": rate_text(u128::from(*amount), 8, u128::from(q.expected), 8)
                 .map(|rate| format!("1 {give_name} = {rate} {get_name}")),
-            "floor": Value::Null,
-            "short": false,
+            // меньше этого THORChain не отдаст: иначе вернёт отданное за вычетом комиссий сети
+            "floor": format!(
+                "{} {get_name}",
+                evm::units_text(dex::floor(u128::from(q.expected), asked.bps), 8)
+            ),
+            "have": have8.map(|have| format!("{} {give_name}", evm::units_text(have, 8))),
+            "short": have8.is_some_and(|have| u128::from(*amount) > have),
             "approve": false,
             "provider": "THORChain",
             "provider_note": tr!(
@@ -230,6 +252,42 @@ impl Service {
             Coin::Tron => self.acct_ready(coin).map(|r| r.from),
             Coin::Eth | Coin::Bnb => self.evm_ready(coin).map(|r| r.from),
             _ => Err(tr!("сначала откройте обмен").to_string()),
+        }
+    }
+
+    /// Сколько отдаваемого есть для обмена между сетями, в единицах 10^-8, как считает
+    /// THORChain. `None`: отправитель ещё не спрошен.
+    fn swap_have8(&self, coin: Coin, give: usize) -> Option<u128> {
+        match family(coin) {
+            Family::Coins => {
+                let (wallet, prepared) = {
+                    let state = self.state();
+                    (state.wallet.clone()?, state.prepared.get(&coin).cloned()?)
+                };
+                let free = crate::send::spendable(
+                    &prepared.utxos,
+                    &self.frozen(&wallet, coin),
+                    &Default::default(),
+                );
+                Some(free.iter().map(|u| u128::from(u.value)).sum())
+            }
+            // у сети 18 знаков
+            Family::Evm => Some(self.evm_ready(coin).ok()?.ready.balance / 10u128.pow(10)),
+            // у TRX и USDT 6 знаков
+            Family::Acct => {
+                let ready = self.acct_ready(coin).ok()?;
+                let units = if give == 0 {
+                    ready.balance
+                } else {
+                    let usdt = keywarden_core::swap::TRON_USDT;
+                    ready
+                        .tokens
+                        .iter()
+                        .find(|(t, _)| t.contract == usdt)
+                        .map_or(0, |(_, have)| *have)
+                };
+                Some(units * 100)
+            }
         }
     }
 
@@ -338,7 +396,8 @@ impl Service {
         let list = swap_tokens(coin, &config);
         let mut body = match quoted {
             Ok(asked) => {
-                let body = quote_json(&asked, &list, chrono::Utc::now().timestamp());
+                let have8 = self.swap_have8(coin, asked.give);
+                let body = quote_json(&asked, &list, chrono::Utc::now().timestamp(), have8);
                 self.state().swap = Some(asked);
                 body
             }
@@ -673,12 +732,25 @@ mod tests {
             bps: 300,
             quoted: Quoted::Thor(100_000_000, thor(1_000)),
         };
-        let body = quote_json(&asked, &[], 999);
+        let body = quote_json(&asked, &[], 999, Some(50_000_000));
         assert_eq!(body["get"], "0.025 BTC");
+        // отдаётся 1 ETH, а на адресе половина: обменять нечем
+        assert_eq!(
+            (body["short"].clone(), body["have"].clone()),
+            (json!(true), json!("0.5 ETH"))
+        );
+        // допуск 3%: меньше этого обмен не отдаст
+        assert_eq!(body["floor"], "0.02425 BTC");
+        assert_eq!(
+            quote_json(&asked, &[], 999, Some(100_000_000))["short"],
+            false
+        );
+        assert_eq!(brief("44.208479772499155411".into()), "44.20847977");
+        assert_eq!(brief("5.000000000000000001".into()), "5");
         assert_eq!(body["rate"], "1 ETH = 0.025 BTC");
         assert_eq!(body["provider"], "THORChain");
         assert_eq!(body["expired"], false);
-        assert_eq!(quote_json(&asked, &[], 1_000)["expired"], true);
+        assert_eq!(quote_json(&asked, &[], 1_000, None)["expired"], true);
     }
 
     #[test]
