@@ -2,7 +2,7 @@
 //! Кошелёк готовит транзакцию, Keywarden разбирает её сам, показывает в своём окне и
 //! подписывает, кошелёк отправляет подписанное в сеть.
 
-use crate::chains::{self, Net};
+use crate::chains;
 use crate::sendui::Stage;
 use crate::shell::hug;
 use crate::window::*;
@@ -12,34 +12,14 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, Sizable as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use keywarden_core::evm::{self, Token, Tx};
+use keywarden_core::evm::{self, Tx};
 use keywarden_core::ipc::{KeySpec, Request, Response};
 use keywarden_core::secret::Secret;
 use keywarden_core::tr;
 use keywarden_core::wallet_derive::Coin;
 use keywarden_kit::client::{self, CallError};
 use keywarden_kit::ui;
-use serde_json::{Value, json};
-
-/// Газ обычного перевода монеты сети: величина задана самой сетью.
-const PLAIN_GAS: u64 = 21_000;
-/// Газ перевода токена до точной оценки: с запасом, чтобы итог в форме не занижался.
-const TOKEN_GAS: u64 = 80_000;
-/// Насколько цена газа выше рыночной на трёх скоростях, в процентах.
-const SPEED: [u128; 3] = [100, 115, 140];
-
-/// Что нужно знать о счёте перед переводом.
-#[derive(Debug, Clone)]
-pub(crate) struct Ready {
-    /// номер следующего перевода с учётом тех, что ждут в очереди сети
-    pub nonce: u64,
-    /// номер первого перевода, который ещё не в блоке; меньше `nonce`: очередь не пуста
-    pub mined: u64,
-    pub gas_price: u128,
-    pub balance: u128,
-    /// известные токены сети и сколько их на этом адресе
-    pub tokens: Vec<(Token, u128)>,
-}
+use serde_json::json;
 
 pub(crate) struct EvmForm {
     to: Entity<InputState>,
@@ -60,99 +40,10 @@ pub(crate) struct EvmForm {
     _subs: Vec<Subscription>,
 }
 
-pub(crate) fn hex_u128(v: &Value) -> Result<u128, String> {
-    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
-    let text = v.as_str().ok_or_else(bad)?.trim_start_matches("0x");
-    // длинный ответ вызова контракта: число в последних 32 цифрах
-    let text = &text[text.len().saturating_sub(32)..];
-    if text.is_empty() {
-        return Ok(0);
-    }
-    u128::from_str_radix(text, 16).map_err(|_| bad())
-}
-
-pub(crate) fn prepare(
-    net: &dyn Net,
-    server: &str,
-    from: &str,
-    listed: &[Token],
-) -> Result<Ready, String> {
-    let ask = |method: &str, params: Value| chains::rpc(net, from, server, method, params);
-    let owner = evm::parse_address(from)?;
-    let mut tokens = vec![];
-    for token in listed {
-        // balanceOf(адрес)
-        let data = format!(
-            "0x70a08231{}{}",
-            "0".repeat(24),
-            data_encoding::HEXLOWER.encode(&owner)
-        );
-        let call = json!([{"to": token.contract, "data": data}, "latest"]);
-        // токен, о котором сервер не ответил, просто не предлагается к отправке
-        if let Ok(v) = ask("eth_call", call).and_then(|v| hex_u128(&v)) {
-            tokens.push((*token, v));
-        }
-    }
-    Ok(Ready {
-        nonce: hex_u128(&ask("eth_getTransactionCount", json!([from, "pending"]))?)? as u64,
-        mined: hex_u128(&ask("eth_getTransactionCount", json!([from, "latest"]))?)? as u64,
-        gas_price: hex_u128(&ask("eth_gasPrice", json!([]))?)?,
-        balance: hex_u128(&ask("eth_getBalance", json!([from, "latest"]))?)?,
-        tokens,
-    })
-}
-
-/// Своя цена газа из поля, в gwei. Выше рыночной в 50 раз это почти наверняка опечатка.
-fn own_gas_price(text: &str, market: u128) -> Result<u128, String> {
-    let price = evm::parse_units(text.trim().replace(',', ".").as_str(), 9)
-        .map_err(|_| tr!("укажите цену газа числом, в gwei"))?;
-    if price == 0 {
-        return Err(tr!("цена газа больше нуля").into());
-    }
-    if price > market.max(1_000_000_000).saturating_mul(50) {
-        return Err(tr!("цена газа в 50 раз выше обычной: проверьте число").into());
-    }
-    Ok(price)
-}
-
-/// Цена газа для замены перевода. Сеть принимает замену, только если она дороже прежней
-/// не меньше чем на десятую часть; берём с запасом и не ниже быстрой рыночной.
-fn replace_price(old: Option<u128>, market: u128) -> u128 {
-    let fast = market * SPEED[2] / 100;
-    old.map_or(fast * 2, |old| fast.max(old + old / 8 + 1))
-}
-
-/// Перевод с этим номером из тех, что кошелёк отправлял сам и что ещё не в блоке.
-fn queued(
-    net: &dyn Net,
-    server: &str,
-    from: &str,
-    hashes: &[String],
-    nonce: u64,
-) -> Option<(Tx, u128)> {
-    hashes.iter().find_map(|hash| {
-        let t = chains::rpc(net, from, server, "eth_getTransactionByHash", json!([hash])).ok()?;
-        if !t["blockNumber"].is_null() || hex_u128(&t["nonce"]).ok()? as u64 != nonce {
-            return None;
-        }
-        let price = hex_u128(&t["gasPrice"]).ok()?;
-        let data = t["input"].as_str()?.trim_start_matches("0x");
-        Some((
-            Tx {
-                nonce,
-                gas_price: price,
-                gas: hex_u128(&t["gas"]).ok()? as u64,
-                to: evm::parse_address(t["to"].as_str()?).ok()?,
-                value: hex_u128(&t["value"]).ok()?,
-                data: data_encoding::HEXLOWER_PERMISSIVE
-                    .decode(data.as_bytes())
-                    .ok()?,
-                chain_id: 0,
-            },
-            price,
-        ))
-    })
-}
+pub(crate) use crate::dex::hex_u128;
+pub(crate) use keywarden_wallet_core::evm_send::{
+    PLAIN_GAS, Ready, SPEED, TOKEN_GAS, own_gas_price, prepare, queued, replace_price,
+};
 
 /// Перевод, собранный из формы: сама транзакция и что показать в итоге.
 struct Planned {

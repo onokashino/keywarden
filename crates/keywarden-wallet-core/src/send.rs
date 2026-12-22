@@ -100,7 +100,6 @@ fn fee_for(inputs: usize, kind: Script, outputs: &[&bitcoin::Script], rate: f64)
 
 /// Выбрать монеты. `amount`: сколько получателю; `None`: отправить всё. `rate`: сат за
 /// виртуальный байт. Монеты берутся от крупных к мелким: так их меньше и комиссия ниже.
-#[cfg(test)]
 pub fn plan(
     utxos: &[Utxo],
     kind: Script,

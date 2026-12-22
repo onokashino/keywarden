@@ -3,7 +3,6 @@
 //! подсунуть ему ни чужого получателя, ни обмен без нижней границы.
 
 use crate::chains::{self, Net};
-use crate::evmui;
 use keywarden_core::dex::{Approval, Kind, Router, Swap};
 use keywarden_core::evm::{self, Tx};
 use keywarden_core::tr;
@@ -93,7 +92,7 @@ pub fn quote(
         route(r, give, get).ok_or_else(|| tr!("такую пару здесь не поменять").to_string())?;
     let call = |to: &[u8; 20], data: String| {
         let params = json!([{"to": evm::address_text(to), "data": data}, "latest"]);
-        chains::rpc(net, from, server, "eth_call", params).and_then(|v| evmui::hex_u128(&v))
+        chains::rpc(net, from, server, "eth_call", params).and_then(|v| hex_u128(&v))
     };
     // ответ это массив сумм по шагам пути: нужная стоит последней
     let out = call(&r.address, amounts_call(amount_in, &path)).map_err(|e| {
@@ -108,7 +107,7 @@ pub fn quote(
     let (allowed, have) = match give {
         None => {
             let have = chains::rpc(net, from, server, "eth_getBalance", json!([from, "latest"]))
-                .and_then(|v| evmui::hex_u128(&v))?;
+                .and_then(|v| hex_u128(&v))?;
             (true, have)
         }
         Some(token) => {
@@ -181,7 +180,7 @@ pub fn call(r: &Router, q: &Quote, to: [u8; 20], bps: u32, chain_id: u64, now: u
 /// проверяется, что монеты сети хватит на комиссию и на сумму.
 pub fn finish(net: &dyn Net, server: &str, from: &str, mut tx: Tx) -> Result<Tx, String> {
     let ask = |method: &str, params| {
-        chains::rpc(net, from, server, method, params).and_then(|v| evmui::hex_u128(&v))
+        chains::rpc(net, from, server, method, params).and_then(|v| hex_u128(&v))
     };
     tx.nonce = ask("eth_getTransactionCount", json!([from, "pending"]))? as u64;
     // обмен ограничен по времени: цена газа с запасом над рыночной
@@ -200,6 +199,18 @@ pub fn finish(net: &dyn Net, server: &str, from: &str, mut tx: Tx) -> Result<Tx,
         return Err(tr!("не хватает средств вместе с комиссией").into());
     }
     Ok(tx)
+}
+
+/// Число из ответа узла: шестнадцатеричная строка, у вызова контракта последние 32 цифры.
+pub fn hex_u128(v: &serde_json::Value) -> Result<u128, String> {
+    let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+    let text = v.as_str().ok_or_else(bad)?.trim_start_matches("0x");
+    // длинный ответ вызова контракта: число в последних 32 цифрах
+    let text = &text[text.len().saturating_sub(32)..];
+    if text.is_empty() {
+        return Ok(0);
+    }
+    u128::from_str_radix(text, 16).map_err(|_| bad())
 }
 
 #[cfg(test)]

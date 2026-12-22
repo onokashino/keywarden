@@ -13,163 +13,13 @@ use gpui_kit::component::{ActiveTheme as _, Disableable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::*;
 use gpui_kit_assets::IconName;
-use keywarden_core::ipc::{self, Event, KeySpec, Request, Response};
-use keywarden_core::model::{EntryKind, EntryPatch, FieldSet};
-use keywarden_core::search::Filter;
+use keywarden_core::ipc::Event;
 use keywarden_core::secret::Secret;
 use keywarden_core::tr;
 use keywarden_kit::client;
 use keywarden_kit::ui;
-use std::collections::HashSet;
-use std::path::PathBuf;
 
-/// Имя базы своего хранилища среди баз Keywarden.
-pub(crate) const OWN: &str = "wallet";
-
-pub(crate) fn own_db() -> PathBuf {
-    dirs::data_local_dir()
-        .unwrap_or_else(keywarden_core::platform::home)
-        .join("keywarden-wallet")
-        .join("wallet.kdbx")
-}
-
-/// Конфиг движка для своего хранилища: только база, без значка в трее, SSH-агента и
-/// проверки обновлений. Существующий не трогаем: человек мог его поправить.
-fn ensure_profile() -> Result<(), String> {
-    let file = ipc::config_file_for(Some(OWN));
-    if file.exists() {
-        return Ok(());
-    }
-    let db = own_db();
-    for dir in [file.parent(), db.parent()].into_iter().flatten() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    }
-    let text = format!(
-        "database = {:?}\ntray = false\nssh_agent = false\ncheck_updates = false\n",
-        db.display().to_string()
-    );
-    std::fs::write(&file, text).map_err(|e| e.to_string())
-}
-
-/// Направить запросы процесса в выбранное хранилище.
-pub(crate) fn apply(own: bool) {
-    if own && let Err(e) = ensure_profile() {
-        tracing::warn!("своё хранилище не настроено: {e}");
-    }
-    let _ = ipc::set_profile(own.then_some(OWN));
-}
-
-/// Скопировать кошельки из хранилища `from` в `to` (`None`: база Keywarden). Источник
-/// открывается и подтверждается паролем `password`; приёмник уже открыт. Кошелёк с той же
-/// фразой в приёмнике пропускается. Ответ: сколько добавлено и сколько пропущено.
-fn copy_wallets(
-    from: Option<&str>,
-    to: Option<&str>,
-    password: &Secret,
-) -> Result<(usize, usize), String> {
-    let call =
-        |p: Option<&str>, req: Request| client::blocking_on(p, &req).map_err(|e| e.message());
-    if from == Some(OWN) {
-        ensure_profile()?;
-        client::start_daemon(OWN)?;
-    }
-    let Response::Status(status) = call(from, Request::Status)? else {
-        return Err(tr!("неожиданный ответ Keywarden").into());
-    };
-    if status.locked {
-        call(
-            from,
-            Request::Unlock {
-                path: None,
-                password: Some(password.clone()),
-                keyfile: status.keyfile,
-                yubikey: status.yubikey,
-            },
-        )?;
-    }
-    // фразы отдаются только после повторного подтверждения
-    call(
-        from,
-        Request::Elevate {
-            pin: None,
-            key: Some(KeySpec {
-                password: Some(password.clone()),
-                ..Default::default()
-            }),
-        },
-    )?;
-    let wallets = |p: Option<&str>| match call(
-        p,
-        Request::Search {
-            query: String::new(),
-            limit: 1000,
-            filter: Filter {
-                kind: Some(EntryKind::CryptoWallet),
-                ..Default::default()
-            },
-        },
-    )? {
-        Response::Entries { entries } => Ok(entries),
-        _ => Err(tr!("неожиданный ответ Keywarden").to_string()),
-    };
-    // отпечаток кошелька: открытый ключ первого счёта Bitcoin (учитывает и passphrase);
-    // у записи без фразы его нет, тогда сравниваем по названию
-    let print = |p: Option<&str>, id: &str, title: &str| {
-        let req = Request::WalletAccount {
-            id: id.into(),
-            coin: "btc".into(),
-            network: "bitcoin".into(),
-            script: "segwit".into(),
-            account: 0,
-        };
-        match call(p, req) {
-            Ok(Response::WalletAccount { xpub: Some(x), .. }) => x,
-            _ => format!("title:{title}"),
-        }
-    };
-    let have: HashSet<String> = wallets(to)?
-        .iter()
-        .map(|w| print(to, &w.id, &w.title))
-        .collect();
-    let (mut added, mut skipped) = (0, 0);
-    for w in wallets(from)? {
-        if have.contains(&print(from, &w.id, &w.title)) {
-            skipped += 1;
-            continue;
-        }
-        let Response::Entry { entry } = call(
-            from,
-            Request::Get {
-                id: w.id.clone(),
-                reveal: true,
-            },
-        )?
-        else {
-            continue;
-        };
-        let mut set = vec![FieldSet::new("Title", w.title.clone())];
-        for f in &entry.fields {
-            if let Some(v) = f.value.as_ref().filter(|v| !v.expose().is_empty()) {
-                set.push(FieldSet::new(f.name.clone(), v.clone()));
-            }
-        }
-        if !entry.notes.is_empty() {
-            set.push(FieldSet::new("Notes", entry.notes.clone()));
-        }
-        call(
-            to,
-            Request::Add {
-                patch: EntryPatch {
-                    kind: Some(EntryKind::CryptoWallet),
-                    set,
-                    ..Default::default()
-                },
-            },
-        )?;
-        added += 1;
-    }
-    Ok((added, skipped))
-}
+pub(crate) use keywarden_wallet_core::storage::{OWN, apply, copy_wallets, own_db};
 
 pub(crate) struct TransferForm {
     input: Entity<InputState>,
@@ -490,10 +340,11 @@ impl WalletWindow {
 // тест поднимает настоящий движок через sh и каталоги XDG: это есть только в Unix
 #[cfg(all(test, unix))]
 mod tests {
-    use super::{OWN, copy_wallets, ensure_profile, own_db};
+    use super::{OWN, copy_wallets, own_db};
     use keywarden_core::ipc::{KeySpec, Request, Response};
     use keywarden_core::model::{EntryKind, EntryPatch, FieldSet};
     use keywarden_kit::client;
+    use keywarden_wallet_core::storage::ensure_profile;
     use std::process::{Child, Command};
 
     const ABANDON: &str = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";

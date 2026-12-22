@@ -5,25 +5,16 @@
 //! куда и сколько уходит.
 
 mod acctui;
-mod activity;
 mod advice;
-mod btc;
-mod chains;
-mod config;
 mod contacts;
 mod create;
-mod dex;
-mod electrum;
 mod evmui;
 mod guide;
-mod history;
 mod histui;
 mod journal;
 mod network;
 mod overview;
-mod rates;
 mod seed;
-mod send;
 mod sendui;
 mod serverui;
 mod settings;
@@ -32,18 +23,18 @@ mod sidebar;
 mod signui;
 mod solstake;
 mod storage;
-mod sun;
-mod swap;
 mod swapui;
-mod tokens;
 mod tokui;
-mod tor;
 mod tronres;
 mod unlock;
 mod window;
 
 use gpui_kit::*;
+// логика без окна живёт в библиотеке; старые пути `crate::chains` и прочие остаются в силе
 use keywarden_kit::{assets, theme, ui};
+pub(crate) use keywarden_wallet_core::{
+    activity, btc, chains, config, dex, electrum, history, rates, send, sun, swap, tokens, tor,
+};
 
 fn main() {
     keywarden_core::platform::no_core_dumps();

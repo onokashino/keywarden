@@ -7,6 +7,7 @@ license.workspace = true
 [dependencies]
 keywarden-core.workspace = true
 keywarden-kit = { path = "../keywarden-kit" }
+keywarden-wallet-core = { path = "../keywarden-wallet-core" }
 gpui-kit = "0.9.0"
 gpui-kit-assets = "0.9.0"
 tracing = "0.1"

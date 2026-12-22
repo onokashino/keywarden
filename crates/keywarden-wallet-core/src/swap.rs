@@ -166,40 +166,6 @@ mod live {
         }
     }
 
-    /// Живая сеть: перевод, собранный узлом TRON, с вписанной пометкой остаётся тем, что
-    /// Keywarden разберёт как обмен. Отправитель чужой: узел подпись не спрашивает.
-    #[test]
-    #[ignore]
-    fn tron_node_transfers_take_the_memo() {
-        use crate::acctui::{tron_raw, tron_token_raw, with_memo};
-        use keywarden_core::swap::TRON_USDT;
-        use keywarden_core::tron::Action;
-        let server = chains::default_server(Coin::Tron, false);
-        let (from, to) = (
-            "TFcGRibu5hZYa3ma17SD7ZVvGnB5XSXJ9t",
-            "TNPdqto8HiuMzoG7Vv9wyyYhWzCojLeHAF",
-        );
-        let memo = Memo {
-            coin: Coin::Btc,
-            dest: "bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu".into(),
-            limit: 150_000,
-        };
-        let parsed = |hex: String| {
-            Action::parse(&data_encoding::HEXLOWER.decode(hex.as_bytes()).unwrap(), 0).unwrap()
-        };
-        let raw = tron_raw(&Direct, server, from, to, 5_000_000).unwrap();
-        let Action::Trx(t) = parsed(with_memo(&raw, memo.clone(), false).unwrap()) else {
-            panic!()
-        };
-        assert_eq!((t.amount, t.memo), (5_000_000, Some(memo.clone())));
-        let raw =
-            tron_token_raw(&Direct, server, from, to, TRON_USDT, 5_000_000, 30_000_000).unwrap();
-        let Action::Token(t) = parsed(with_memo(&raw, memo.clone(), true).unwrap()) else {
-            panic!()
-        };
-        assert_eq!((t.amount, t.memo), (5_000_000, Some(memo)));
-    }
-
     /// Живая сеть: оценка обмена из Ethereum и BNB называет тот же роутер, что вшит в
     /// Keywarden, а сама сеть соглашается выполнить собранный вызов.
     #[test]
