@@ -186,6 +186,8 @@ private:
     QHash<int, Reply> waiting_;
     int nextId_ = 1;
     QString failure_, walletId_, fiat_;
+    // службу запустить не удалось: до перезапуска окна больше не пробуем
+    bool missing_ = false;
     // какой кошелёк служба уже открыла: выбранный после создания открывается следом
     QString opened_;
     QVariantList wallets_, networks_;

@@ -16,8 +16,12 @@ QString servicePath()
     const QString fromEnv = qEnvironmentVariable("KEYWARDEN_WALLETD");
     if (!fromEnv.isEmpty())
         return fromEnv;
-    const QString beside = QCoreApplication::applicationDirPath() + "/keywarden-walletd";
-    return QFileInfo::exists(beside) ? beside : QStringLiteral("keywarden-walletd");
+    // рядом с программой, а у сборки со своим Qt программа лежит в подпапке: тогда на уровень выше
+    const QString dir = QCoreApplication::applicationDirPath();
+    for (const QString &path : {dir + "/keywarden-walletd", dir + "/../keywarden-walletd"})
+        if (QFileInfo::exists(path))
+            return path;
+    return QStringLiteral("keywarden-walletd");
 }
 } // namespace
 
@@ -26,8 +30,12 @@ Wallet::Wallet(QObject *parent) : QObject(parent)
     process_.setProcessChannelMode(QProcess::ForwardedErrorChannel);
     connect(&process_, &QProcess::readyReadStandardOutput, this, &Wallet::readOutput);
     connect(&process_, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
+        if (error == QProcess::FailedToStart) {
             failure_ = tr("Служба кошелька не запустилась: %1").arg(process_.errorString());
+            // окно в ответ на изменение снова шлёт запросы: без этого запуск повторялся бы без конца
+            missing_ = true;
+            waiting_.clear();
+        }
         emit changed();
     });
     connect(&process_, &QProcess::finished, this, [this] {
@@ -51,7 +59,7 @@ Wallet::~Wallet()
 
 void Wallet::start()
 {
-    if (process_.state() != QProcess::NotRunning)
+    if (process_.state() != QProcess::NotRunning || missing_)
         return;
     failure_.clear();
     pending_.clear();
@@ -61,6 +69,8 @@ void Wallet::start()
 void Wallet::call(QJsonObject request, Reply reply)
 {
     start();
+    if (missing_)
+        return;
     const int id = nextId_++;
     request["id"] = id;
     waiting_.insert(id, std::move(reply));
