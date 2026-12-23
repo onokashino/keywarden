@@ -48,7 +48,7 @@ jobs:
       - name: wxt submit
         working-directory: extension
         env:
-          DRY: ${{ (github.event_name == 'push' || inputs.dry_run) && '--dry-run' || '' }}
+          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
           CHROME_API_VERSION: v2
           CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
