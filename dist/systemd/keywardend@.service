@@ -6,6 +6,9 @@ After=graphical-session.target
 [Service]
 ExecStart=%h/.local/bin/keywardend --profile %i
 Restart=on-failure
+# прежняя служба при обновлении ещё держит сокет секунду-другую: без паузы пять быстрых
+# попыток упираются в лимит запусков, и служба остаётся выключенной
+RestartSec=2
 LimitCORE=0
 LimitMEMLOCK=infinity
 MemorySwapMax=0
