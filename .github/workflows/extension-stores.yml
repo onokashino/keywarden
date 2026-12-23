@@ -5,6 +5,10 @@ name: extension-stores
 on:
   release:
     types: [published]
+  # a change to this file checks the secrets against the latest release without submitting anything
+  push:
+    branches: [main]
+    paths: [.github/workflows/extension-stores.yml]
   workflow_dispatch:
     inputs:
       tag:
@@ -27,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ env.TAG }}
+          ref: ${{ env.TAG || github.sha }}
       - uses: actions/setup-node@v4
         with:
           node-version: 24
@@ -38,11 +42,13 @@ jobs:
       - name: zips from the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release download "$TAG" -p 'keywarden-extension-*.zip' -p '*-sources.zip' -D zips
+        run: |
+          [ -n "$TAG" ] || TAG=$(gh release view --repo "$GITHUB_REPOSITORY" --json tagName -q .tagName)
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" -p 'keywarden-extension-*.zip' -p '*-sources.zip' -D zips
       - name: wxt submit
         working-directory: extension
         env:
-          DRY: ${{ inputs.dry_run && '--dry-run' || '' }}
+          DRY: ${{ (github.event_name == 'push' || inputs.dry_run) && '--dry-run' || '' }}
           CHROME_EXTENSION_ID: ${{ secrets.CHROME_EXTENSION_ID }}
           CHROME_API_VERSION: v2
           CHROME_PUBLISHER_ID: ${{ secrets.CHROME_PUBLISHER_ID }}
@@ -61,5 +67,10 @@ jobs:
           [ -n "$FIREFOX_EXTENSION_ID" ] && set -- "$@" --firefox-zip $z/*-firefox.zip --firefox-sources-zip $z/*-sources.zip
           [ -n "$EDGE_PRODUCT_ID" ] && set -- "$@" --edge-zip $z/*-chrome.zip
           if [ $# -eq 0 ]; then echo "::warning::no store secrets, skipping"; exit 0; fi
+          # what each store answered goes into the run summary: the full text needs a sign-in to read
+          set -o pipefail
           # shellcheck disable=SC2086
-          npx wxt submit $DRY "$@"
+          npx wxt submit $DRY "$@" 2>&1 | tee submit.txt || {
+            echo "::error::$(sed 's/\x1b\[[0-9;]*m//g' submit.txt | grep -avE '^ +at ' | tail -n 25 | sed 's/%/%25/g' | awk '{ printf "%s%%0A", $0 }')"
+            exit 1
+          }
