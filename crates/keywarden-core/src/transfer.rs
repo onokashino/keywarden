@@ -3,10 +3,10 @@
 //! импорт записей из другой базы KeePass (.kdbx или старой .kdb) в отдельную папку.
 
 use crate::bitwarden::ImportReport;
-use crate::model::{self, EntryKind, EntryPatch, FieldSet, ModelError};
+use crate::import::{Existing, Folders, NewEntry, host_of};
+use crate::model::{self, EntryKind, FieldSet, ModelError};
 use keepass::Database;
 use keepass::db::{GroupId, GroupRef, fields};
-use std::collections::HashMap;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TransferError {
@@ -64,7 +64,7 @@ pub fn export_csv(db: &Database) -> String {
             get(fields::USERNAME),
             get(fields::PASSWORD),
             get(fields::URL),
-            get(fields::NOTES),
+            notes_with_fields(&e),
             get(fields::OTP),
             icon,
             ts(e.times.last_modification),
@@ -72,6 +72,53 @@ pub fn export_csv(db: &Database) -> String {
         ]);
     }
     String::from_utf8(w.into_inner().unwrap_or_default()).unwrap_or_default()
+}
+
+/// Заметка и следом остальные поля записи строками «Имя: значение»: в CSV нет колонок для карт,
+/// документов и своих полей, без этого при переезде они пропали бы молча. Ключи доступа
+/// и служебные пометки не переносятся: другой менеджер не прочтёт их из текста.
+fn notes_with_fields(e: &keepass::db::EntryRef<'_>) -> String {
+    const IN_COLUMNS: [&str; 6] = [
+        fields::TITLE,
+        fields::USERNAME,
+        fields::PASSWORD,
+        fields::URL,
+        fields::NOTES,
+        fields::OTP,
+    ];
+    let mut extra: Vec<(&str, &str)> = e
+        .fields
+        .iter()
+        .map(|(k, v)| (k.as_str(), v.get().as_str()))
+        .filter(|(k, v)| {
+            !v.is_empty()
+                && !IN_COLUMNS.contains(k)
+                && *k != model::LEGACY_TOTP_SEED
+                && *k != model::LEGACY_TOTP_SETTINGS
+                && !k.starts_with(model::PASSKEY_PREFIX)
+                && !k.starts_with("keywarden:")
+        })
+        .collect();
+    extra.sort();
+    let mut notes = e.get(fields::NOTES).unwrap_or_default().to_string();
+    let mut line = |text: String| {
+        if !notes.is_empty() {
+            notes.push('\n');
+        }
+        notes.push_str(&text);
+    };
+    for (name, value) in extra {
+        line(format!("{name}: {value}"));
+    }
+    let mut files: Vec<&str> = e.attachments_named().map(|(name, _)| name).collect();
+    if !files.is_empty() {
+        files.sort();
+        line(crate::tr!(
+            "Вложения (в CSV не переносятся): {files}",
+            files = files.join(", ")
+        ));
+    }
+    notes
 }
 
 /// Колонки, которые узнаём, по их названиям в разных менеджерах (сравнение без регистра).
@@ -92,7 +139,8 @@ const COLUMNS: &[(&str, &[&str])] = &[
     ("tags", &["tags"]),
 ];
 
-/// Импорт CSV в новую папку `group_name`; колонка папки (если есть) даёт вложенные папки.
+/// Импорт CSV в папку `group_name`; колонка папки (если есть) даёт вложенные папки.
+/// Записи, которые уже есть в базе (повторный импорт), пропускаются.
 pub fn import_csv(
     db: &mut Database,
     text: &str,
@@ -122,8 +170,8 @@ pub fn import_csv(
     let keepassxc = headers.first().is_some_and(|h| h == "group") && title.is_some();
 
     let mut report = ImportReport::default();
-    let root = model::add_group(db, None, group_name)?;
-    let mut groups: HashMap<String, String> = HashMap::new();
+    let existing = Existing::new(db);
+    let mut folders = Folders::new(db, group_name)?;
     for rec in rd.records() {
         let rec = rec.map_err(|e| TransferError::Csv(e.to_string()))?;
         let get = |i: Option<usize>| i.and_then(|i| rec.get(i)).unwrap_or_default().trim();
@@ -138,7 +186,7 @@ pub fn import_csv(
                 .map(|x| x.1.to_string())
                 .unwrap_or_default();
         }
-        let parent = ensure_path(db, &root, &path, &mut groups, &mut report)?;
+        let parent = folders.path(db, &path, &mut report)?;
         let title = if t.is_empty() {
             host_of(l).unwrap_or_else(|| u.to_string())
         } else {
@@ -162,33 +210,15 @@ pub fn import_csv(
             .map(String::from)
             .collect();
         let kind = if p.is_empty() && u.is_empty() && l.is_empty() {
-            report.notes += 1;
             EntryKind::Note
         } else {
-            report.logins += 1;
             EntryKind::Login
         };
-        model::create_entry(
-            db,
-            &EntryPatch {
-                kind: Some(kind),
-                group: Some(parent),
-                tags: (!tags.is_empty()).then_some(tags),
-                set,
-                remove: vec![],
-                expires: None,
-                autotype: None,
-            },
-        )?;
+        let mut entry = NewEntry::new(kind, parent, set);
+        entry.tags = tags;
+        crate::import::add(db, &existing, entry, &mut report)?;
     }
     Ok(report)
-}
-
-/// "https://mail.example.org/x" -> "mail.example.org"
-fn host_of(url: &str) -> Option<String> {
-    let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
-    let host = rest.split(['/', '?', '#']).next()?.rsplit('@').next()?;
-    (!host.is_empty()).then(|| host.to_string())
 }
 
 /// Голый секрет base32 (как в Bitwarden и 1Password) превращаем в otpauth://, чтобы его понимали все.
@@ -214,34 +244,6 @@ fn otp_uri(v: &str, title: &str, user: &str) -> String {
         secret.to_uppercase(),
         enc(title)
     )
-}
-
-fn ensure_path(
-    db: &mut Database,
-    root: &str,
-    path: &str,
-    cache: &mut HashMap<String, String>,
-    report: &mut ImportReport,
-) -> Result<String, ModelError> {
-    let mut parent = root.to_string();
-    let mut acc = String::new();
-    for part in path.split('/').map(str::trim).filter(|p| !p.is_empty()) {
-        acc = if acc.is_empty() {
-            part.into()
-        } else {
-            format!("{acc}/{part}")
-        };
-        parent = match cache.get(&acc) {
-            Some(g) => g.clone(),
-            None => {
-                let g = model::add_group(db, Some(&parent), part)?;
-                report.folders += 1;
-                cache.insert(acc.clone(), g.clone());
-                g
-            }
-        };
-    }
-    Ok(parent)
 }
 
 /// Записи другой базы KeePass в новую папку `group_name` со всей структурой папок, полями,
@@ -315,6 +317,7 @@ fn copy_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::EntryPatch;
 
     fn titles(db: &Database) -> Vec<String> {
         let mut v: Vec<String> = db
@@ -343,13 +346,39 @@ mod tests {
             },
         )
         .unwrap();
+        let card = model::create_entry(
+            &mut db,
+            &EntryPatch {
+                kind: Some(EntryKind::Card),
+                set: vec![
+                    FieldSet::new("Title", "Visa"),
+                    FieldSet::new("Card Number", "4111 1111 1111 1234"),
+                    FieldSet::new("Notes", "основная"),
+                ],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        model::add_attachment(&mut db, &card, "scan.pdf", b"pdf".to_vec()).unwrap();
         let csv = export_csv(&db);
         assert!(csv.starts_with("\"Group\",\"Title\""));
+        assert!(
+            csv.contains("основная\nCard Number: 4111 1111 1111 1234\n"),
+            "поля карты не теряются: {csv}"
+        );
+        assert!(csv.contains("scan.pdf"), "о вложении сказано в заметке");
 
         let mut back = Database::new();
         let r = import_csv(&mut back, &csv, "Импорт").unwrap();
-        assert_eq!(r.logins, 1);
-        let e = back.iter_all_entries().next().unwrap();
+        assert_eq!(
+            (r.logins, r.notes),
+            (1, 1),
+            "карта без логина приезжает заметкой"
+        );
+        let e = back
+            .iter_all_entries()
+            .find(|e| e.get_title() == Some("Gmail"))
+            .unwrap();
         assert_eq!(
             e.get_password(),
             Some("p\"a,ss\nw"),
@@ -391,6 +420,26 @@ mod tests {
             .unwrap();
         assert_eq!(steam.tags, ["games", "fun"]);
         assert!(import_csv(&mut db, "a,b\n1,2\n", "x").is_err());
+    }
+
+    #[test]
+    fn csv_reimport_skips_duplicates() {
+        let csv = "name,url,username,password,note\nGitHub,https://github.com/login,octo,pw1,\n\
+                   Коды,,,,1111\n";
+        let mut db = Database::new();
+        let first = import_csv(&mut db, csv, "Chrome").unwrap();
+        assert_eq!((first.logins, first.notes), (1, 1));
+        // тот же логин с другим путём адреса и регистром, новая заметка с тем же названием
+        let next = "name,url,username,password,note\ngithub,https://GITHUB.com/,Octo,pw1,\n\
+                    Коды,,,,2222\n";
+        let again = import_csv(&mut db, next, "Chrome").unwrap();
+        assert_eq!(
+            (again.skipped_duplicates, again.total()),
+            (1, 1),
+            "{again:?}"
+        );
+        assert_eq!(titles(&db), ["GitHub", "Коды", "Коды"]);
+        assert_eq!(db.root().groups().count(), 1, "папка «Chrome» та же");
     }
 
     #[test]

@@ -1,0 +1,258 @@
+{
+  "version": "1.31.0",
+  "userId": "test-user",
+  "encrypted": false,
+  "vaults": {
+    "share-personal": {
+      "name": "Personal",
+      "description": "Personal vault",
+      "display": { "color": 0, "icon": 0 },
+      "folders": [
+        { "folderId": "f-nested", "parentFolderId": "f-clients", "name": "Nested" },
+        { "folderId": "f-clients", "parentFolderId": null, "name": "Clients" },
+        { "folderId": "f-empty", "parentFolderId": null, "name": "Empty folder" }
+      ],
+      "items": [
+        {
+          "itemId": "i-login",
+          "shareId": "share-personal",
+          "folderId": "f-nested",
+          "data": {
+            "metadata": { "name": "Example", "note": "my note", "itemUuid": "1" },
+            "extraFields": [
+              { "fieldName": "Recovery", "type": "hidden", "data": { "content": "rc-1" } },
+              { "fieldName": "Backup 2FA", "type": "totp", "data": { "totpUri": "otpauth://totp/x?secret=JBSWY3DPEHPK3PXP" } },
+              { "fieldName": "Plan", "type": "text", "data": { "content": "pro" } }
+            ],
+            "type": "login",
+            "content": {
+              "itemEmail": "john@example.com",
+              "password": "password123",
+              "urls": ["https://example.com/", "https://proton.me/"],
+              "totpUri": "otpauth://totp/login%20title:example%40example.com?issuer=login%20title&secret=ABCDEF&algorithm=SHA1&digits=6&period=30",
+              "passkeys": [],
+              "itemUsername": "john",
+              "autofillUrls": [ { "url": "https://example.com/", "mode": 0 } ]
+            }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164800,
+          "pinned": true,
+          "files": ["contract.1a2b3c4d5e.pdf", "lost.txt"]
+        },
+        {
+          "itemId": "i-alias",
+          "shareId": "share-personal",
+          "folderId": "f-clients",
+          "data": {
+            "metadata": { "name": "infra", "note": "", "itemUuid": "2" },
+            "extraFields": [],
+            "type": "alias",
+            "content": {}
+          },
+          "state": 1,
+          "aliasEmail": "infra.x@passmail.net",
+          "contentFormatVersion": 6,
+          "createTime": 1724231555,
+          "modifyTime": 1724231555,
+          "pinned": false
+        },
+        {
+          "itemId": "i-passkey",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "webauthn.io", "note": "", "itemUuid": "3" },
+            "extraFields": [],
+            "type": "login",
+            "content": {
+              "itemEmail": "yo",
+              "password": "",
+              "urls": ["https://webauthn.io/"],
+              "totpUri": "",
+              "passkeys": [ { "keyId": "YRdyij7Rsqmc8EEfrY6u3A", "content": "AAAA", "domain": "webauthn.io", "rpId": "webauthn.io", "rpName": "webauthn.io", "userName": "yo" } ]
+            }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724231767,
+          "modifyTime": 1724231767,
+          "pinned": false
+        },
+        {
+          "itemId": "i-card",
+          "shareId": "share-personal",
+          "data": {
+            "metadata": { "name": "Visa", "note": "", "itemUuid": "4" },
+            "extraFields": [],
+            "type": "creditCard",
+            "content": {
+              "cardholderName": "John Doe",
+              "cardType": 0,
+              "number": "4242424242424242",
+              "verificationNumber": "123",
+              "expirationDate": "2029-02",
+              "pin": "1234"
+            }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724231767,
+          "modifyTime": 1724231767,
+          "pinned": false
+        },
+        {
+          "itemId": "i-identity",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "identity", "note": "", "itemUuid": "5" },
+            "extraFields": [],
+            "type": "identity",
+            "content": {
+              "fullName": "john middle doe",
+              "email": "john@example.com",
+              "phoneNumber": "",
+              "firstName": "",
+              "middleName": "",
+              "lastName": "",
+              "birthdate": "1990-01-01",
+              "gender": "",
+              "extraPersonalDetails": [ { "fieldName": "Hobby", "type": "text", "data": { "content": "chess" } } ],
+              "organization": "",
+              "streetAddress": "",
+              "zipOrPostalCode": "",
+              "city": "",
+              "stateOrProvince": "",
+              "countryOrRegion": "",
+              "floor": "",
+              "county": "",
+              "extraAddressDetails": [],
+              "socialSecurityNumber": "",
+              "passportNumber": "",
+              "licenseNumber": "",
+              "website": "",
+              "xHandle": "",
+              "secondPhoneNumber": "",
+              "extraContactDetails": [],
+              "company": "",
+              "jobTitle": "",
+              "workEmail": "",
+              "extraWorkDetails": [],
+              "extraSections": [
+                { "sectionName": "my custom section", "sectionFields": [ { "fieldName": "db", "type": "text", "data": { "content": "dbdb" } } ] }
+              ]
+            }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        },
+        {
+          "itemId": "i-ssh",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "server key", "note": "deploy", "itemUuid": "6" },
+            "extraFields": [],
+            "type": "sshKey",
+            "content": {
+              "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nAAAA\n-----END OPENSSH PRIVATE KEY-----\n",
+              "publicKey": "ssh-ed25519 AAAA test",
+              "fingerprint": "SHA256:test",
+              "sections": [ { "sectionName": "Server", "sectionFields": [ { "fieldName": "Host", "type": "text", "data": { "content": "example.org" } } ] } ]
+            }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        },
+        {
+          "itemId": "i-wifi",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "Home Wi-Fi", "note": "", "itemUuid": "7" },
+            "extraFields": [],
+            "type": "wifi",
+            "content": { "ssid": "home", "password": "wifi-pass", "security": 2, "sections": [] }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        },
+        {
+          "itemId": "i-trashed",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "Old", "note": "gone", "itemUuid": "8" },
+            "extraFields": [],
+            "type": "note",
+            "content": {}
+          },
+          "state": 2,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        },
+        {
+          "itemId": "i-custom",
+          "shareId": "share-personal",
+          "folderId": null,
+          "data": {
+            "metadata": { "name": "Bank", "note": "", "itemUuid": "9" },
+            "extraFields": [],
+            "type": "custom",
+            "content": { "sections": [ { "sectionName": "Bank", "sectionFields": [ { "fieldName": "Account Number", "type": "text", "data": { "content": "123" } } ] } ] }
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        }
+      ]
+    },
+    "share-work": {
+      "name": "Work",
+      "description": "",
+      "display": { "color": 1, "icon": 2 },
+      "items": [
+        {
+          "itemId": "i-work",
+          "shareId": "share-work",
+          "data": {
+            "metadata": { "name": "Work note", "note": "standup at 10", "itemUuid": "10" },
+            "extraFields": [],
+            "type": "note",
+            "content": {}
+          },
+          "state": 1,
+          "aliasEmail": null,
+          "contentFormatVersion": 6,
+          "createTime": 1724164758,
+          "modifyTime": 1724164758,
+          "pinned": false
+        }
+      ]
+    }
+  }
+}

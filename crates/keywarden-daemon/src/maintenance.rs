@@ -135,8 +135,9 @@ impl Daemon {
         Ok(Response::Ok)
     }
 
-    pub(crate) async fn export_csv(&self, path: String) -> Reply<Response> {
-        // в CSV сид-фразы окажутся открытым текстом: только после повторного подтверждения
+    /// Сид-фразы окажутся в файле открытым текстом: выгрузка только после повторного
+    /// подтверждения.
+    fn guard_wallet_export(&self) -> Reply<()> {
         let has_wallets = self.read(|db| {
             Ok(db.iter_all_entries().any(|e| {
                 keywarden_core::model::kind_of(&e) == keywarden_core::model::EntryKind::CryptoWallet
@@ -145,6 +146,21 @@ impl Daemon {
         if has_wallets {
             self.require_elevation()?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn export_bitwarden(&self, path: String) -> Reply<Response> {
+        self.guard_wallet_export()?;
+        let (json, report) = self.read(|db| Ok(bitwarden::export(db)))?;
+        let p = path_of(&path);
+        blocking(move || vault::write_private(&p, json.as_bytes()).map_err(vault::VaultError::Io))
+            .await?;
+        tracing::info!("база выгружена в JSON Bitwarden");
+        Ok(Response::BitwardenExported { report })
+    }
+
+    pub(crate) async fn export_csv(&self, path: String) -> Reply<Response> {
+        self.guard_wallet_export()?;
         let csv = self.read(|db| Ok(transfer::export_csv(db)))?;
         let p = path_of(&path);
         blocking(move || vault::write_private(&p, csv.as_bytes()).map_err(vault::VaultError::Io))
@@ -170,17 +186,34 @@ impl Daemon {
                 })
                 .await?
             }
-            ImportFormat::Csv | ImportFormat::Bitwarden | ImportFormat::TwoFas => {
+            _ => {
                 let bytes =
                     blocking(move || std::fs::read(&p).map_err(vault::VaultError::Io)).await?;
-                let text = String::from_utf8_lossy(&bytes).into_owned();
-                self.mutate_r(move |db| match format {
-                    ImportFormat::Csv => {
-                        transfer::import_csv(db, &text, &name).map_err(|e| invalid(e.to_string()))
+                // data.json Proton Pass тоже JSON: узнаём его по списку хранилищ
+                let format = match format {
+                    ImportFormat::Bitwarden
+                        if serde_json::from_slice::<serde_json::Value>(&bytes)
+                            .is_ok_and(|v| v.get("vaults").is_some()) =>
+                    {
+                        ImportFormat::ProtonPass
                     }
-                    ImportFormat::TwoFas => keywarden_core::twofas::import(db, &text)
-                        .map_err(|e| invalid(e.to_string())),
-                    _ => bitwarden::import(db, &text).map_err(|e| invalid(e.to_string())),
+                    other => other,
+                };
+                self.mutate_r(move |db| {
+                    let text = || String::from_utf8_lossy(&bytes).into_owned();
+                    match format {
+                        ImportFormat::Csv => transfer::import_csv(db, &text(), &name)
+                            .map_err(|e| invalid(e.to_string())),
+                        ImportFormat::TwoFas => keywarden_core::twofas::import(db, &text())
+                            .map_err(|e| invalid(e.to_string())),
+                        ImportFormat::OnePassword => keywarden_core::onepux::import(db, &bytes)
+                            .map(|r| with_keys_fixed(db, r))
+                            .map_err(|e| invalid(e.to_string())),
+                        ImportFormat::ProtonPass => keywarden_core::proton::import(db, &bytes)
+                            .map(|r| with_keys_fixed(db, r))
+                            .map_err(|e| invalid(e.to_string())),
+                        _ => bitwarden::import(db, &text()).map_err(|e| invalid(e.to_string())),
+                    }
                 })
                 .await?
             }
@@ -194,7 +227,8 @@ impl Daemon {
         let src = blocking(move || vault::open_other(&p, &creds)).await?;
         let summary = self
             .mutate_r(move |db| {
-                merge::merge(db, &src)
+                // слить можно и копию этой базы, и совсем другую (как в KeePassXC)
+                merge::merge_foreign(db, &src)
                     .map(|r| r.summary())
                     .map_err(|e| invalid(e.to_string()))
             })
@@ -204,6 +238,18 @@ impl Daemon {
         });
         Ok(Response::Merged { summary })
     }
+}
+
+/// После импорта: ключи SSH в PKCS#8 перевести в OpenSSH и убрать их из списка «проверить».
+fn with_keys_fixed(
+    db: &mut keepass::Database,
+    mut report: bitwarden::ImportReport,
+) -> bitwarden::ImportReport {
+    let fixed = crate::ssh_import::fix_imported_keys(db);
+    report.review.retain(|line| {
+        !(line.contains("OpenSSH") && fixed.iter().any(|t| line.starts_with(&format!("{t}:"))))
+    });
+    report
 }
 
 fn message(r: &Response) -> String {
