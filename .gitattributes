@@ -1,3 +1,3 @@
-# ключи и архивы для тестов сравниваются побайтно: git в Windows не должен менять в них концы строк
+# test keys and archives are compared byte for byte: git on Windows must not change their line endings
 crates/keywarden-core/tests/fixtures/ssh/** -text
 crates/keywarden-core/tests/fixtures/import/** -text
