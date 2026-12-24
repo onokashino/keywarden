@@ -2,7 +2,7 @@
 
 use crate::state::{Daemon, Reply, blocking, locked};
 use keywarden_core::ipc::{BackupInfo, ErrorCode, KeySpec, Prefs, Response};
-use keywarden_core::quick::{PinLock, QuickCreds, Sealed};
+use keywarden_core::quick::{self, PinLock, QuickCreds, Sealed};
 use keywarden_core::secret::Secret;
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -35,9 +35,38 @@ fn invalid(m: impl Into<String>) -> Response {
 
 impl Daemon {
     /// После полной разблокировки: запомнить ключ под PIN, если PIN задан.
-    pub(crate) fn arm_quick(&self, creds: &QuickCreds) {
+    pub(crate) async fn arm_quick(&self, creds: &QuickCreds) {
+        let device = quick::device_tag();
+        // PIN из старого места (конфиг) переезжает в базу: по конфигу его можно было перебрать офлайн
+        if let Some(legacy) = self.config().pin {
+            let moved = self
+                .mutate({
+                    let device = device.clone();
+                    move |db| {
+                        quick::store(db, &device, Some(&legacy));
+                        Ok(())
+                    }
+                })
+                .await;
+            if moved.is_ok() {
+                self.update_config(|c| {
+                    c.pin = None;
+                    c.pin_on = true;
+                    true
+                });
+            }
+        }
+        let lock = if self.config().pin_on {
+            self.read(|db| Ok(quick::load(db, &device))).ok().flatten()
+        } else {
+            None
+        };
+        if lock.is_none() {
+            // база пришла с другого компьютера или PIN убран в ней: настройка не должна врать
+            self.update_config(|c| std::mem::take(&mut c.pin_on));
+        }
         let mut g = self.inner();
-        let Some(lock) = g.config.pin.clone() else {
+        let Some(lock) = lock else {
             g.quick = None;
             return;
         };
@@ -124,6 +153,8 @@ impl Daemon {
             .with_vault(|v, _| v.path().to_path_buf())
             .ok_or_else(locked)?;
         if let Some(pin) = pin {
+            let device = quick::device_tag();
+            let stored = self.read(|db| Ok(quick::load(db, &device)))?;
             // попытка списывается до долгой проверки, верный PIN обнуляет счёт ниже
             let lock = {
                 let mut g = self.inner();
@@ -131,7 +162,7 @@ impl Daemon {
                 if ok {
                     g.elevate_fails += 1;
                 }
-                g.config.pin.clone().filter(|_| ok)
+                stored.filter(|_| ok)
             };
             let Some(lock) = lock else {
                 return Err(Response::error(
@@ -172,9 +203,20 @@ impl Daemon {
         pin: Option<Secret>,
         key: Option<KeySpec>,
     ) -> Reply<Response> {
+        let device = quick::device_tag();
         let Some(pin) = pin else {
             self.inner().quick = None;
-            self.update_config(|c| c.pin.take().is_some());
+            self.update_config(|c| c.pin.take().is_some() | std::mem::take(&mut c.pin_on));
+            let stored = self
+                .read(|db| Ok(quick::load(db, &device).is_some()))
+                .unwrap_or(false);
+            if stored {
+                self.mutate(move |db| {
+                    quick::store(db, &device, None);
+                    Ok(())
+                })
+                .await?;
+            }
             return Ok(Response::Ok);
         };
         let key = key.ok_or_else(|| invalid(tr!("нужен мастер-пароль базы")))?;
@@ -198,15 +240,22 @@ impl Daemon {
                 Response::Error { message, .. } => invalid(message),
                 other => other,
             })?;
+        self.mutate(move |db| {
+            quick::store(db, &device, Some(&lock));
+            Ok(())
+        })
+        .await?;
         self.update_config(|c| {
-            c.pin = Some(lock);
+            c.pin = None;
+            c.pin_on = true;
             true
         });
-        self.arm_quick(&creds);
+        self.arm_quick(&creds).await;
         Ok(Response::Ok)
     }
 
     pub(crate) fn prefs(&self, set: Option<Prefs>) -> Response {
+        let mut ssh_failed = None;
         if let Some(p) = set {
             self.update_config(|c| {
                 c.autolock_minutes = p.autolock_minutes;
@@ -220,6 +269,7 @@ impl Daemon {
                 c.notify_ssh = p.notify_ssh;
                 c.sync_watch = p.sync_watch;
                 c.sync_guard = p.sync_guard;
+                c.sync_paused = p.sync_paused;
                 c.wallet_spend_auth = p.wallet_spend_auth;
                 // включили обмен: сеть, в которой это сделали, сразу доверенная
                 if p.lan_sync && !c.lan_sync {
@@ -234,15 +284,27 @@ impl Daemon {
                 // Include в ~/.ssh/config только при включённом агенте: иначе ssh пойдёт в пустой агент
                 let was = c.ssh_agent && c.ssh_host_config;
                 let now = p.ssh_agent && p.ssh_host_config;
-                if was != now {
-                    crate::ssh_agent::set_host_config(now);
+                let mut host_config = p.ssh_host_config;
+                if was != now
+                    && let Err(e) = crate::ssh_agent::set_host_config(now)
+                {
+                    tracing::warn!("SSH: ~/.ssh/config: {e}");
+                    ssh_failed = Some(e.to_string());
+                    host_config = c.ssh_host_config;
                 }
                 c.ssh_agent = p.ssh_agent;
                 c.ssh_unlock_prompt = p.ssh_unlock_prompt;
-                c.ssh_host_config = p.ssh_host_config;
+                c.ssh_host_config = host_config;
                 c.ssh_connect = p.ssh_connect;
                 c.tray = p.tray;
                 c.terminal = p.terminal.clone();
+                c.equivalent_builtin = p.equivalent_builtin;
+                c.equivalent_domains = p
+                    .equivalent_domains
+                    .iter()
+                    .map(|g| keywarden_ext::urls::clean_group(g))
+                    .filter(|g| g.len() > 1)
+                    .collect();
                 // только известные типы, без повторов
                 let mut seen = std::collections::HashSet::new();
                 c.kind_order = p
@@ -274,6 +336,12 @@ impl Daemon {
                 v.backups.keep = p.backups_keep;
             }
         }
+        if let Some(e) = ssh_failed {
+            return Response::error(
+                ErrorCode::Internal,
+                tr!("~/.ssh/config не изменён, остальное сохранено: {e}", e = e),
+            );
+        }
         let c = self.config();
         Response::Prefs {
             prefs: Box::new(Prefs {
@@ -282,13 +350,14 @@ impl Daemon {
                 lock_on_sleep: c.lock_on_sleep,
                 clipboard_clear_seconds: c.clipboard_clear_seconds,
                 backups_keep: c.backups_keep,
-                pin_set: c.pin.is_some(),
+                pin_set: c.pin_on || c.pin.is_some(),
                 pin_hours: c.pin_hours,
                 notify_expiry: c.notify_expiry,
                 notify_breaches: c.notify_breaches,
                 notify_ssh: c.notify_ssh,
                 sync_watch: c.sync_watch,
                 sync_guard: c.sync_guard,
+                sync_paused: c.sync_paused,
                 wallet_spend_auth: c.wallet_spend_auth,
                 lan_sync: c.lan_sync,
                 kind_order: c.kind_order.clone(),
@@ -299,6 +368,8 @@ impl Daemon {
                 ssh_connect: c.ssh_connect,
                 tray: c.tray,
                 terminal: c.terminal.clone(),
+                equivalent_builtin: c.equivalent_builtin,
+                equivalent_domains: c.equivalent_domains.clone(),
                 update_available: c.latest_release.clone().filter(|t| {
                     c.check_updates && crate::updates::is_newer(t, env!("CARGO_PKG_VERSION"))
                 }),

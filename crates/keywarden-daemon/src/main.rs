@@ -21,6 +21,8 @@ mod local;
 mod maintenance;
 mod message_sign;
 mod otp;
+#[cfg(target_os = "linux")]
+mod portal;
 mod prefs;
 #[cfg(target_os = "linux")]
 mod requester;
@@ -28,8 +30,10 @@ mod requester;
 mod secret_service;
 mod sol_sign;
 mod ssh_agent;
+mod ssh_import;
 mod state;
 mod sync;
+mod tls;
 #[cfg(any(target_os = "linux", windows))]
 mod tray;
 mod tron_sign;

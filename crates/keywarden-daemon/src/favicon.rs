@@ -31,7 +31,8 @@ fn get(agent: &ureq::Agent, url: &str, limit: u64) -> Result<Vec<u8>, String> {
 
 /// Ссылки на иконки из `<link rel="...icon..." href="...">`: сначала apple-touch-icon (крупнее).
 pub(crate) fn icon_links(html: &str, base: &url::Url) -> Vec<url::Url> {
-    let lower = html.to_lowercase();
+    // только ASCII: у части букв (K Кельвина, İ) строчная форма другой длины, смещения разъедутся
+    let lower = html.to_ascii_lowercase();
     let mut found: Vec<(u8, url::Url)> = vec![];
     let mut pos = 0;
     while let Some(start) = lower[pos..].find("<link") {
@@ -50,12 +51,9 @@ pub(crate) fn icon_links(html: &str, base: &url::Url) -> Vec<url::Url> {
             if q == '"' || q == '\'' {
                 rest[1..].find(q).map(|e| rest[1..1 + e].to_string())
             } else {
-                Some(
-                    rest.split([' ', '/'])
-                        .next()
-                        .unwrap_or_default()
-                        .to_string(),
-                )
+                // без кавычек: до пробела; косая черта в конце это `/>`, а не часть адреса
+                let value = rest.split(char::is_whitespace).next().unwrap_or_default();
+                Some(value.trim_end_matches('/').to_string())
             }
         };
         let Some(rel) = attr("rel").map(|r| r.to_lowercase()) else {
@@ -167,6 +165,17 @@ mod tests {
                 "https://example.com/static/fav.png"
             ]
         );
+    }
+
+    #[test]
+    fn letters_with_other_lowercase_length_do_not_shift_offsets() {
+        let base = url::Url::parse("https://example.com/").unwrap();
+        let html = "\u{212A}\u{130}<link rel=icon href=/a.png>";
+        let v: Vec<String> = icon_links(html, &base)
+            .into_iter()
+            .map(|u| u.to_string())
+            .collect();
+        assert_eq!(v, ["https://example.com/a.png"]);
     }
 
     #[test]

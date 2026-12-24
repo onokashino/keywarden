@@ -79,6 +79,11 @@ impl Daemon {
         })
     }
 
+    /// Человек что-то сделал: отсчёт до блокировки по простою начинается заново.
+    pub(crate) fn touch_activity(&self) {
+        self.inner().last_activity = Instant::now();
+    }
+
     pub(crate) fn inner(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -129,7 +134,9 @@ impl Daemon {
 
     pub async fn handle(self: &Arc<Self>, req: Request) -> Response {
         // код 2FA окно запрашивает само каждые 30 секунд: это не действие человека,
-        // иначе открытое окно с кодом не даёт базе закрыться по простою
+        // иначе открытое окно с кодом не даёт базе закрыться по простою.
+        // Расширение опрашивает базу при каждой загрузке вкладки: его действия человека
+        // отмечает browser.rs после расшифровки запроса
         if !matches!(
             req,
             Request::Ping
@@ -138,8 +145,9 @@ impl Daemon {
                 | Request::Totp { .. }
                 | Request::UnlockWaiters
                 | Request::KeyringAccess { revoke: None }
+                | Request::Browser { .. }
         ) {
-            self.inner().last_activity = Instant::now();
+            self.touch_activity();
         }
         self.dispatch(req).await.unwrap_or_else(|e| e)
     }
@@ -149,24 +157,58 @@ impl Daemon {
     /// Пометка без этого защищала бы только путь через связку ключей: любая программа
     /// пользователя прочитала бы ту же запись командой `kw`.
     pub async fn guard_each(self: &Arc<Self>, req: &Request, pid: Option<u32>) -> Option<Response> {
-        let id = match req {
+        use keywarden_core::secrets::CONFIRM;
+        // снять пометку значит потом прочитать запись без вопроса; старая версия из истории
+        // может быть ещё без пометки
+        let unmarks = |patch: &keywarden_core::model::EntryPatch| {
+            patch.remove.iter().any(|name| name == CONFIRM)
+                || patch
+                    .set
+                    .iter()
+                    .any(|f| f.name == CONFIRM && f.value.expose() != "each")
+        };
+        let (id, reads) = match req {
             Request::Get { id, reveal: true }
             | Request::Copy { id, .. }
             | Request::AttachmentGet { id, .. }
             | Request::OtpUri { id }
-            | Request::OtpQr { id } => id,
+            | Request::OtpQr { id } => (id, true),
+            Request::Update { id, patch } if unmarks(patch) => (id, false),
+            Request::RestoreHistory { id, .. } => (id, false),
             _ => return None,
         };
+        // сид-фразу кошелька спрашиваем всегда: подтверждение PIN общее и действует 2 минуты,
+        // без окна любая программа в это время прочла бы фразу
+        let wallet = |db: &Database| {
+            let e = db.entry(keywarden_core::model::parse_entry_id(id).ok()?)?;
+            (keywarden_core::model::kind_of(&e) == keywarden_core::model::EntryKind::CryptoWallet)
+                .then(|| {
+                    e.get(keepass::db::fields::TITLE)
+                        .unwrap_or_default()
+                        .to_string()
+                })
+        };
         let title = self
-            .read(|db| Ok(keywarden_core::secrets::confirm_each(db, id)))
+            .read(|db| {
+                Ok(keywarden_core::secrets::confirm_each(db, id)
+                    .or_else(|| reads.then(|| wallet(db)).flatten()))
+            })
             .ok()
             .flatten()?;
         let (program, command) = crate::access::who(pid);
-        let mut text = tr!(
-            "{client} читает запись «{title}» через службу Keywarden",
-            client = program,
-            title = title
-        );
+        let mut text = if reads {
+            tr!(
+                "{client} читает запись «{title}» через службу Keywarden",
+                client = program,
+                title = title
+            )
+        } else {
+            tr!(
+                "{client} меняет запись «{title}» и может снять с неё пометку «спрашивать каждый раз»",
+                client = program,
+                title = title
+            )
+        };
         if let Some(command) = command {
             text.push_str("\n\n");
             text.push_str(&tr!("Команда: {command}", command = command));
@@ -187,7 +229,7 @@ impl Daemon {
         let allowed = decision != crate::confirm::Decision::Deny;
         self.access
             .record(&program, &title, if allowed { "allowed" } else { "denied" });
-        (!allowed).then(|| Response::error(ErrorCode::Invalid, tr!("доступ не разрешён")))
+        (!allowed).then(|| Response::error(ErrorCode::Denied, tr!("доступ не разрешён")))
     }
 
     /// Новая запись «Ключ SSH»: ключ во вложении, настройки KeeAgent, открытый ключ в заметке.
@@ -203,6 +245,22 @@ impl Daemon {
         host: Option<String>,
     ) -> Reply<Response> {
         let pass = passphrase.clone().unwrap_or_default();
+        // PuTTY и PEM храним как OpenSSH без пароля, поэтому пароль ключа в записи уже не нужен
+        let (data, key_pass) = (pem.clone(), pass.clone());
+        let converted = tokio::task::spawn_blocking(move || {
+            crate::ssh_import::convert(&data, key_pass.expose())
+        })
+        .await
+        .map_err(|e| Response::error(ErrorCode::Internal, e.to_string()))?
+        .map_err(|e| Response::error(ErrorCode::Invalid, e))?;
+        let (pem, passphrase, file_name) = match converted {
+            Some(openssh) => (
+                openssh.as_bytes().to_vec(),
+                None,
+                crate::ssh_import::file_name(&file_name),
+            ),
+            None => (pem, passphrase, file_name),
+        };
         let public = crate::ssh_agent::check_key(&pem, pass.expose())
             .map_err(|e| Response::error(ErrorCode::Invalid, e))?;
         let comment = public
@@ -535,6 +593,33 @@ impl Daemon {
                         .collect(),
                 }
             }
+            Request::SshKeyOptions {
+                id,
+                offer,
+                confirm,
+                only_hosts,
+                hosts,
+            } => {
+                if offer.is_some() || confirm.is_some() || only_hosts.is_some() || hosts.is_some() {
+                    let target = id.clone();
+                    let change = crate::ssh_agent::KeyOptions {
+                        offer,
+                        confirm,
+                        only_hosts,
+                        hosts,
+                    };
+                    self.mutate(move |db| crate::ssh_agent::set_key_options(db, &target, &change))
+                        .await?;
+                }
+                let (offer, confirm, only_hosts, hosts) =
+                    self.read(|db| crate::ssh_agent::key_options(db, &id).map_err(model_err))?;
+                Response::SshKeyOptions {
+                    offer,
+                    confirm,
+                    only_hosts,
+                    hosts,
+                }
+            }
             Request::SshImportConfig { only } => {
                 let hosts =
                     keywarden_core::ssh_hosts::parse_config(&crate::ssh_agent::ssh_config_text());
@@ -584,6 +669,24 @@ impl Daemon {
             Request::TuneKdf => return self.tune_kdf().await,
             Request::SaveCopy { path, key } => return self.save_copy(path, key).await,
             Request::ExportCsv { path } => return self.export_csv(path).await,
+            Request::ExportBitwarden { path } => return self.export_bitwarden(path).await,
+            Request::SyncNow => {
+                if self.config().sync_paused {
+                    return Err(Response::error(
+                        ErrorCode::Invalid,
+                        tr!("синхронизация на паузе: снимите паузу в настройках"),
+                    ));
+                }
+                // WebDAV проснётся по событию; файл базы проверяем здесь и отвечаем итогом
+                self.events.send(Event::SyncRequested).ok();
+                let summary = self
+                    .sync_from_disk()
+                    .await
+                    .map_err(|e| Response::error(ErrorCode::Internal, e))?;
+                Response::Merged {
+                    summary: summary.unwrap_or_else(|| tr!("новых изменений нет").to_string()),
+                }
+            }
             Request::ImportFile { path, format, key } => {
                 return self.import_file(path, format, key).await;
             }
@@ -622,7 +725,8 @@ impl Daemon {
                 url,
                 user,
                 password,
-            } => return self.webdav_set(url, user, password).await,
+                cert,
+            } => return self.webdav_set(url, user, password, cert).await,
             Request::LanTrust { network, on } => self.lan_trust(network, on),
             Request::LanCheck => {
                 self.lan_check().await;
@@ -738,10 +842,26 @@ impl Daemon {
                     journal: self.access.journal(),
                 }
             }
-            Request::Strength { password, hints } => {
+            Request::Strength {
+                password,
+                hints,
+                entry,
+            } => {
                 let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+                // повтор видно только в открытой базе; в закрытой просто без него
+                let same = self
+                    .read(|db| {
+                        Ok(model::same_password(
+                            db,
+                            password.expose(),
+                            entry.as_deref(),
+                        ))
+                    })
+                    .unwrap_or_default();
                 Response::Strength {
                     score: keywarden_core::health::strength(password.expose(), &hints),
+                    reused_count: same.len(),
+                    reused: same.into_iter().take(3).collect(),
                 }
             }
             Request::UnlockWaiters => Response::UnlockWaiters {
@@ -983,7 +1103,7 @@ impl Daemon {
         let p = path.clone();
         let vault = blocking(move || Vault::open(p, &creds)).await?;
         self.install(vault, path, keyfile);
-        self.arm_quick(&quick);
+        self.arm_quick(&quick).await;
         Ok(Response::Ok)
     }
 
@@ -1046,6 +1166,8 @@ impl Daemon {
             // подтверждение для кошельков живёт не дольше разблокировки
             g.elevated_until = None;
             g.sync.held = None;
+            // расшифрованные версии с сервера и соседей не переживают блокировку
+            g.sync.incoming.clear();
             g.vault.take()
         };
         drop(vault);
@@ -1490,6 +1612,31 @@ pub(crate) mod tests {
         assert_eq!(journal.len(), 3);
         assert_eq!(journal[0].what, "Marked");
         assert_eq!(journal[2].outcome, "denied");
+
+        // снять пометку без вопроса нельзя: ни удалением поля, ни другим значением
+        use keywarden_core::secrets::CONFIRM;
+        let update = |patch: EntryPatch| Request::Update {
+            id: marked.clone(),
+            patch,
+        };
+        answer(1).await;
+        let removed = update(EntryPatch {
+            remove: vec![CONFIRM.into()],
+            ..Default::default()
+        });
+        assert!(d.guard_each(&removed, None).await.is_some());
+        let emptied = update(EntryPatch {
+            set: vec![FieldSet::new(CONFIRM, "")],
+            ..Default::default()
+        });
+        assert!(d.guard_each(&emptied, None).await.is_some());
+        // правка других полей с той же пометкой проходит без окна
+        let kept = update(EntryPatch {
+            set: vec![FieldSet::new("Title", "M2"), FieldSet::new(CONFIRM, "each")],
+            ..Default::default()
+        });
+        assert!(d.guard_each(&kept, None).await.is_none());
+        assert_eq!(asked(), 5);
     }
 
     #[tokio::test]
@@ -1586,6 +1733,26 @@ pub(crate) mod tests {
         .await;
         d.handle(Request::Lock).await;
         assert!(d.status().quick_unlock);
+        // соль и ключ PIN лежат в базе: по конфигу PIN офлайн не перебрать
+        assert!(d.config().pin.is_none() && d.config().pin_on);
+
+        // конфиг старой версии: PIN из него переезжает в базу при полной разблокировке
+        let legacy = keywarden_core::quick::PinLock::new("1357").unwrap();
+        d.update_config(|c| {
+            c.pin = Some(legacy);
+            true
+        });
+        let unlock = Request::Unlock {
+            path: None,
+            password: Some("pw".into()),
+            keyfile: None,
+            yubikey: None,
+        };
+        d.handle(unlock).await;
+        assert!(d.config().pin.is_none() && d.config().pin_on);
+        d.handle(Request::Lock).await;
+        let r = d.handle(Request::QuickUnlock { pin: "1357".into() }).await;
+        assert!(matches!(r, Response::Ok), "{r:?}");
     }
 
     #[tokio::test]
@@ -1705,8 +1872,20 @@ pub(crate) mod tests {
             yubikey: None,
         })
         .await;
-        let r = d.handle(Request::Get { id, reveal: true }).await;
+        let r = d
+            .handle(Request::Get {
+                id: id.clone(),
+                reveal: true,
+            })
+            .await;
         assert_eq!(seed_of(r), None);
+        // чтение фразы через сокет показывает окно с именем программы, даже после PIN
+        d.update_config(|c| {
+            c.confirm_command = Some(vec!["sh".into(), "-c".into(), "exit 1".into()]);
+            true
+        });
+        let read = Request::Get { id, reveal: true };
+        assert!(d.guard_each(&read, None).await.is_some(), "отказ в окне");
     }
 
     #[tokio::test]

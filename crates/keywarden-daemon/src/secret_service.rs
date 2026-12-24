@@ -36,7 +36,8 @@ struct Shared {
     daemon: Arc<Daemon>,
     group: String,
     confirm: bool,
-    sessions: Mutex<HashMap<String, Option<SessionKey>>>,
+    /// путь сессии -> ключ шифрования и уникальное имя клиента на шине
+    sessions: Mutex<HashMap<String, (Option<SessionKey>, String)>>,
     next: AtomicU64,
     /// зарегистрированные на шине элементы (uuid)
     registered: Mutex<HashSet<String>>,
@@ -110,7 +111,7 @@ impl Shared {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(p.as_str())
-            .cloned()
+            .map(|(key, _)| key.clone())
             .ok_or_else(|| fdo::Error::Failed(tr!("сессия не найдена").into()))
     }
 
@@ -286,8 +287,10 @@ impl Service {
         &self,
         algorithm: &str,
         input: OwnedValue,
+        #[zbus(header)] hdr: Header<'_>,
         #[zbus(object_server)] server: &zbus::ObjectServer,
     ) -> fdo::Result<(OwnedValue, OwnedObjectPath)> {
+        let owner = hdr.sender().map(|s| s.to_string()).unwrap_or_default();
         let n = self.0.next.fetch_add(1, Ordering::Relaxed);
         let p = path(&format!("{SERVICE}/session/s{n}"));
         let (output, key) = match algorithm {
@@ -311,7 +314,7 @@ impl Service {
             .sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .insert(p.as_str().to_string(), key);
+            .insert(p.as_str().to_string(), (key, owner));
         server
             .at(
                 p.clone(),
@@ -649,6 +652,16 @@ struct PromptObj {
     objects: Vec<OwnedObjectPath>,
 }
 
+impl PromptObj {
+    /// Запрос отработал (Completed отправлен): объект на шине больше не нужен.
+    async fn finish(hdr: &Header<'_>, server: &zbus::ObjectServer) -> fdo::Result<()> {
+        if let Some(p) = hdr.path() {
+            server.remove::<PromptObj, _>(p.to_owned()).await?;
+        }
+        Ok(())
+    }
+}
+
 #[interface(name = "org.freedesktop.Secret.Prompt")]
 impl PromptObj {
     /// Окно разблокировки Keywarden; Completed приходит, когда база открыта или вышло время.
@@ -656,6 +669,8 @@ impl PromptObj {
         &self,
         _window_id: &str,
         #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        #[zbus(header)] hdr: Header<'_>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
     ) -> fdo::Result<()> {
         let unlocked = self.shared.ensure_unlocked().await.is_ok();
         let result = Value::from(if unlocked {
@@ -664,12 +679,17 @@ impl PromptObj {
             vec![]
         });
         Self::completed(&emitter, !unlocked, result).await?;
-        Ok(())
+        Self::finish(&hdr, server).await
     }
 
-    async fn dismiss(&self, #[zbus(signal_emitter)] emitter: SignalEmitter<'_>) -> fdo::Result<()> {
+    async fn dismiss(
+        &self,
+        #[zbus(signal_emitter)] emitter: SignalEmitter<'_>,
+        #[zbus(header)] hdr: Header<'_>,
+        #[zbus(object_server)] server: &zbus::ObjectServer,
+    ) -> fdo::Result<()> {
         Self::completed(&emitter, true, Value::from(Vec::<OwnedObjectPath>::new())).await?;
-        Ok(())
+        Self::finish(&hdr, server).await
     }
 
     #[zbus(signal)]
@@ -718,6 +738,7 @@ pub async fn serve(daemon: Arc<Daemon>) {
         }
     }
     shared.sync_items(&conn).await;
+    tokio::spawn(forget_gone_clients(conn.clone(), shared.clone()));
     let mut rx = daemon.events.subscribe();
     loop {
         match rx.recv().await {
@@ -733,6 +754,40 @@ pub async fn serve(daemon: Arc<Daemon>) {
                 shared.sync_items(&conn).await
             }
             Err(_) => return,
+        }
+    }
+}
+
+/// Клиенты вроде `secret-tool` и `git-credential-libsecret` часто выходят без Session.Close:
+/// их сессии (и ключи шифрования) снимаются, когда клиент уходит с шины.
+async fn forget_gone_clients(conn: Connection, shared: Arc<Shared>) {
+    use futures_util::StreamExt;
+    let Ok(bus) = zbus::fdo::DBusProxy::new(&conn).await else {
+        return;
+    };
+    let Ok(mut changes) = bus.receive_name_owner_changed().await else {
+        return;
+    };
+    while let Some(change) = changes.next().await {
+        let Ok(args) = change.args() else { continue };
+        if args.new_owner().is_some() {
+            continue;
+        }
+        let gone = args.name().to_string();
+        let paths: Vec<String> = {
+            let mut sessions = shared.sessions.lock().unwrap_or_else(|e| e.into_inner());
+            let paths: Vec<String> = sessions
+                .iter()
+                .filter(|(_, (_, owner))| *owner == gone)
+                .map(|(p, _)| p.clone())
+                .collect();
+            for p in &paths {
+                sessions.remove(p);
+            }
+            paths
+        };
+        for p in paths {
+            let _ = conn.object_server().remove::<Session, _>(path(&p)).await;
         }
     }
 }

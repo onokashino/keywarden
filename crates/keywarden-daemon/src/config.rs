@@ -28,7 +28,10 @@ pub struct Config {
     pub secret_service_group: String,
     /// спрашивать, прежде чем отдать секрет приложению
     pub secret_service_confirm: bool,
-    /// быстрая разблокировка: соль и открытый ключ PIN (сам PIN нигде не хранится)
+    /// на этом компьютере задан PIN; его соль и открытый ключ лежат в самой базе
+    pub pin_on: bool,
+    /// прежнее место соли и открытого ключа PIN: при разблокировке они переезжают в базу
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub pin: Option<keywarden_core::quick::PinLock>,
     /// сколько часов после полной разблокировки работает PIN
     pub pin_hours: u64,
@@ -43,12 +46,20 @@ pub struct Config {
     pub sync_watch: bool,
     /// массовое удаление из входящей версии ждёт подтверждения
     pub sync_guard: bool,
+    /// синхронизация на паузе
+    pub sync_paused: bool,
+    /// разрешение портала RemoteDesktop на автоввод (GNOME, KDE): без него спросят снова
+    pub autotype_restore: Option<String>,
     /// перед подписью перевода с кошелька просить PIN или мастер-пароль
     pub wallet_spend_auth: bool,
     /// обмениваться базой с компьютерами в той же сети (свой выбор у каждого компьютера)
     pub lan_sync: bool,
     /// сети, в которых обмен разрешён; `None`: список ещё не заводили (версии до 0.2.3)
     pub lan_networks: Option<Vec<keywarden_core::ipc::LanNetwork>>,
+    /// сервер WebDAV по http (не на этом компьютере): сеть, где его настроили (MAC шлюза,
+    /// пусто: сеть не определилась). В другой сети тот же адрес может оказаться чужим
+    /// сервером, а по http пароль и база уходят открыто
+    pub webdav_http_network: Option<String>,
     /// постоянный номер этого компьютера в маяках (16 hex): по нему соседи узнают новичка
     pub lan_device: Option<String>,
     /// номера компьютеров, которые уже участвовали в обмене
@@ -73,6 +84,10 @@ pub struct Config {
     pub last_update_check: Option<String>,
     /// последний найденный тег релиза
     pub latest_release: Option<String>,
+    /// расширение браузера: встроенные группы доменов одного владельца
+    pub equivalent_builtin: bool,
+    /// свои группы равнозначных доменов (только зарегистрированные домены)
+    pub equivalent_domains: Vec<Vec<String>>,
 }
 
 impl Default for Config {
@@ -91,6 +106,7 @@ impl Default for Config {
             secret_service: false,
             secret_service_group: "Secret Service".into(),
             secret_service_confirm: true,
+            pin_on: false,
             pin: None,
             pin_hours: 24,
             notify_expiry: true,
@@ -99,10 +115,13 @@ impl Default for Config {
             last_breach_check: None,
             explorers: Default::default(),
             sync_watch: true,
+            sync_paused: false,
+            autotype_restore: None,
             sync_guard: true,
             wallet_spend_auth: true,
             lan_sync: false,
             lan_networks: None,
+            webdav_http_network: None,
             lan_device: None,
             lan_known: vec![],
             kind_order: vec![],
@@ -115,6 +134,8 @@ impl Default for Config {
             check_updates: false,
             last_update_check: None,
             latest_release: None,
+            equivalent_builtin: true,
+            equivalent_domains: vec![],
         }
     }
 }
