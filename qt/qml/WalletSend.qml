@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Controls
+import QtQuick.Dialogs
 
 // Перевод во всех сетях: получатели, сумма, комиссия, монеты или токены, подтверждение.
 // Адрес и сумму Keywarden ещё раз покажет в своём окне перед подписью.
@@ -249,6 +250,45 @@ Item {
                         color: Theme.muted
                         font.pixelSize: Theme.fontSmall
                     }
+                    // подмена адреса: адрес похож на знакомый началом и концом, но другой
+                    Rectangle {
+                        id: lookalike
+                        readonly property var found: recipient.index === 0 ? form.sending.lookalike || null : null
+                        visible: found !== null && recipient.to.length > 0
+                        width: parent.width
+                        height: visible ? lookalikeText.implicitHeight + 20 : 0
+                        radius: Theme.radius
+                        color: Qt.alpha(Theme.danger, 0.10)
+                        border.color: Qt.alpha(Theme.danger, 0.45)
+                        Column {
+                            id: lookalikeText
+                            x: 12
+                            y: 10
+                            width: parent.width - 24
+                            spacing: 6
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
+                                text: lookalike.found && lookalike.found.name
+                                      ? qsTr("Адрес похож на «%1», но это другой адрес. Так подменяют получателя: сверьте адрес целиком, а не начало и конец.").arg(lookalike.found.name)
+                                      : qsTr("Адрес похож на адрес из вашей истории, но это другой адрес. Так подменяют получателя: сверьте адрес целиком, а не начало и конец.")
+                                color: Theme.danger
+                                font.pixelSize: Theme.fontSmall
+                                font.weight: Font.Medium
+                            }
+                            Text {
+                                width: parent.width
+                                wrapMode: Text.WrapAnywhere
+                                textFormat: Text.PlainText
+                                text: lookalike.found ? qsTr("Знакомый: %1").arg(lookalike.found.address) : ""
+                                color: Theme.text
+                                font.family: Theme.mono
+                                font.pixelSize: Theme.fontSmall
+                            }
+                        }
+                    }
+                    Item { width: 1; height: lookalike.visible ? 6 : 0 }
                     // адресаты сети: нажатие подставляет адрес, набранный адрес можно запомнить
                     Flow {
                         id: contacts
@@ -583,6 +623,14 @@ Item {
                         font.pixelSize: Theme.fontSmall
                     }
                     Text {
+                        visible: form.plan.fee_heavy === true
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("Комиссия больше 5% суммы перевода. Проверьте скорость и сумму, прежде чем отправлять.")
+                        color: Theme.warn
+                        font.pixelSize: Theme.fontSmall
+                    }
+                    Text {
                         visible: (form.plan.linked || 0) > 1
                         width: parent.width
                         wrapMode: Text.Wrap
@@ -628,6 +676,91 @@ Item {
         }
     }
 
+    // перевод наблюдаемого кошелька: PSBT уходит на подпись в аппаратный кошелёк или Sparrow
+    Column {
+        id: exportStep
+        visible: form.step === "export"
+        width: parent.width
+        spacing: 10
+        readonly property string psbt: form.sending.export || ""
+        property int qrSize: 0
+        property string qrCells
+        onPsbtChanged: {
+            qrSize = 0
+            qrCells = ""
+            signed.clear()
+            if (psbt.length > 0 && form.sending.qr === true)
+                wallet.requestQr(psbt)
+        }
+        Connections {
+            target: wallet
+            function onQrReady(text, size, cells) {
+                if (text !== exportStep.psbt)
+                    return
+                exportStep.qrSize = size
+                exportStep.qrCells = cells
+            }
+        }
+        Caption { text: qsTr("Подпись в другом кошельке") }
+        Text {
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("Этот кошелёк только наблюдает. Подпишите перевод в аппаратном кошельке, Sparrow или Electrum: передайте им PSBT файлом, QR-кодом или текстом. Получателя и сумму сверьте на экране того кошелька.")
+            color: Theme.muted
+            font.pixelSize: Theme.fontLabel
+        }
+        QrView {
+            visible: exportStep.qrSize > 0
+            anchors.horizontalCenter: parent.horizontalCenter
+            width: Math.min(280, parent.width)
+            radius: 16
+            size: exportStep.qrSize
+            cells: exportStep.qrCells
+        }
+        Text {
+            visible: form.sending.qr !== true
+            width: parent.width
+            wrapMode: Text.Wrap
+            text: qsTr("PSBT слишком большой для QR-кода: передайте его файлом или текстом.")
+            color: Theme.muted
+            font.pixelSize: Theme.fontSmall
+        }
+        Flow {
+            width: parent.width
+            spacing: 8
+            Btn { icon: "copy"; text: qsTr("Копировать PSBT"); onClicked: vault.copyText(exportStep.psbt, false) }
+            Btn { icon: "download"; text: qsTr("Сохранить файл…"); onClicked: savePsbt.pick() }
+        }
+        Item { width: 1; height: 6 }
+        Caption { text: qsTr("Подписанный перевод") }
+        Input {
+            id: signed
+            width: parent.width
+            font.family: Theme.mono
+            font.pixelSize: Theme.fontSmall
+            placeholderText: qsTr("PSBT с подписью или транзакция в hex")
+        }
+        Btn { icon: "folder"; text: qsTr("Загрузить файл…"); onClicked: loadSigned.pick() }
+        FilePicker {
+            id: savePsbt
+            title: qsTr("Сохранить PSBT")
+            fileMode: FileDialog.SaveFile
+            defaultSuffix: "psbt"
+            nameFilters: [qsTr("PSBT (*.psbt)")]
+            onAccepted: wallet.savePsbt(selectedFile)
+        }
+        FilePicker {
+            id: loadSigned
+            title: qsTr("Подписанный перевод")
+            nameFilters: [qsTr("PSBT или транзакция (*.psbt *.txn *.txt)"), qsTr("Все файлы (*)")]
+            onAccepted: {
+                const text = wallet.readSigned(selectedFile)
+                if (text.length > 0)
+                    signed.text = text
+            }
+        }
+    }
+
     // отправлено
     Column {
         visible: form.step === "done"
@@ -645,7 +778,7 @@ Item {
             Behavior on scale { enabled: Theme.motion; NumberAnimation { duration: 460; easing.type: Easing.OutBack; easing.overshoot: 1.8 } }
             Icon { anchors.centerIn: parent; name: "check"; size: 24; color: Theme.good }
         }
-        Text { anchors.horizontalCenter: parent.horizontalCenter; text: form.bare === "stake" ? qsTr("Операция отправлена") : form.bare === "swap" ? qsTr("Обмен отправлен") : qsTr("Перевод отправлен"); color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.DemiBold }
+        Text { anchors.horizontalCenter: parent.horizontalCenter; text: form.bare === "stake" ? qsTr("Операция отправлена") : form.bare === "swap" ? qsTr("Обмен отправлен") : form.bare === "revoke" ? qsTr("Отзыв отправлен") : qsTr("Перевод отправлен"); color: Theme.text; font.pixelSize: Theme.fontTitle; font.weight: Font.DemiBold }
         Rectangle {
             width: parent.width
             height: txid.implicitHeight + 28
@@ -688,6 +821,8 @@ Item {
         wrapMode: Text.Wrap
         text: form.bare === "swap" ? qsTr("Обмен покажет и подпишет Keywarden: сверьте в его окне, что отдаёте, что получите и куда.")
             : form.bare === "stake" ? qsTr("Операцию покажет и подпишет Keywarden: сверьте её в его окне.")
+            : form.bare === "revoke" ? qsTr("Отзыв покажет и подпишет Keywarden: сверьте в его окне токен и контракт.")
+            : form.bare === "child" ? qsTr("Ускорение забирает пришедшие монеты на тот же адрес и доплачивает комиссию за оба перевода.")
             : qsTr("Замена тратит те же монеты, что и прежний перевод, и платит комиссию следующего блока.")
         color: Theme.muted
         font.pixelSize: Theme.fontLabel
@@ -712,10 +847,13 @@ Item {
         WideButton {
             id: confirm
             width: parent.width
-            enabled: form.step === "done" || form.step === "auth" ? true : form.step === "edit" && form.planned
+            enabled: form.step === "done" || form.step === "auth" ? true
+                : form.step === "export" ? signed.text.trim().length > 0
+                : form.step === "edit" && form.planned
             opacity: enabled ? 1 : 0.5
             text: form.step === "done" ? qsTr("Готово")
                 : form.step === "auth" ? qsTr("Подтвердить")
+                : form.step === "export" ? qsTr("Отправить подписанный")
                 : form.step === "busy" ? (form.sending.stage || qsTr("Собираю перевод"))
                 : form.preparing ? qsTr("Спрашиваем сеть…")
                 : qsTr("Продолжить")
@@ -728,6 +866,8 @@ Item {
                         // введённое в поле не остаётся: служба своё уже получила
                         secret.clear()
                     }
+                } else if (form.step === "export") {
+                    wallet.submitSigned(signed.text)
                 } else if (form.step === "edit" && form.planned) {
                     wallet.submitSend(form.draft())
                 }
@@ -738,7 +878,8 @@ Item {
             width: parent.width
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.Wrap
-            text: qsTr("Дальше Keywarden покажет адрес и сумму в своём окне и попросит подтвердить подпись.")
+            text: form.network.watch === true ? qsTr("Дальше Keywarden соберёт PSBT для подписи в другом кошельке.")
+                : qsTr("Дальше Keywarden покажет адрес и сумму в своём окне и попросит подтвердить подпись.")
             color: Theme.faint
             font.pixelSize: Theme.fontSmall
         }

@@ -126,6 +126,26 @@ fn sign_raw(raw: &[u8], from: &[u8; 21], secret: &[u8; 32]) -> Result<Vec<u8>, S
     Ok(tx)
 }
 
+/// Номер подписанной транзакции (hex): хеш её данных, первого поля сообщения.
+/// Нужен, когда узел ответил «такая уже есть» и свой номер не прислал.
+pub fn signed_id(signed: &[u8]) -> Option<String> {
+    let (&tag, mut rest) = signed.split_first()?;
+    if tag != 0x0a {
+        return None;
+    }
+    let mut len = 0u64;
+    for shift in (0..64).step_by(7) {
+        let (&b, tail) = rest.split_first()?;
+        rest = tail;
+        len |= u64::from(b & 0x7f) << shift;
+        if b & 0x80 == 0 {
+            break;
+        }
+    }
+    let raw = rest.get(..usize::try_from(len).ok()?)?;
+    Some(data_encoding::HEXLOWER.encode(&sha2::Sha256::digest(raw)))
+}
+
 impl Transfer {
     /// Данные транзакции (`raw_data`): именно их хеш подписывается.
     pub fn raw(&self) -> Vec<u8> {
@@ -832,6 +852,11 @@ mod tests {
         let raw = t.raw();
         assert_eq!(Transfer::parse(&raw).unwrap(), t);
         let tx = t.sign(&[3; 32]).unwrap();
+        // номер по подписанным байтам тот же, что по данным перевода
+        assert_eq!(
+            signed_id(&tx),
+            Some(data_encoding::HEXLOWER.encode(&t.id()))
+        );
         // данные, затем подпись из 65 байт
         assert_eq!(tx[tx.len() - 67..tx.len() - 65], [0x12, 65]);
         let sig = &tx[tx.len() - 65..];

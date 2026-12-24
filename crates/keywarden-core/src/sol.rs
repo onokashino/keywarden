@@ -466,6 +466,20 @@ impl TokenTransfer {
         if self.from == self.to {
             return Err(crate::tr!("получатель совпадает с отправителем").into());
         }
+        if self.to == self.mint {
+            return Err(crate::tr!(
+                "получатель это адрес самого токена: монеты туда уйдут безвозвратно"
+            )
+            .into());
+        }
+        // адрес вне кривой это не кошелёк, а счёт (например, чужой счёт токена): созданным
+        // для него счётом токена никто не смог бы распорядиться
+        if ed25519_dalek::VerifyingKey::from_bytes(&self.to).is_err() {
+            return Err(crate::tr!(
+                "получатель не кошелёк, а служебный счёт: укажите адрес кошелька"
+            )
+            .into());
+        }
         let source = token_account(&self.from, &self.mint)?;
         let dest = token_account(&self.to, &self.mint)?;
         let mut ixs = budget(self.priority);
@@ -562,6 +576,17 @@ pub fn address_of(secret: &[u8; 32]) -> [u8; 32] {
 }
 
 /// Адрес Solana: 32 байта в base58.
+/// Номер подписанной транзакции: её первая подпись в base58.
+/// Нужен, когда узел ответил «уже обработана» и свой номер не прислал.
+pub fn signed_id(signed: &[u8]) -> Option<String> {
+    // число подписей (compact-u16): у переводов кошелька она одна, это один байт
+    let count = *signed.first()?;
+    if count == 0 || count & 0x80 != 0 {
+        return None;
+    }
+    Some(bs58::encode(signed.get(1..65)?).into_string())
+}
+
 pub fn address_text(a: &[u8; 32]) -> String {
     bs58::encode(a).into_string()
 }
@@ -612,7 +637,10 @@ mod tests {
     fn token(key: &ed25519_dalek::SigningKey) -> TokenTransfer {
         TokenTransfer {
             from: *key.verifying_key().as_bytes(),
-            to: [7; 32],
+            // получатель это кошелёк: открытый ключ на кривой
+            to: *ed25519_dalek::SigningKey::from_bytes(&[7; 32])
+                .verifying_key()
+                .as_bytes(),
             mint: [8; 32],
             amount: 12_500_000,
             decimals: 6,
@@ -631,7 +659,13 @@ mod tests {
         let m = t.message().unwrap();
         assert_eq!(parse(&m).unwrap(), Action::Token(t.clone()));
         assert_eq!(t.priority.unwrap().fee().unwrap(), 800);
-        assert_eq!(t.sign(&[3; 32]).unwrap().len(), 1 + 64 + m.len());
+        let signed = t.sign(&[3; 32]).unwrap();
+        assert_eq!(signed.len(), 1 + 64 + m.len());
+        // номер транзакции это её подпись в base58
+        assert_eq!(
+            signed_id(&signed),
+            Some(bs58::encode(&signed[1..65]).into_string())
+        );
         assert!(t.sign(&[4; 32]).is_err());
         // без приоритета и перевод монеты с приоритетом
         let plain = TokenTransfer {
@@ -648,8 +682,22 @@ mod tests {
         };
         assert_eq!(parse(&sol.message()).unwrap(), Action::Sol(sol));
         // самому себе токен не переводится: счёт один и тот же
-        let own = TokenTransfer { to: t.from, ..t };
+        let own = TokenTransfer {
+            to: t.from,
+            ..t.clone()
+        };
         assert!(own.message().is_err());
+        // на адрес самого токена и на служебный счёт (вне кривой) не переводится
+        let to_mint = TokenTransfer {
+            to: t.mint,
+            ..t.clone()
+        };
+        assert!(to_mint.message().is_err());
+        let to_account = TokenTransfer {
+            to: token_account(&t.to, &t.mint).unwrap(),
+            ..t
+        };
+        assert!(to_account.message().is_err());
     }
 
     #[test]

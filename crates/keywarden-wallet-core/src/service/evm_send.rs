@@ -112,6 +112,11 @@ fn plan(
         });
     }
     let (token, have) = ready.tokens.get(draft.asset - 1).ok_or_else(short)?;
+    if to == evm::parse_address(token.contract)? {
+        return Err(
+            tr!("получатель это адрес самого токена: монеты туда уйдут безвозвратно").to_string(),
+        );
+    }
     let value = if draft.all {
         *have
     } else {
@@ -238,6 +243,8 @@ impl Service {
         Ok(json!({
             "sent": planned.amount,
             "fee": format!("{} {unit}", evm::units_text(planned.fee, 18)),
+            // у монеты сети комиссия и сумма в одних единицах: больше 5% стоит проверить
+            "fee_heavy": draft.asset == 0 && planned.fee.saturating_mul(20) > planned.tx.value,
         }))
     }
 
@@ -310,14 +317,18 @@ impl Service {
         let (_, config, scan) = self.evm_context(coin)?;
         let evm = self.evm_ready(coin)?;
         self.stage(coin, tr!("Отправляю в сеть").to_string());
-        let txid = chains::rpc(
+        let txid = match chains::rpc_once(
             &*self.0.tor,
             &evm.from,
             &scan.server,
             "eth_sendRawTransaction",
             json!([raw]),
-        )
-        .map(|v| v.as_str().unwrap_or_default().to_string())?;
+        ) {
+            Ok(v) => v.as_str().unwrap_or_default().to_string(),
+            // та же подписанная транзакция уже в сети (ответ на первую отправку потерялся)
+            Err(e) if e.contains("already known") => evm::signed_id(raw).ok_or(e)?,
+            Err(e) => return Err(e),
+        };
         {
             // запомнить номер отправленного перевода: по нему его можно будет ускорить
             let mut state = self.state();

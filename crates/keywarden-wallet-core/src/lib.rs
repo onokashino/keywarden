@@ -5,6 +5,7 @@
 
 pub mod acct_send;
 pub mod activity;
+pub mod approvals;
 pub mod btc;
 pub mod chains;
 pub mod config;

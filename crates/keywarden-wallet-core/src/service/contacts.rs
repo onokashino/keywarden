@@ -38,6 +38,84 @@ fn valid(coin: Coin, test: bool, address: &str) -> bool {
     }
 }
 
+/// Сколько первых знаков адреса задаёт его вид в сети, а не ключ: «0x», часть bech32 до
+/// разделителя с версией, у остальных первая буква.
+fn format_prefix(address: &str) -> usize {
+    if address.starts_with("0x") || address.starts_with("0X") {
+        return 2;
+    }
+    match address.find('1') {
+        Some(at @ 2..=4) if address[..at].bytes().all(|b| b.is_ascii_lowercase()) => at + 2,
+        _ => 1,
+    }
+}
+
+/// Известный адрес, похожий на `typed` началом и концом, но другой. Так подменяют
+/// получателя: присылают пустой перевод с адреса, подобранного под настоящий, и человек
+/// копирует его из истории. Начало и конец обычно и показывают кошельки.
+pub(super) fn lookalike<'a>(
+    typed: &str,
+    known: impl IntoIterator<Item = &'a str>,
+) -> Option<&'a str> {
+    let hex = typed.starts_with("0x") || typed.starts_with("0X");
+    let fold = |b: &u8| b.to_ascii_lowercase();
+    let skip = format_prefix(typed);
+    if typed.len() < 20 {
+        return None;
+    }
+    known.into_iter().find(|k| {
+        let same = if hex {
+            k.eq_ignore_ascii_case(typed)
+        } else {
+            *k == typed
+        };
+        if same || k.len() < 20 || format_prefix(k) != skip {
+            return false;
+        }
+        let (a, b) = (typed.as_bytes(), k.as_bytes());
+        let head = a[skip..]
+            .iter()
+            .zip(&b[skip..])
+            .take_while(|(x, y)| fold(x) == fold(y))
+            .count();
+        let tail = a
+            .iter()
+            .rev()
+            .zip(b.iter().rev())
+            .take_while(|(x, y)| fold(x) == fold(y))
+            .count();
+        (tail >= 4 && head >= 2) || (tail >= 3 && head >= 4)
+    })
+}
+
+/// Адреса, с которыми человек уже имел дело в этой сети: адресаты, свои адреса и те, с
+/// кем были операции. Вторая часть: имя адресата или метка своего адреса.
+fn known_addresses(state: &State, coin: Coin) -> Vec<(String, String)> {
+    let net = label_net(coin, state.config.testnet);
+    let mut known: Vec<(String, String)> = state
+        .contacts
+        .iter()
+        .filter(|c| c.net == net)
+        .map(|c| (c.address.clone(), c.name.clone()))
+        .collect();
+    if let Some(scan) = state.scans.get(&coin) {
+        for a in &scan.found.addresses {
+            let label = state
+                .labels
+                .get(&(net.clone(), a.address.clone()))
+                .cloned()
+                .unwrap_or_else(|| tr!("ваш адрес").to_string());
+            known.push((a.address.clone(), label));
+        }
+    }
+    for m in state.moves.get(&coin).into_iter().flatten() {
+        if !m.peer.is_empty() {
+            known.push((m.peer.clone(), String::new()));
+        }
+    }
+    known
+}
+
 /// Адресаты сети для окна. `typed`: адрес из поля «Кому»; по нему видно, чей он и можно
 /// ли его запомнить.
 fn contacts_json(contacts: &[Contact], coin: Coin, test: bool, typed: &str) -> Value {
@@ -51,6 +129,7 @@ fn contacts_json(contacts: &[Contact], coin: Coin, test: bool, typed: &str) -> V
             .collect::<Vec<_>>(),
         "known_contact": known,
         "can_save_contact": known.is_none() && valid(coin, test, typed),
+        "lookalike": null,
     })
 }
 
@@ -66,7 +145,35 @@ impl Service {
 
     pub(super) fn contacts(&self, coin: Coin, typed: &str) -> Value {
         let state = self.state();
-        contacts_json(&state.contacts, coin, state.config.testnet, typed)
+        let mut body = contacts_json(&state.contacts, coin, state.config.testnet, typed);
+        let known = known_addresses(&state, coin);
+        if let Some(like) = lookalike(typed, known.iter().map(|(a, _)| a.as_str())) {
+            let name = known.iter().find(|(a, _)| a == like).map(|(_, n)| n);
+            body["lookalike"] = json!({"address": like, "name": name});
+        }
+        body
+    }
+
+    /// Поступления с адреса, похожего на другой знакомый: скорее всего, это подброшенный
+    /// перевод для подмены адреса. Свои переводы и адресаты не помечаются: подбросить
+    /// можно только входящий.
+    pub(super) fn mark_lookalikes(&self, coin: Coin, moves: &mut Value) {
+        let state = self.state();
+        let known = known_addresses(&state, coin);
+        let net = label_net(coin, state.config.testnet);
+        for m in moves.as_array_mut().into_iter().flatten() {
+            let peer = m["peer"].as_str().unwrap_or_default();
+            let contact = state
+                .contacts
+                .iter()
+                .any(|c| c.net == net && c.address == peer);
+            if m["incoming"] == true
+                && !contact
+                && lookalike(peer, known.iter().map(|(a, _)| a.as_str())).is_some()
+            {
+                m["lookalike"] = json!(true);
+            }
+        }
     }
 
     /// Адресаты всех сетей: по ним ищет поиск окна.
@@ -145,6 +252,31 @@ mod tests {
     use super::*;
 
     const ETH: &str = "0xd8dA6BF26964aF9D7eEd9e03E53415D37aA96045";
+
+    #[test]
+    fn lookalike_addresses_are_caught_and_real_ones_pass() {
+        let real = "0x5290f3dab2592e5d1ae64a46e4a29df6a64b9ee7";
+        let fake = "0x5290aa11bb22cc33dd44ee55ff6600778899ee7";
+        let other = "0x1111f3dab2592e5d1ae64a46e4a29df6a64b0000";
+        assert_eq!(lookalike(fake, [real, other]), Some(real));
+        // тот же адрес в другом регистре: это он и есть
+        assert_eq!(
+            lookalike(&real.to_uppercase().replace("0X", "0x"), [real]),
+            None
+        );
+        assert_eq!(lookalike(other, [real]), None);
+        // TRON: первая буква у всех T, совпасть должны следующие и конец
+        let t1 = "TXYZabc1234567890abcdefghijkLmnoP9";
+        let t2 = "TXYZqqq0000000000000000000000mnoP9";
+        assert_eq!(lookalike(t2, [t1]), Some(t1));
+        assert_eq!(lookalike("TAbc", [t1]), None);
+        // bech32: «bc1q» общий у всех, похожесть считается после него
+        let b1 = "bc1qxy2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
+        let b2 = "bc1qab2kgdygjrsqtzq2n0yrf2493p83kkfjhx0wlh";
+        let b3 = "bc1qxyzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzx0wlh";
+        assert_eq!(lookalike(b2, [b1]), None);
+        assert_eq!(lookalike(b3, [b1]), Some(b1));
+    }
 
     #[test]
     fn contact_survives_the_trip_through_an_entry_field() {

@@ -171,7 +171,8 @@ pub fn plan_many(
         inputs.push(coin);
         let with_change = fee_for(inputs.len(), kind, &outputs(true), rate);
         let alone = fee_for(inputs.len(), kind, &outputs(false), rate);
-        if total >= need + with_change + dust {
+        let enough = |extra: u64| need.checked_add(extra).is_some_and(|n| total >= n);
+        if with_change.checked_add(dust).is_some_and(enough) {
             return Ok(Plan {
                 change: total - need - with_change,
                 inputs,
@@ -181,7 +182,7 @@ pub fn plan_many(
             });
         }
         // сдача вышла бы «пылью»: её остаток уходит в комиссию
-        if total >= need + alone {
+        if enough(alone) {
             return Ok(Plan {
                 fee: total - need,
                 inputs,
@@ -192,6 +193,27 @@ pub fn plan_many(
         }
     }
     Err(short())
+}
+
+/// Ключ счёта как xpub (tpub в тестовой сети). У ypub, zpub, Ltub и других видов ключ тот
+/// же, а префикс другой: он говорит только о виде адресов.
+fn standard_xpub(text: &str, test: bool) -> Result<Xpub, String> {
+    let text = text.trim();
+    if let Ok(x) = Xpub::from_str(text) {
+        return Ok(x);
+    }
+    let bad = || tr!("не похоже на xpub").to_string();
+    let mut raw = bitcoin::base58::decode_check(text).map_err(|_| bad())?;
+    if raw.len() != 78 {
+        return Err(bad());
+    }
+    let version: [u8; 4] = if test {
+        [0x04, 0x35, 0x87, 0xCF]
+    } else {
+        [0x04, 0x88, 0xB2, 0x1E]
+    };
+    raw[..4].copy_from_slice(&version);
+    Xpub::decode(&raw).map_err(|_| bad())
 }
 
 /// Открытое по счёту кошелька: из этого выводятся ключи адресов и пути для Keywarden.
@@ -213,10 +235,21 @@ impl Keys {
         test: bool,
     ) -> Result<Self, String> {
         let bad = |_| tr!("неожиданный ответ Keywarden").to_string();
+        let xpub = standard_xpub(xpub, test).map_err(|_| bad(()))?;
         Ok(Self {
-            xpub: Xpub::from_str(xpub).map_err(|_| bad(()))?,
-            fingerprint: Fingerprint::from_str(fingerprint).map_err(|_| bad(()))?,
-            account: DerivationPath::from_str(&format!("m/{path}")).map_err(|_| bad(()))?,
+            // у наблюдаемого ключа без происхождения корень неизвестен: пути в PSBT идут
+            // от самого ключа, так их понимают Sparrow и Electrum
+            fingerprint: if fingerprint.is_empty() {
+                xpub.fingerprint()
+            } else {
+                Fingerprint::from_str(fingerprint).map_err(|_| bad(()))?
+            },
+            account: if path.is_empty() {
+                DerivationPath::master()
+            } else {
+                DerivationPath::from_str(&format!("m/{path}")).map_err(|_| bad(()))?
+            },
+            xpub,
             kind,
             net: if test {
                 Network::Testnet
@@ -226,7 +259,11 @@ impl Keys {
         })
     }
 
-    fn key(&self, chain: u32, index: u32) -> Result<(CompressedPublicKey, DerivationPath), String> {
+    pub fn key(
+        &self,
+        chain: u32,
+        index: u32,
+    ) -> Result<(CompressedPublicKey, DerivationPath), String> {
         let secp = Secp256k1::verification_only();
         let steps = [
             ChildNumber::from_normal_idx(chain).map_err(|e| e.to_string())?,
@@ -346,8 +383,11 @@ pub fn build(
             .insert(key.0, (keys.fingerprint, path));
     }
     if plan.change > 0 {
+        // сдача идёт за получателем и остальными получателями: по пометке Keywarden узнаёт свой
+        // адрес, иначе показал бы его чужим
+        let at = 1 + plan.extra.iter().filter(|e| !e.0.is_op_return()).count();
         let (key, path) = keys.key(1, change_index)?;
-        psbt.outputs[1]
+        psbt.outputs[at]
             .bip32_derivation
             .insert(key.0, (keys.fingerprint, path));
     }
@@ -395,6 +435,10 @@ pub fn finalize(mut psbt: Psbt, kind: Script) -> Result<Transaction, String> {
 ///
 /// Сеть принимает замену, только если она платит больше прежней хотя бы на цену своей
 /// передачи. Прибавка берётся из сдачи: новых монет замена не добавляет.
+///
+/// `own`: транзакция отправлена этим кошельком (номер совпал с записанным при отправке).
+/// Иначе её выходы придумал сервер, и прежней комиссии по ним верить нельзя: сервер мог
+/// занизить выходы, и отмена отдала бы почти всё в комиссию.
 pub fn replacement(
     tx: &Transaction,
     previous: &HashMap<Txid, Transaction>,
@@ -402,7 +446,13 @@ pub fn replacement(
     rate: f64,
     cancel: Option<ScriptBuf>,
     dust: u64,
+    own: bool,
 ) -> Result<(Plan, ScriptBuf, u32), String> {
+    if !own && cancel.is_none() {
+        return Err(
+            tr!("этот перевод отправлен не из этого кошелька: его можно только отменить").into(),
+        );
+    }
     let mut inputs = vec![];
     for i in &tx.input {
         if !i.sequence.is_rbf() {
@@ -430,7 +480,12 @@ pub fn replacement(
         .checked_sub(paid)
         .ok_or(tr!("сервер отдал не ту транзакцию: перевод остановлен"))?;
     let vsize = tx.vsize() as u64;
-    let fee = ((vsize as f64 * rate).ceil() as u64).max(old_fee + vsize);
+    let by_rate = (vsize as f64 * rate).ceil() as u64;
+    let fee = if own {
+        by_rate.max(old_fee + vsize)
+    } else {
+        by_rate
+    };
     // сдача: выход на свой адрес сдачи; остальное получатели
     let change_at = tx.output.iter().position(|o| {
         places
@@ -475,6 +530,132 @@ pub fn replacement(
         change: if left < dust { 0 } else { left },
     };
     Ok((plan, to, change_index))
+}
+
+/// Ускорение поступающего перевода (CPFP): своя транзакция тратит его выходы на свой
+/// адрес и платит комиссию за обе. Майнеру выгодно взять их вместе, когда вместе они
+/// платят по `rate`. Ответ: план и адрес, на который вернутся монеты (тот же, куда пришли).
+///
+/// `parent` и `previous` сверены по номерам транзакций, поэтому суммы входов и выходов
+/// настоящие. Подписи (они в номер не входят) сервер может раздуть, чтобы перевод
+/// казался больше и ускорение платило лишнее: поэтому дороже половины поступившего оно
+/// не бывает. Выход только свой, и подделка перевода сервером денег не уводит:
+/// транзакция с несуществующим входом сетью просто не принимается.
+pub fn child(
+    parent: &Transaction,
+    previous: &HashMap<Txid, Transaction>,
+    places: &HashMap<Vec<u8>, (u32, u32)>,
+    kind: Script,
+    rate: f64,
+    dust: u64,
+) -> Result<(Plan, ScriptBuf), String> {
+    let txid = parent.compute_txid();
+    let inputs: Vec<Utxo> = parent
+        .output
+        .iter()
+        .enumerate()
+        .filter_map(|(vout, o)| {
+            let (chain, index) = *places.get(o.script_pubkey.as_bytes())?;
+            Some(Utxo {
+                txid,
+                vout: vout as u32,
+                value: o.value.to_sat(),
+                chain,
+                index,
+            })
+        })
+        .collect();
+    let first = inputs
+        .first()
+        .ok_or(tr!("в этом переводе нет монет на ваши адреса"))?;
+    let home = parent.output[first.vout as usize].script_pubkey.clone();
+    let bad = || tr!("сервер отдал не ту транзакцию: перевод остановлен").to_string();
+    let mut spent = 0u64;
+    for i in &parent.input {
+        let out = previous
+            .get(&i.previous_output.txid)
+            .filter(|p| p.compute_txid() == i.previous_output.txid)
+            .and_then(|p| p.output.get(i.previous_output.vout as usize))
+            .ok_or(tr!("сервер не отдал прошлую транзакцию монеты"))?;
+        spent = spent.checked_add(out.value.to_sat()).ok_or_else(bad)?;
+    }
+    let paid = parent
+        .output
+        .iter()
+        .try_fold(0u64, |sum, o| sum.checked_add(o.value.to_sat()))
+        .ok_or_else(bad)?;
+    let parent_fee = spent.checked_sub(paid).ok_or_else(bad)?;
+    let parent_vsize = parent.vsize() as u64;
+    // больше стандартного предела узлы транзакцию не передают: значит, её раздули
+    if parent_vsize > 100_000 {
+        return Err(bad());
+    }
+    if parent_fee as f64 >= parent_vsize as f64 * rate {
+        return Err(
+            tr!("перевод и так платит по ставке следующего блока: ускорять незачем").into(),
+        );
+    }
+    let own_vsize = fee_for(inputs.len(), kind, &[&home], 1.0);
+    let package = ((parent_vsize + own_vsize) as f64 * rate).ceil() as u64;
+    let fee = package
+        .saturating_sub(parent_fee)
+        .max((own_vsize as f64 * rate).ceil() as u64);
+    let total: u64 = inputs.iter().map(|u| u.value).sum();
+    if fee.saturating_mul(2) > total {
+        return Err(
+            tr!("ускорение стоило бы больше половины поступившего: лучше подождать").into(),
+        );
+    }
+    let amount = total - fee;
+    if amount < dust {
+        return Err(tr!("монет не хватает на комиссию ускорения").into());
+    }
+    let plan = Plan {
+        inputs,
+        amount,
+        extra: vec![],
+        fee,
+        change: 0,
+    };
+    Ok((plan, home))
+}
+
+/// Подписанный в другом кошельке перевод: PSBT в base64 (с подписями или уже собранный)
+/// либо готовая транзакция в hex.
+pub fn signed(text: &str, kind: Script) -> Result<Transaction, String> {
+    let text: String = text.split_whitespace().collect();
+    if let Ok(psbt) = Psbt::from_str(&text) {
+        let done = psbt
+            .inputs
+            .iter()
+            .all(|i| i.final_script_witness.is_some() || i.final_script_sig.is_some());
+        return if done {
+            // комиссию проверять незачем: перевод сверяется с собранным здесь
+            Ok(psbt.extract_tx_unchecked_fee_rate())
+        } else {
+            finalize(psbt, kind)
+        };
+    }
+    let raw = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(text.as_bytes())
+        .map_err(|_| tr!("не похоже на подписанный перевод: нужен PSBT или транзакция в hex"))?;
+    bitcoin::consensus::deserialize(&raw).map_err(|_| {
+        tr!("не похоже на подписанный перевод: нужен PSBT или транзакция в hex").into()
+    })
+}
+
+/// Тот же перевод: те же монеты в том же порядке и те же получатели с суммами. Подписи
+/// и номер транзакции (у старых адресов он меняется с подписью) не сравниваются.
+pub fn same_transfer(signed: &Transaction, built: &Transaction) -> bool {
+    signed.output == built.output
+        && signed.input.len() == built.input.len()
+        && signed
+            .input
+            .iter()
+            .zip(&built.input)
+            .all(|(a, b)| a.previous_output == b.previous_output && a.sequence == b.sequence)
+        && signed.lock_time == built.lock_time
+        && signed.version == built.version
 }
 
 /// Выход с пометкой обмена: данные без монет.
@@ -756,6 +937,21 @@ mod tests {
         assert_eq!(psbt.fee().unwrap(), Amount::from_sat(300));
         // без подписи транзакция не собирается
         assert!(finalize(psbt, Script::Segwit).is_err());
+
+        // второй получатель: сдача сдвигается на третий выход, и пометка идёт за ней
+        let many = Plan {
+            extra: vec![(k.script(0, 9).unwrap(), 50_000)],
+            change: 349_700,
+            ..p
+        };
+        let psbt = build(&many, &k, to(), 7, &previous).unwrap();
+        assert_eq!(psbt.unsigned_tx.output[2].value, Amount::from_sat(349_700));
+        assert!(
+            psbt.outputs[1].bip32_derivation.is_empty(),
+            "второй получатель не наш"
+        );
+        let (_, (_, change)) = psbt.outputs[2].bip32_derivation.iter().next().unwrap();
+        assert_eq!(change.to_string(), "84'/0'/0'/1/7");
     }
 
     #[test]
@@ -869,26 +1065,170 @@ mod tests {
         ]);
         // ускорение: получатель и сумма те же, прибавка из сдачи, адрес сдачи прежний
         let (fast, to_script, change_index) =
-            replacement(&stuck, &previous, &places, 20.0, None, 546).unwrap();
+            replacement(&stuck, &previous, &places, 20.0, None, 546, true).unwrap();
         assert_eq!((to_script, change_index), (to(), 7));
         assert_eq!(fast.amount, 100_000);
         assert!(fast.fee > 300 + stuck.vsize() as u64);
         assert_eq!(fast.amount + fast.fee + fast.change, 500_000);
         assert_eq!(fast.inputs, vec![utxo]);
         // ставка ниже прежней всё равно даёт прибавку, иначе сеть замену не примет
-        let (slow, ..) = replacement(&stuck, &previous, &places, 0.1, None, 546).unwrap();
+        let (slow, ..) = replacement(&stuck, &previous, &places, 0.1, None, 546, true).unwrap();
         assert_eq!(slow.fee, 300 + stuck.vsize() as u64);
         // отмена: всё, кроме комиссии, возвращается на свой адрес
         let home = k.script(1, 7).unwrap();
-        let (back, to_script, _) =
-            replacement(&stuck, &previous, &places, 20.0, Some(home.clone()), 546).unwrap();
+        let (back, to_script, _) = replacement(
+            &stuck,
+            &previous,
+            &places,
+            20.0,
+            Some(home.clone()),
+            546,
+            true,
+        )
+        .unwrap();
         assert_eq!(to_script, home);
         assert_eq!((back.amount + back.fee, back.change), (500_000, 0));
         // сдачи не хватает на такую комиссию
-        assert!(replacement(&stuck, &previous, &places, 5000.0, None, 546).is_err());
+        assert!(replacement(&stuck, &previous, &places, 5000.0, None, 546, true).is_err());
         // чужая монета во входах: не наш перевод
         let foreign = HashMap::from([(k.script(1, 7).unwrap().to_bytes(), (1, 7))]);
-        assert!(replacement(&stuck, &previous, &foreign, 20.0, None, 546).is_err());
+        assert!(replacement(&stuck, &previous, &foreign, 20.0, None, 546, true).is_err());
+        // перевод не из этого кошелька: ускорить нельзя, а отмена платит только по ставке,
+        // не веря прежней комиссии, которую посчитал бы по выходам от сервера
+        assert!(replacement(&stuck, &previous, &places, 20.0, None, 546, false).is_err());
+        let (back, ..) = replacement(
+            &stuck,
+            &previous,
+            &places,
+            2.0,
+            Some(home.clone()),
+            546,
+            false,
+        )
+        .unwrap();
+        assert_eq!(back.fee, (stuck.vsize() as f64 * 2.0).ceil() as u64);
+    }
+
+    #[test]
+    fn signed_elsewhere_is_accepted_only_for_the_same_transfer() {
+        use super::{same_transfer, signed};
+        let k = keys();
+        let prev = funding(&k, 3, 500_000);
+        let utxo = Utxo {
+            txid: prev.compute_txid(),
+            vout: 0,
+            value: 500_000,
+            chain: 0,
+            index: 3,
+        };
+        let p = Plan {
+            inputs: vec![utxo.clone()],
+            amount: 100_000,
+            extra: vec![],
+            fee: 300,
+            change: 399_700,
+        };
+        let previous = HashMap::from([(utxo.txid, prev)]);
+        let psbt = build(&p, &k, to(), 7, &previous).unwrap();
+        let built = psbt.unsigned_tx.clone();
+        // без подписей собрать нельзя
+        assert!(signed(&psbt.to_string(), Script::Segwit).is_err());
+        // готовая транзакция в hex принимается, переносы строк не мешают
+        let hex = bitcoin::consensus::encode::serialize_hex(&built);
+        let back = signed(&format!("{}\n{}", &hex[..20], &hex[20..]), Script::Segwit).unwrap();
+        assert!(same_transfer(&back, &built));
+        // получатель подменён: не тот перевод
+        let mut other = built.clone();
+        other.output[0].script_pubkey = k.script(0, 9).unwrap();
+        assert!(!same_transfer(&other, &built));
+        assert!(signed("не перевод", Script::Segwit).is_err());
+    }
+
+    #[test]
+    fn watched_zpub_without_origin_gets_its_own_fingerprint() {
+        let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let k = Keys::new(zpub, "", "", Script::Segwit, false).unwrap();
+        assert_eq!(k.fingerprint, k.xpub.fingerprint());
+        let (_, path) = k.key(0, 5).unwrap();
+        assert_eq!(path.to_string(), "0/5");
+        // первый адрес приёма совпадает с тем, что считает ядро по тому же zpub
+        let core = keywarden_core::wallet_derive::parse_xpub(zpub).unwrap();
+        let want = core
+            .address_on(Coin::Btc, Script::Segwit, 0, 0, false)
+            .unwrap();
+        let got =
+            bitcoin::Address::from_script(&k.script(0, 0).unwrap(), bitcoin::Network::Bitcoin)
+                .unwrap()
+                .to_string();
+        assert_eq!(got, want);
+        // с происхождением путь полный, от корня
+        let k = Keys::new(zpub, "73c5da0a", "84'/0'/0'", Script::Segwit, false).unwrap();
+        assert_eq!(k.key(1, 2).unwrap().1.to_string(), "84'/0'/0'/1/2");
+    }
+
+    #[test]
+    fn incoming_transfer_is_sped_up_by_its_child() {
+        use super::child;
+        use bitcoin::absolute::LockTime;
+        use bitcoin::transaction::Version;
+        use bitcoin::{OutPoint, Sequence, TxIn, Witness};
+        let k = keys();
+        // чужой кошелёк платит нам 200 000 из своих 300 000 и даёт 100 сат комиссии
+        let theirs = funding(&k, 90, 300_000);
+        let parent = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: OutPoint {
+                    txid: theirs.compute_txid(),
+                    vout: 0,
+                },
+                script_sig: ScriptBuf::new(),
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+                witness: Witness::new(),
+            }],
+            output: vec![
+                TxOut {
+                    value: Amount::from_sat(200_000),
+                    script_pubkey: k.script(0, 4).unwrap(),
+                },
+                TxOut {
+                    value: Amount::from_sat(99_900),
+                    script_pubkey: to(),
+                },
+            ],
+        };
+        let previous = HashMap::from([(theirs.compute_txid(), theirs.clone())]);
+        let places = HashMap::from([(k.script(0, 4).unwrap().to_bytes(), (0, 4))]);
+        let (plan, home) = child(&parent, &previous, &places, Script::Segwit, 10.0, 546).unwrap();
+        // тратится только свой выход, и монеты возвращаются туда же
+        assert_eq!(home, k.script(0, 4).unwrap());
+        assert_eq!((plan.inputs.len(), plan.inputs[0].vout), (1, 0));
+        assert_eq!(plan.amount + plan.fee, 200_000);
+        // вместе с родителем выходит не меньше 10 сат за байт
+        let own = 11 + 68 + 9 + home.len() as u64;
+        assert!((100 + plan.fee) as f64 >= (parent.vsize() as u64 + own) as f64 * 10.0);
+        // родитель уже платит больше ставки: ускорять незачем
+        assert!(child(&parent, &previous, &places, Script::Segwit, 0.1, 546).is_err());
+        // ускорение дороже половины поступившего не собирается
+        assert!(child(&parent, &previous, &places, Script::Segwit, 2000.0, 546).is_err());
+        // своих выходов нет
+        assert!(
+            child(
+                &parent,
+                &previous,
+                &HashMap::new(),
+                Script::Segwit,
+                10.0,
+                546
+            )
+            .is_err()
+        );
+        // прошлая транзакция подменена: суммам верить нельзя
+        let mut forged = theirs.clone();
+        forged.output[0].value = Amount::from_sat(900_000);
+        let lying = HashMap::from([(theirs.compute_txid(), forged)]);
+        assert!(child(&parent, &lying, &places, Script::Segwit, 10.0, 546).is_err());
     }
 
     #[test]

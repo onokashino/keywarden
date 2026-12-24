@@ -119,8 +119,12 @@ fn swap_tokens(coin: Coin, config: &Config) -> Vec<Token> {
         .get(&chains::server_key(coin, false))
         .cloned()
         .unwrap_or_default();
+    tokens_with(coin, &saved)
+}
+
+fn tokens_with(coin: Coin, saved: &[tokens::Saved]) -> Vec<Token> {
     if coin == Coin::Tron {
-        return tokens::tron_list(false, &saved)
+        return tokens::tron_list(false, saved)
             .into_iter()
             .map(|t| Token {
                 symbol: t.symbol,
@@ -132,7 +136,74 @@ fn swap_tokens(coin: Coin, config: &Config) -> Vec<Token> {
     if dex_router(coin).is_none() {
         return vec![];
     }
-    tokens::evm_list(evm::chain_id(coin == Coin::Bnb, false), &saved)
+    tokens::evm_list(evm::chain_id(coin == Coin::Bnb, false), saved)
+}
+
+/// Цена одной целой единицы того, что меняется. Из токенов оцениваются только известные
+/// кошельку USDT и USDC: добавленный человеком токен с тем же названием может быть любым.
+fn unit_price(coin: Coin, list: &[Token], asset: Asset, prices: &Prices) -> Option<f64> {
+    match asset {
+        Asset::There(to) => prices.coins.get(&to).copied(),
+        Asset::Here(0) => prices.coins.get(&coin).copied(),
+        Asset::Here(at) => {
+            let token = list.get(at - 1)?;
+            let known = tokens_with(coin, &[]).iter().any(|t| {
+                t.contract.eq_ignore_ascii_case(token.contract) && t.symbol == token.symbol
+            });
+            prices.stables.get(token.symbol).copied().filter(|_| known)
+        }
+    }
+}
+
+/// Цены для сверки обмена с рынком.
+struct Prices<'a> {
+    fiat: &'a str,
+    coins: &'a Rates,
+    stables: &'a crate::rates::Stables,
+}
+
+/// На сколько процентов оценка хуже рынка, после которых окно предупреждает.
+const MARKET_WARN: f64 = 5.0;
+
+/// Сверка оценки с рыночным курсом: сколько стоит отданное и полученное. В разнице
+/// сидят и комиссии сетей, поэтому мелкий обмен между сетями почти всегда «дороже рынка».
+fn market_json(asked: &Asked, list: &[Token], prices: &Prices) -> Value {
+    let (give_decimals, get_decimals) = (
+        swap_asset(asked.coin, list, asked.give).1,
+        match asked.get {
+            Asset::Here(at) => swap_asset(asked.coin, list, at).1,
+            Asset::There(_) => 8,
+        },
+    );
+    let (give, get) = match &asked.quoted {
+        Quoted::Dex(q, _) => (q.amount_in, q.out),
+        Quoted::Thor(amount, q) => (u128::from(*amount), u128::from(q.expected)),
+    };
+    let give_decimals = if matches!(asked.quoted, Quoted::Thor(..)) {
+        8
+    } else {
+        give_decimals
+    };
+    let (Some(give_price), Some(get_price)) = (
+        unit_price(asked.coin, list, Asset::Here(asked.give), prices),
+        unit_price(asked.coin, list, asked.get, prices),
+    ) else {
+        return Value::Null;
+    };
+    let value =
+        |units: u128, decimals: u32, price: f64| units as f64 / 10f64.powi(decimals as i32) * price;
+    let given = value(give, give_decimals, give_price);
+    let got = value(get, get_decimals, get_price);
+    if given <= 0.0 {
+        return Value::Null;
+    }
+    let loss = (1.0 - got / given) * 100.0;
+    json!({
+        "given": crate::rates::text(give, give_decimals, give_price, prices.fiat),
+        "got": crate::rates::text(get, get_decimals, get_price, prices.fiat),
+        "loss": format!("{:.1}%", loss.max(0.0)),
+        "warn": loss >= MARKET_WARN,
+    })
 }
 
 /// Название, число знаков и контракт: 0 это монета сети.
@@ -419,7 +490,12 @@ impl Service {
     pub(super) fn swap_quote(&self, coin: Coin, request: &Value) -> Result<Value, String> {
         let form = form(request)?;
         let own = self.swap_own(coin, form.get, form.dest_more);
-        self.state().swap = None;
+        let mine = {
+            let mut state = self.state();
+            state.swap = None;
+            state.swap_asked += 1;
+            state.swap_asked
+        };
         if form.amount.is_empty() || (form.dest_other && form.dest.is_empty()) {
             return Ok(json!({"own": own}));
         }
@@ -429,8 +505,23 @@ impl Service {
         let mut body = match quoted {
             Ok(asked) => {
                 let have8 = self.swap_have8(coin, asked.give);
-                let body = quote_json(&asked, &list, chrono::Utc::now().timestamp(), have8);
-                self.state().swap = Some(asked);
+                let mut body = quote_json(&asked, &list, chrono::Utc::now().timestamp(), have8);
+                {
+                    let state = self.state();
+                    if let Some((fiat, coins)) = &state.rates {
+                        let prices = Prices {
+                            fiat,
+                            coins,
+                            stables: &state.stables,
+                        };
+                        body["market"] = market_json(&asked, &list, &prices);
+                    }
+                }
+                // пока шёл ответ, человек поправил сумму: эту оценку уже никто не видит
+                let mut state = self.state();
+                if state.swap_asked == mine {
+                    state.swap = Some(asked);
+                }
                 body
             }
             Err(e) => json!({"error": e}),
@@ -596,6 +687,8 @@ impl Service {
                     return Err(tr!("Оценка устарела: спросите курс заново").to_string());
                 }
                 let memo = swap::memo(to, &asked.dest, &q, asked.bps);
+                // у EVM срок записан в самой транзакции; у остальных его проверит send_auth
+                self.state().swap_until = Some((coin, q.expiry));
                 match family(coin) {
                     Family::Coins => self.send_swap(coin, &q.inbound, amount, &memo.text()),
                     Family::Evm => {
@@ -614,7 +707,7 @@ impl Service {
     }
 
     /// Вызов контракта обмена в TRON: хватит ли TRX на выполнение, потолок комиссии, подпись.
-    fn tron_call(
+    pub(super) fn tron_call(
         &self,
         coin: Coin,
         from: &str,
@@ -786,6 +879,53 @@ mod tests {
         assert!(can_swap(Coin::Btc) && can_swap(Coin::Tron) && can_swap(Coin::Eth));
         assert!(!can_swap(Coin::Sol));
         assert!(swaps_here(Coin::Bnb) && !swaps_here(Coin::Doge));
+    }
+
+    #[test]
+    fn quote_is_compared_with_the_market() {
+        // 1 ETH за 0.025 BTC: при ETH 2500 и BTC 100000 это ровно рынок
+        let mut asked = Asked {
+            coin: Coin::Eth,
+            give: 0,
+            get: Asset::There(Coin::Btc),
+            dest: BTC.into(),
+            bps: 300,
+            quoted: Quoted::Thor(100_000_000, thor(1_000)),
+            routes: vec![],
+        };
+        let coins = HashMap::from([(Coin::Eth, 2500.0), (Coin::Btc, 100_000.0)]);
+        let stables = HashMap::new();
+        let prices = Prices {
+            fiat: "usd",
+            coins: &coins,
+            stables: &stables,
+        };
+        let fair = market_json(&asked, &[], &prices);
+        assert_eq!(
+            (fair["loss"].as_str(), fair["warn"].as_bool()),
+            (Some("0.0%"), Some(false))
+        );
+        // при BTC 120000 те же 0.025 BTC стоят дороже: обмен выгоднее рынка, не тревожим
+        let dear = HashMap::from([(Coin::Eth, 2500.0), (Coin::Btc, 120_000.0)]);
+        let prices_dear = Prices {
+            coins: &dear,
+            ..prices
+        };
+        assert_eq!(market_json(&asked, &[], &prices_dear)["warn"], false);
+        // а при ETH 3000 за тот же эфир дают на 16.7% меньше рынка
+        let cheap = HashMap::from([(Coin::Eth, 3000.0), (Coin::Btc, 100_000.0)]);
+        let prices_cheap = Prices {
+            coins: &cheap,
+            ..prices
+        };
+        let bad = market_json(&asked, &[], &prices_cheap);
+        assert_eq!(
+            (bad["loss"].as_str(), bad["warn"].as_bool()),
+            (Some("16.7%"), Some(true))
+        );
+        // цены одной из сторон нет: сверять не с чем
+        asked.get = Asset::There(Coin::Sol);
+        assert!(market_json(&asked, &[], &prices).is_null());
     }
 
     #[test]

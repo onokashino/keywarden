@@ -91,6 +91,17 @@ pub fn token_by_contract(chain: u64, contract: &[u8; 20]) -> Option<Token> {
     tokens(chain).iter().copied().find(|t| t.contract == hex)
 }
 
+/// Номер подписанной транзакции (0x…): keccak её байт.
+pub fn signed_id(raw_hex: &str) -> Option<String> {
+    let bytes = data_encoding::HEXLOWER_PERMISSIVE
+        .decode(raw_hex.trim_start_matches("0x").as_bytes())
+        .ok()?;
+    Some(format!(
+        "0x{}",
+        data_encoding::HEXLOWER.encode(&keccak(&bytes))
+    ))
+}
+
 fn keccak(data: &[u8]) -> [u8; 32] {
     sha3::Keccak256::digest(data).into()
 }
@@ -286,6 +297,24 @@ impl Tx {
     }
 
     /// Подписать и собрать готовую к отправке транзакцию.
+    /// Хеш подписанной транзакции по её полям и подписи (как их отдаёт
+    /// `eth_getTransactionByHash`): так кошелёк проверяет, что сервер вернул именно ту
+    /// транзакцию, которую он отправлял, а не подменил получателя или данные.
+    pub fn signed_hash(&self, v: u128, r: &[u8], s: &[u8]) -> [u8; 32] {
+        let strip = |b: &[u8]| b[b.iter().position(|x| *x != 0).unwrap_or(b.len())..].to_vec();
+        keccak(&rlp_list(&[
+            rlp_uint(u128::from(self.nonce)),
+            rlp_uint(self.gas_price),
+            rlp_uint(u128::from(self.gas)),
+            rlp_bytes(&self.to),
+            rlp_uint(self.value),
+            rlp_bytes(&self.data),
+            rlp_uint(v),
+            rlp_bytes(&strip(r)),
+            rlp_bytes(&strip(s)),
+        ]))
+    }
+
     pub fn sign(&self, secret: &[u8; 32]) -> Result<Vec<u8>, String> {
         let key = k256::ecdsa::SigningKey::from_slice(secret)
             .map_err(|_| crate::tr!("неверный приватный ключ").to_string())?;
@@ -411,6 +440,13 @@ mod tests {
         let items = rlp_items(&raw).unwrap();
         let v = uint(items[6]).unwrap();
         assert!(v == 37 || v == 38);
+        // хеш по полям и подписи (как их отдаёт сервер) совпадает с хешем отправленных байт
+        assert_eq!(tx.signed_hash(v, items[7], items[8]), keccak(&raw));
+        let swapped = Tx {
+            to: [0x11; 20],
+            ..tx.clone()
+        };
+        assert_ne!(swapped.signed_hash(v, items[7], items[8]), keccak(&raw));
         let mut sig = [0u8; 64];
         sig[32 - items[7].len()..32].copy_from_slice(items[7]);
         sig[64 - items[8].len()..].copy_from_slice(items[8]);

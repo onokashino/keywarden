@@ -11,6 +11,17 @@ use keywarden_core::ipc::KeySpec;
 use keywarden_core::secret::Secret;
 use std::collections::BTreeSet;
 
+/// Сколько последних своих переводов кошелёк помнит в каждой сети.
+const SENT_KEPT: usize = 20;
+
+/// Самый длинный PSBT (base64), который ещё показывается QR-кодом.
+const QR_MAX: usize = 1500;
+
+/// Ключ списка своих переводов: сеть и кошелёк.
+pub(super) fn sent_key(coin: Coin, test: bool, wallet: &str) -> String {
+    format!("{}:{wallet}", chains::server_key(coin, test))
+}
+
 /// Перевод, как его описало окно.
 pub(super) struct Draft {
     /// получатели: адрес и сумма текстом, как их ввёл человек; первый получает «всё»
@@ -246,6 +257,8 @@ impl Service {
             "inputs": plan.inputs.len(),
             // больше одного: блокчейн навсегда свяжет эти адреса между собой
             "linked": send::linked(&plan.inputs),
+            // комиссия больше 5% суммы: стоит проверить скорость, прежде чем подтверждать
+            "fee_heavy": plan.fee.saturating_mul(20) > sent,
         }))
     }
 
@@ -262,9 +275,47 @@ impl Service {
         self.send_sign(coin, psbt)
     }
 
+    /// Перевод наблюдаемого кошелька: PSBT для подписи в аппаратном кошельке или Sparrow.
+    /// Запоминается, какой именно перевод отдан: принят будет только он же с подписями.
+    fn export(&self, coin: Coin, psbt: bitcoin::Psbt) -> Value {
+        self.state().exported.insert(coin, psbt.unsigned_tx.clone());
+        let text = psbt.to_string();
+        json!({
+            "export": text,
+            // большой PSBT плотным QR камера не прочтёт: тогда только файл
+            "qr": text.len() <= QR_MAX,
+        })
+    }
+
+    /// Подписанный в другом кошельке перевод: PSBT (base64) или готовая транзакция (hex).
+    /// Отправляется, только если это тот же перевод, что был отдан на подпись.
+    pub(super) fn send_signed(&self, coin: Coin, text: &str) -> Result<Value, String> {
+        let exported = self
+            .state()
+            .exported
+            .get(&coin)
+            .cloned()
+            .ok_or_else(|| tr!("сначала соберите перевод для подписи").to_string())?;
+        let (_, config, scan) = self.send_context(coin)?;
+        let keys = self.send_keys(&scan, config.testnet)?;
+        let tx = send::signed(text, keys.kind)?;
+        if !send::same_transfer(&tx, &exported) {
+            return Err(tr!("это не тот перевод, что был отдан на подпись").to_string());
+        }
+        self.state().exported.remove(&coin);
+        self.broadcast(coin, tx)
+    }
+
     /// Попросить Keywarden подписать: он покажет своё окно с получателем, суммой и комиссией.
     fn send_sign(&self, coin: Coin, psbt: String) -> Result<Value, String> {
-        let (wallet, config, _) = self.send_context(coin)?;
+        let (wallet, config, scan) = self.send_context(coin)?;
+        // ключей у Keywarden нет: перевод уходит на подпись в другой кошелёк
+        if scan.watch {
+            let psbt = psbt
+                .parse()
+                .map_err(|_| tr!("неожиданный ответ Keywarden").to_string())?;
+            return Ok(self.export(coin, psbt));
+        }
         self.stage(
             coin,
             tr!("Подтвердите перевод в окне Keywarden").to_string(),
@@ -303,6 +354,16 @@ impl Service {
             .get(&coin)
             .cloned()
             .ok_or_else(|| tr!("нет перевода, который ждёт подтверждения").to_string())?;
+        // обмен ждал PIN дольше, чем действует оценка: хранилище THORChain могло смениться
+        let until = self.state().swap_until.filter(|(c, _)| *c == coin);
+        if let Some((_, until)) = until
+            && chrono::Utc::now().timestamp() >= until
+        {
+            let mut state = self.state();
+            state.pending.remove(&coin);
+            state.swap_until = None;
+            return Err(tr!("Оценка устарела: спросите курс заново").to_string());
+        }
         let request = if self.pin_set() {
             Request::Elevate {
                 pin: Some(secret),
@@ -379,12 +440,19 @@ impl Service {
         if !can_replace(coin) {
             return Err(tr!("в этой сети узлы замену перевода не передают").to_string());
         }
-        let (_, config, scan) = self.send_context(coin)?;
+        let (wallet, config, scan) = self.send_context(coin)?;
         let keys = self.send_keys(&scan, config.testnet)?;
         let (net, server) = (&*self.0.tor, &scan.server);
-        self.stage(coin, tr!("Собираю замену перевода").to_string());
         let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
         let id: bitcoin::Txid = txid.parse().map_err(|_| bad())?;
+        // получателей замена берёт из самой транзакции, а её отдаёт сервер. Номер своего
+        // перевода кошелёк посчитал сам при отправке, и транзакция с тем же номером не может
+        // иметь других получателей. Чужой перевод можно только вернуть себе
+        let own = config
+            .sent
+            .get(&sent_key(coin, config.testnet, &wallet))
+            .is_some_and(|list| list.iter().any(|t| *t == id.to_string()));
+        self.stage(coin, tr!("Собираю замену перевода").to_string());
         let stuck = btc::transactions(net, server, vec![id])?
             .remove(&id)
             .filter(|t| t.compute_txid() == id)
@@ -413,23 +481,99 @@ impl Service {
             return Err(bad());
         }
         let rate = btc::rates(net, server)[2];
-        let (plan, to, change_index) =
-            send::replacement(&stuck, &previous, &places, rate, home, send::dust(coin))?;
+        let (plan, to, change_index) = send::replacement(
+            &stuck,
+            &previous,
+            &places,
+            rate,
+            home,
+            send::dust(coin),
+            own,
+        )?;
         let psbt = send::build(&plan, &keys, to, change_index, &previous)?.to_string();
         self.send_sign(coin, psbt)
+    }
+
+    /// Ускорить поступающий перевод (CPFP): своя транзакция забирает пришедшие монеты на
+    /// тот же адрес и доплачивает комиссию за обе. Подписывает Keywarden, как обычно.
+    pub(super) fn send_child(&self, coin: Coin, txid: &str) -> Result<Value, String> {
+        if !can_replace(coin) {
+            return Err(tr!("в этой сети узлы такое ускорение не передают").to_string());
+        }
+        let (_, config, scan) = self.send_context(coin)?;
+        let keys = self.send_keys(&scan, config.testnet)?;
+        let (net, server) = (&*self.0.tor, &scan.server);
+        self.stage(coin, tr!("Собираю ускорение перевода").to_string());
+        let bad = || tr!("сервер ответил не так, как ожидалось").to_string();
+        let id: bitcoin::Txid = txid.parse().map_err(|_| bad())?;
+        let parent = btc::transactions(net, server, vec![id])?
+            .remove(&id)
+            .filter(|t| t.compute_txid() == id)
+            .ok_or_else(bad)?;
+        let previous = btc::transactions(
+            net,
+            server,
+            parent
+                .input
+                .iter()
+                .map(|i| i.previous_output.txid)
+                .collect(),
+        )?;
+        let mut places = HashMap::new();
+        for a in &scan.found.addresses {
+            places.insert(
+                keys.script(a.chain, a.index)?.to_bytes(),
+                (a.chain, a.index),
+            );
+        }
+        let rate = btc::rates(net, server)[2];
+        let (plan, home) = send::child(
+            &parent,
+            &previous,
+            &places,
+            keys.kind,
+            rate,
+            send::dust(coin),
+        )?;
+        let back = (plan.inputs[0].chain, plan.inputs[0].index);
+        let mut psbt = send::build(&plan, &keys, home, 0, &HashMap::from([(id, parent)]))?;
+        // выход свой: с путём ключа Keywarden покажет его как перевод самому себе
+        let (key, path) = keys.key(back.0, back.1)?;
+        psbt.outputs[0]
+            .bip32_derivation
+            .insert(key.0, (keys.fingerprint, path));
+        self.send_sign(coin, psbt.to_string())
     }
 
     fn send_broadcast(&self, coin: Coin, psbt: &str) -> Result<Value, String> {
         let (_, config, scan) = self.send_context(coin)?;
         let keys = self.send_keys(&scan, config.testnet)?;
-        self.stage(coin, tr!("Отправляю в сеть").to_string());
         let psbt = psbt
             .parse()
             .map_err(|_| tr!("неожиданный ответ Keywarden").to_string())?;
         let tx = send::finalize(psbt, keys.kind)?;
+        self.broadcast(coin, tx)
+    }
+
+    /// Отправить подписанную транзакцию и запомнить её номер как свой.
+    fn broadcast(&self, coin: Coin, tx: bitcoin::Transaction) -> Result<Value, String> {
+        let (wallet, config, scan) = self.send_context(coin)?;
+        self.stage(coin, tr!("Отправляю в сеть").to_string());
         let txid = btc::broadcast(&*self.0.tor, &scan.server, &tx)?.to_string();
+        let mut state = self.state();
+        // свои переводы помним: ускорять можно только их (сервер может показать чужой
+        // перевод под видом нашего, и замена отправила бы деньги на его адрес)
+        let list = state
+            .config
+            .sent
+            .entry(sent_key(coin, config.testnet, &wallet))
+            .or_default();
+        list.insert(0, txid.clone());
+        list.truncate(SENT_KEPT);
+        state.config.save();
         // монеты потрачены: прежний список для следующего перевода уже не годится
-        self.state().prepared.remove(&coin);
+        state.prepared.remove(&coin);
+        drop(state);
         self.refresh(Some(coin));
         Ok(json!({"txid": txid}))
     }

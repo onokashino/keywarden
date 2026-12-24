@@ -57,11 +57,12 @@ pub fn route(
     }
 }
 
-fn word(v: u128) -> String {
+/// Слово ABI в hex для eth_call (общие с sun.rs).
+pub(crate) fn word(v: u128) -> String {
     format!("{v:064x}")
 }
 
-fn address_word(a: &[u8; 20]) -> String {
+pub(crate) fn address_word(a: &[u8; 20]) -> String {
     format!("{:0>64}", data_encoding::HEXLOWER.encode(a))
 }
 
@@ -114,9 +115,21 @@ pub fn quote(
         Some(token) => {
             let owner = address_word(&evm::parse_address(from)?);
             // allowance(владелец, кому разрешено) и balanceOf(владелец)
-            let allowance = format!("0xdd62ed3e{owner}{}", address_word(&r.address));
+            let allowance = call(
+                &token,
+                format!("0xdd62ed3e{owner}{}", address_word(&r.address)),
+            )?;
+            // USDT в Ethereum не даёт сменить ненулевое разрешение на другое ненулевое:
+            // новое разрешение откатилось бы с непонятной ошибкой сети
+            let usdt = evm::parse_address("0xdac17f958d2ee523a2206206994597c13d831ec7")?;
+            if token == usdt && allowance > 0 && allowance < amount_in {
+                return Err(tr!(
+                    "Контракту обмена уже разрешена меньшая сумма: {amount} USDT. Обменяйте её, тогда можно будет разрешить новую",
+                    amount = evm::units_text(allowance, 6)
+                ));
+            }
             (
-                call(&token, allowance)? >= amount_in,
+                allowance >= amount_in,
                 call(&token, format!("0x70a08231{owner}"))?,
             )
         }

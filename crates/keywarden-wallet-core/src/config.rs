@@ -65,6 +65,8 @@ pub struct Config {
     /// «сеть:адрес» -> номера последних отправленных переводов (Ethereum, BNB): по ним
     /// находится застрявший перевод, чтобы его ускорить
     pub sent: BTreeMap<String, Vec<String>>,
+    /// сеть (как у серверов) -> контракты, разрешения которым человек попросил проверять
+    pub spenders: BTreeMap<String, Vec<String>>,
     /// с какой скорости начинает форма перевода: Bitcoin и родственные (0 сутки, 1 час,
     /// 2 следующий блок), Ethereum и BNB (0..2), приоритет Solana (0 без доплаты)
     pub send_speed: usize,
@@ -99,6 +101,7 @@ impl Default for Config {
             tokens: BTreeMap::new(),
             frozen: BTreeMap::new(),
             sent: BTreeMap::new(),
+            spenders: BTreeMap::new(),
             send_speed: 1,
             evm_speed: 1,
             sol_priority: 0,

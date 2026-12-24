@@ -308,23 +308,6 @@ fn keccak20(pubkey_uncompressed: &[u8]) -> [u8; 20] {
     h[12..].try_into().expect("20 байт")
 }
 
-/// Адрес Ethereum с контрольной суммой регистра (EIP-55).
-fn eip55(addr: &[u8; 20]) -> String {
-    use sha3::Digest as _;
-    let hex = data_encoding::HEXLOWER.encode(addr);
-    let h = sha3::Keccak256::digest(hex.as_bytes());
-    let mut out = String::from("0x");
-    for (i, c) in hex.chars().enumerate() {
-        let nib = (h[i / 2] >> (if i % 2 == 0 { 4 } else { 0 })) & 0xf;
-        out.push(if c.is_ascii_alphabetic() && nib >= 8 {
-            c.to_ascii_uppercase()
-        } else {
-            c
-        });
-    }
-    out
-}
-
 fn secp_address(coin: Coin, script: Script, secret: &[u8; 32]) -> Result<String, String> {
     let sk =
         k256::SecretKey::from_slice(secret).map_err(|_| crate::tr!("неверный приватный ключ"))?;
@@ -368,7 +351,9 @@ pub(crate) fn pubkey_address_on(
             }
         }
         Coin::Doge => base58check(&[if test { 0x71 } else { 0x1e }], &h()),
-        Coin::Eth | Coin::Bnb => eip55(&keccak20(pk.to_encoded_point(false).as_bytes())),
+        Coin::Eth | Coin::Bnb => {
+            crate::evm::address_text(&keccak20(pk.to_encoded_point(false).as_bytes()))
+        }
         Coin::Tron => base58check(&[0x41], &keccak20(pk.to_encoded_point(false).as_bytes())),
         Coin::Sol => return Err(crate::tr!("Solana на другой кривой").into()),
     })
@@ -475,7 +460,45 @@ pub struct Xpub {
     pub script: Option<Script>,
 }
 
+/// Происхождение ключа в виде «[d34db33f/84h/0h/0h]zpub…», как его дают аппаратные
+/// кошельки и Sparrow: отпечаток корневого ключа и путь счёта («84'/0'/0'»), затем сам
+/// ключ. Без скобок происхождения нет.
+/// Происхождение ключа: отпечаток корня и путь счёта.
+pub type Origin = (String, String);
+
+pub fn split_origin(text: &str) -> Result<(Option<Origin>, &str), String> {
+    let text = text.trim();
+    let Some(rest) = text.strip_prefix('[') else {
+        return Ok((None, text));
+    };
+    let bad = || crate::tr!("не похоже на xpub: неверное происхождение в скобках").to_string();
+    let (origin, key) = rest.split_once(']').ok_or_else(bad)?;
+    let mut parts = origin.split('/');
+    let fingerprint = parts.next().unwrap_or_default();
+    if fingerprint.len() != 8 || !fingerprint.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(bad());
+    }
+    let mut path = vec![];
+    for step in parts {
+        let (number, hard) = match step.strip_suffix(['\'', 'h', 'H']) {
+            Some(n) => (n, true),
+            None => (step, false),
+        };
+        let n: u32 = number
+            .parse()
+            .ok()
+            .filter(|n| *n < 0x8000_0000)
+            .ok_or_else(bad)?;
+        path.push(format!("{n}{}", if hard { "'" } else { "" }));
+    }
+    Ok((
+        Some((fingerprint.to_ascii_lowercase(), path.join("/"))),
+        key.trim(),
+    ))
+}
+
 pub fn parse_xpub(text: &str) -> Result<Xpub, String> {
+    let (_, text) = split_origin(text)?;
     let b = bs58::decode(text.trim())
         .with_check(None)
         .into_vec()
@@ -832,6 +855,20 @@ mod xpub_tests {
             "37VucYSaXLCAsxYyAPfbSi9eh4iEcbShgf"
         );
         assert!(parse_xpub("zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYt").is_err());
+        // происхождение от аппаратного кошелька: ключ тот же, отпечаток и путь отдельно
+        let zpub = "zpub6rFR7y4Q2AijBEqTUquhVz398htDFrtymD9xYYfG1m4wAcvPhXNfE3EfH1r1ADqtfSdVCToUG868RvUUkgDKf31mGDtKsAYz2oz2AGutZYs";
+        let with = format!("[73C5DA0A/84h/0'/0H]{zpub}");
+        assert_eq!(parse_xpub(&with).unwrap().key, z.key);
+        assert_eq!(
+            split_origin(&with).unwrap(),
+            (
+                Some(("73c5da0a".to_string(), "84'/0'/0'".to_string())),
+                zpub
+            )
+        );
+        assert_eq!(split_origin(zpub).unwrap(), (None, zpub));
+        assert!(split_origin("[73c5da0a/84x]zpub").is_err());
+        assert!(split_origin("[73c5/84h]zpub").is_err());
     }
 
     #[test]

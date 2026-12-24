@@ -9,11 +9,6 @@ use keywarden_core::wallet_derive::Coin;
 use keywarden_core::{sol, tron};
 use serde_json::json;
 
-/// Знаков после запятой у монеты сети.
-pub fn decimals(coin: Coin) -> u32 {
-    if coin == Coin::Sol { 9 } else { 6 }
-}
-
 /// Запас на комиссию TRON, sun, пока ресурсы адреса не известны. Столько же сеть берёт за
 /// перевод на новый адрес: 1 TRX за его создание и до 0.1 TRX за место в блоке.
 pub const TRON_RESERVE: u64 = 1_100_000;

@@ -3,7 +3,7 @@
 //! разбирает и показывает Keywarden (`keywarden_core::sun`).
 
 use crate::chains::{self, Net};
-use crate::dex::{self, Quote};
+use crate::dex::{self, Quote, address_word, word};
 use keywarden_core::dex::{Approval, Kind, Swap};
 use keywarden_core::sun::{QUOTER, Single, V2, V3, WTRX};
 use keywarden_core::swap::TRON_USDT;
@@ -20,14 +20,6 @@ fn full(a: &[u8; 20]) -> String {
     let mut address = [0x41; 21];
     address[1..].copy_from_slice(a);
     tron::address_text(&address)
-}
-
-fn word(v: u128) -> String {
-    format!("{v:064x}")
-}
-
-fn address_word(a: &[u8; 20]) -> String {
-    format!("{:0>64}", data_encoding::HEXLOWER.encode(a))
 }
 
 /// Прогнать вызов контракта в узле без отправки: ответ узла целиком.
@@ -209,6 +201,24 @@ pub fn quotes(
         }));
     }
     Ok(routes)
+}
+
+/// Сколько `spender` может потратить токена `token` с адреса `from` (TRON). `None`: без
+/// предела, `Some(0)`: разрешения нет.
+pub fn allowance(
+    net: &dyn Net,
+    server: &str,
+    from: &str,
+    token: &[u8; 20],
+    spender: &[u8; 20],
+) -> Result<Option<u128>, String> {
+    let owner = tron::parse_address(from)?;
+    let owner: [u8; 20] = owner[1..].try_into().expect("20 байт");
+    let data = crate::approvals::allowance_data(&owner, spender);
+    let reply = dry(net, server, from, token, 0, &data)?;
+    let failed = reply["result"]["result"].as_bool() != Some(true);
+    let text = reply["constant_result"][0].as_str().filter(|_| !failed);
+    crate::approvals::word_amount(text.unwrap_or_default())
 }
 
 /// Сколько sun на адресе.

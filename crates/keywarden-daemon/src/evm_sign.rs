@@ -57,6 +57,11 @@ pub fn describe(tx: &Tx, bnb: bool, test: bool, from: &[u8; 20]) -> Result<Strin
         Some(_) if tx.value != 0 => {
             return Err(tr!("перевод токена не должен нести монету сети").into());
         }
+        Some(t) if t.to == tx.to => {
+            return Err(
+                tr!("получатель это адрес самого токена: монеты туда уйдут безвозвратно").into(),
+            );
+        }
         Some(t) => {
             lines.push(match evm::token_by_contract(tx.chain_id, &tx.to) {
                 Some(token) => tr!(
@@ -175,7 +180,7 @@ fn describe_call(
             s.to,
         )),
         Call::Single(r, s) => Some((r, s.token_in, s.token_out, s.amount_in, s.min_out, s.to)),
-        Call::Approve(..) => None,
+        Call::Approve(..) | Call::Revoke(..) => None,
     };
     Ok(match call {
         Call::Swap(..) | Call::Single(..) => {
@@ -219,6 +224,20 @@ fn describe_call(
             tr!(
                 "Контракт обмена {contract}",
                 contract = evm::address_text(&r.address)
+            ),
+            tr!("С адреса {from}", from = evm::address_text(from)),
+            fee_line,
+        ]
+        .join("\n"),
+        Call::Revoke(a) => [
+            tr!(
+                "Отозвать разрешение тратить {token}",
+                token = evm::token_by_contract(tx.chain_id, &tx.to)
+                    .map_or_else(|| evm::address_text(&tx.to), |t| t.symbol.to_string())
+            ),
+            tr!(
+                "У контракта {spender}",
+                spender = evm::address_text(&a.spender)
             ),
             tr!("С адреса {from}", from = evm::address_text(from)),
             fee_line,
@@ -349,6 +368,18 @@ mod tests {
         }
         .data();
         assert!(describe(&ok, false, false, &me).is_err());
+        // отзыв у любого контракта: видно, какой токен и у кого
+        ok.data = Approval {
+            spender: [0x33; 20],
+            amount: 0,
+        }
+        .data();
+        let text = describe(&ok, false, false, &me).unwrap();
+        assert!(
+            text.contains("Отозвать разрешение тратить USDT")
+                && text.contains(&evm::address_text(&[0x33; 20])),
+            "{text}"
+        );
     }
 
     use super::*;

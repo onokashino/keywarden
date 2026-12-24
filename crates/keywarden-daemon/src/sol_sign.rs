@@ -15,7 +15,8 @@ fn invalid(message: impl Into<String>) -> Response {
 
 /// Что делает перевод, словами для окна подтверждения.
 pub fn describe(action: &Action, test: bool) -> Result<String, String> {
-    let unit = if test { "tSOL" } else { "SOL" };
+    // номера сети в подписанных байтах нет: тестовую монету не смягчаем, подпись годна и в основной
+    let unit = "SOL";
     let sol = |lamports: u64| format!("{} {unit}", evm::units_text(u128::from(lamports), 9));
     let too_big = || tr!("сумма в транзакции больше, чем бывает").to_string();
     let fee = |priority: &Option<sol::Priority>| -> Result<u64, String> {
@@ -41,7 +42,8 @@ pub fn describe(action: &Action, test: bool) -> Result<String, String> {
         Action::Token(t) => {
             // число знаков сеть сверяет с настоящим, поэтому количество можно показать как есть
             let amount = evm::units_text(u128::from(t.amount), u32::from(t.decimals));
-            let what = match sol::token_name(&t.mint, test) {
+            let name = sol::token_name(&t.mint, false).or_else(|| sol::token_name(&t.mint, test));
+            let what = match name {
                 Some(name) => tr!(
                     "{amount} на {to}",
                     amount = format!("{amount} {name}"),
@@ -148,7 +150,8 @@ impl Daemon {
                 "перевод с адреса, которого нет в этом кошельке"
             )));
         }
-        let text = describe(&action, test).map_err(invalid)?;
+        let text =
+            crate::tron_sign::with_network_warning(describe(&action, test).map_err(invalid)?, test);
         if self.config().wallet_spend_auth {
             self.require_elevation()?;
         }
@@ -265,7 +268,8 @@ mod tests {
             text.contains("0.000005 SOL") && text.contains("1.500005 SOL"),
             "{text}"
         );
-        assert!(describe(&t, true).unwrap().contains("1.5 tSOL"));
+        // в тестовой сети монета названа как в основной: подпись годится в обеих
+        assert!(describe(&t, true).unwrap().contains("1.5 SOL"));
     }
 
     #[test]
@@ -287,10 +291,14 @@ mod tests {
         );
         // возможная плата за счёт токена получателя названа заранее
         assert!(text.contains("0.00203928 SOL"), "{text}");
-        // в тестовой сети и у чужого токена имени нет: виден адрес токена
-        let text = describe(&Action::Token(t), true).unwrap();
+        // подпись из тестовой сети годна и в основной: известный токен назван как там
+        let text = describe(&Action::Token(t.clone()), true).unwrap();
+        assert!(text.contains("12.5 USDC на"), "{text}");
+        // у чужого токена имени нет: виден адрес токена
+        let unknown = TokenTransfer { mint: [7; 32], ..t };
+        let text = describe(&Action::Token(unknown), false).unwrap();
         assert!(
-            text.contains("EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v: 12.5 на"),
+            text.contains(&format!("{}: 12.5 на", sol::address_text(&[7; 32]))),
             "{text}"
         );
     }
@@ -357,7 +365,8 @@ mod tests {
         // перевод токена со своего адреса подписывается, сообщение уходит в сеть без изменений
         let token = TokenTransfer {
             from,
-            to: [7; 32],
+            // получатель это кошелёк: открытый ключ на кривой
+            to: sol::address_of(&[7; 32]),
             mint: [6; 32],
             amount: 5,
             decimals: 0,

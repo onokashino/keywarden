@@ -28,6 +28,7 @@ use std::time::Duration;
 pub type Emit = Arc<dyn Fn(Value) + Send + Sync>;
 
 mod acct_send;
+mod approvals;
 mod btc_send;
 mod contacts;
 mod create;
@@ -83,6 +84,8 @@ struct State {
     /// а остальные сети продолжают работу
     generation: HashMap<Coin, u64>,
     rates: Option<(String, Rates)>,
+    /// цены USDT и USDC в тех же деньгах: по ним обмен сверяется с рынком
+    stables: rates::Stables,
     /// настройки держим в памяти: файл пишется в фоне, и чтение сразу после записи
     /// вернуло бы прежнее
     config: Config,
@@ -107,8 +110,17 @@ struct State {
     moves: HashMap<Coin, Vec<activity::Move>>,
     /// последняя оценка обмена: по ней он собирается
     swap: Option<swap::Asked>,
+    /// номер последнего запроса оценки: оценки идут параллельно, и сохраняется только
+    /// ответ на последний, тот, что окно и показывает
+    swap_asked: u64,
     /// собранный перевод, который ждёт PIN или мастер-пароля
     pending: HashMap<Coin, String>,
+    /// перевод наблюдаемого кошелька, отданный на подпись в другой кошелёк: вернуться
+    /// должен ровно он
+    exported: HashMap<Coin, bitcoin::Transaction>,
+    /// ждущий перевод это обмен THORChain: до этого времени (unix) адрес хранилища верен.
+    /// Без проверки PIN, введённый через час, подписал бы отправку на старое хранилище
+    swap_until: Option<(Coin, i64)>,
     /// фраза нового кошелька: живёт от создания до сохранения записи или отмены
     generated: Option<keywarden_core::secret::Secret>,
 }
@@ -123,6 +135,8 @@ struct Scan {
     path: String,
     kind: Script,
     server: String,
+    /// только наблюдение: подписывает не Keywarden, а аппаратный кошелёк через PSBT
+    watch: bool,
 }
 
 struct Inner {
@@ -356,7 +370,8 @@ fn moves_json(moves: &[activity::Move]) -> Value {
 }
 
 /// Операции сети с обходом адресов (Bitcoin, Litecoin, Dogecoin) для окна, новые сверху.
-fn entries_json(entries: &[history::Entry], coin: Coin, test: bool) -> Value {
+/// `own`: номера переводов, которые отправил этот кошелёк.
+fn entries_json(entries: &[history::Entry], coin: Coin, test: bool, own: &[String]) -> Value {
     let mut sorted: Vec<&history::Entry> = entries.iter().collect();
     // неподтверждённые (высота 0 и меньше) идут первыми, дальше от новых блоков к старым
     sorted.sort_by_key(|e| if e.height <= 0 { i32::MIN } else { -e.height });
@@ -371,8 +386,12 @@ fn entries_json(entries: &[history::Entry], coin: Coin, test: bool) -> Value {
                 "peer": "",
                 "failed": false,
                 "pending": e.height <= 0,
-                // свой перевод, который ещё не в блоке, можно ускорить или вернуть себе
+                // перевод, который ещё не в блоке, можно вернуть себе, а ускорить только
+                // отправленный отсюда: чужой мог подсунуть сервер со своим получателем
                 "replaceable": e.height <= 0 && !e.spent.is_empty() && can_replace(coin),
+                "own": own.contains(&e.txid),
+                // поступающий перевод ускоряет своя транзакция, которая тратит пришедшее
+                "speedable": e.height <= 0 && e.delta > 0 && can_replace(coin),
             })
         })
         .collect()
@@ -509,6 +528,9 @@ impl Service {
                     | "links"
                     | "sign_message"
                     | "transfer"
+                    | "approvals"
+                    | "revoke"
+                    | "send_signed"
             )
         );
         if long {
@@ -595,6 +617,8 @@ impl Service {
             // перевод: у сетей с монетами-выходами и у сетей со счетами он собирается по-разному
             "send_prepare" => {
                 let coin = coin_of(request)?;
+                // новый перевод: срок прежнего обмена к нему не относится
+                self.state().swap_until = None;
                 match family(coin) {
                     Family::Coins => self.send_prepare(coin),
                     Family::Evm => {
@@ -631,6 +655,9 @@ impl Service {
                 match family(coin) {
                     Family::Evm => {
                         self.evm_replace(coin, request["cancel"].as_bool().unwrap_or(false))
+                    }
+                    Family::Coins if request["child"] == true => {
+                        self.send_child(coin, &text(request, "txid")?)
                     }
                     Family::Coins => self.send_replace(
                         coin,
@@ -702,6 +729,22 @@ impl Service {
                 request["from_index"].as_u64().unwrap_or(0) as u32,
             ),
             "stake_act" => self.stake_act(coin_of(request)?, request),
+            "send_signed" => self.send_signed(coin_of(request)?, &text(request, "text")?),
+            "approvals" => self.approvals(
+                coin_of(request)?,
+                request["index"].as_u64().unwrap_or(0) as u32,
+            ),
+            "watch_spender" => self.watch_spender(
+                coin_of(request)?,
+                &text(request, "address")?,
+                request["on"].as_bool().unwrap_or(true),
+            ),
+            "revoke" => self.revoke(
+                coin_of(request)?,
+                request["index"].as_u64().unwrap_or(0) as u32,
+                &text(request, "token")?,
+                &text(request, "spender")?,
+            ),
             "toggle_frozen" => self.toggle_frozen(coin_of(request)?, &text(request, "id")?),
             // сид-фраза открытого кошелька: только после PIN или мастер-пароля
             "seed" => self.seed(
@@ -919,8 +962,10 @@ impl Service {
         {
             return;
         }
-        let found = rates::load(&*self.0.tor, &config.fiat).unwrap_or_default();
-        self.state().rates = Some((config.fiat.clone(), found));
+        let (found, stables) = rates::load(&*self.0.tor, &config.fiat).unwrap_or_default();
+        let mut state = self.state();
+        state.rates = Some((config.fiat.clone(), found));
+        state.stables = stables;
     }
 
     /// Спросить сети открытого кошелька заново: все или одну. Каждая сеть идёт своим потоком
@@ -1054,7 +1099,7 @@ impl Service {
         self.network_patch(&wallet, ticket, json!({"activity_state": "loading"}));
         let service = self.clone();
         std::thread::spawn(move || {
-            let patch = match service.load_activity(&config, coin, &scan) {
+            let patch = match service.load_activity(&config, coin, &scan, &wallet) {
                 Ok(moves) => json!({"activity_state": "ready", "activity": moves}),
                 Err(Reason::Off(why)) => json!({"activity_state": "off", "activity_error": why}),
                 Err(Reason::Failed(e)) => json!({"activity_state": "failed", "activity_error": e}),
@@ -1063,7 +1108,13 @@ impl Service {
         });
     }
 
-    fn load_activity(&self, config: &Config, coin: Coin, scan: &Scan) -> Result<Value, Reason> {
+    fn load_activity(
+        &self,
+        config: &Config,
+        coin: Coin,
+        scan: &Scan,
+        wallet: &str,
+    ) -> Result<Value, Reason> {
         let test = config.testnet;
         if chains::many_addresses(coin) {
             // номера транзакций адресов знает только сервер Electrum
@@ -1082,7 +1133,8 @@ impl Service {
             };
             let entries =
                 history::load(&*self.0.tor, &query, &scan.found).map_err(Reason::Failed)?;
-            let body = entries_json(&entries, coin, test);
+            let own = config.sent.get(&btc_send::sent_key(coin, test, wallet));
+            let body = entries_json(&entries, coin, test, own.map_or(&[][..], |l| &l[..]));
             self.state().history.insert(coin, entries);
             return Ok(body);
         }
@@ -1101,8 +1153,9 @@ impl Service {
             );
         }
         all.sort_by_key(|m| std::cmp::Reverse(m.time));
-        let body = moves_json(&all);
+        let mut body = moves_json(&all);
         self.state().moves.insert(coin, all);
+        self.mark_lookalikes(coin, &mut body);
         Ok(body)
     }
 
@@ -1240,6 +1293,14 @@ impl Service {
             .unwrap_or_else(|| chains::default_server(coin, test).into());
         // у ключа и наблюдения пути вывода нет
         let base = (!first.key && !first.watch).then_some(first.path.as_str());
+        // у наблюдаемого ypub или zpub вид адресов задан самим ключом
+        let kind = first
+            .xpub
+            .as_deref()
+            .filter(|_| first.watch)
+            .and_then(|x| keywarden_core::wallet_derive::parse_xpub(x).ok())
+            .and_then(|k| k.script)
+            .unwrap_or_else(|| chains::script(coin, &prefs.script));
         let body_of = |found: &Found, price: Option<(&str, f64)>| {
             let state = self.state();
             let mut body = found_json(
@@ -1262,7 +1323,7 @@ impl Service {
                 let query = chains::Query {
                     server: &server,
                     coin,
-                    kind: chains::script(coin, &prefs.script),
+                    kind,
                     test,
                     xpub: first.xpub.as_deref(),
                     addresses: &addresses,
@@ -1299,8 +1360,9 @@ impl Service {
             xpub: first.xpub.clone(),
             fingerprint: first.fingerprint.clone(),
             path: first.path.clone(),
-            kind: chains::script(coin, &prefs.script),
+            kind,
             server: server.clone(),
+            watch: first.watch,
         });
         let body = match found {
             Ok(found) => {
@@ -1499,6 +1561,7 @@ mod tests {
             ],
             Coin::Btc,
             false,
+            &["new".to_string()],
         );
         let order: Vec<&str> = v
             .as_array()
@@ -1510,6 +1573,10 @@ mod tests {
         assert_eq!(v[0]["pending"], true);
         assert_eq!(v[1]["text"], "−0.000007 BTC");
         assert_eq!(v[2]["incoming"], true);
+        assert_eq!(
+            (v[1]["own"].as_bool(), v[0]["own"].as_bool()),
+            (Some(true), Some(false))
+        );
     }
 
     #[test]

@@ -6,6 +6,7 @@
 //! не подпишет. Пометка без нижней границы не принимается: по ней обмен прошёл бы по
 //! любому курсу.
 
+use crate::dex::word;
 use crate::wallet_derive::Coin;
 
 /// Что написано в пометке обмена.
@@ -108,12 +109,6 @@ pub struct Deposit {
     pub memo: Memo,
     /// после этого времени (секунды Unix) роутер обмен не примет
     pub expiry: u64,
-}
-
-fn word(v: u128) -> [u8; 32] {
-    let mut w = [0u8; 32];
-    w[16..].copy_from_slice(&v.to_be_bytes());
-    w
 }
 
 impl Deposit {

@@ -3,11 +3,13 @@
 #include "brands.h"
 
 #include <QCoreApplication>
+#include <QFile>
 #include <QFileInfo>
 #include <QJsonArray>
 #include <QJSEngine>
 #include <QJsonDocument>
 #include <QQmlEngine>
+#include <QSaveFile>
 
 namespace {
 /// Служба лежит рядом с окном; в разработке путь задаёт KEYWARDEN_WALLETD.
@@ -41,8 +43,17 @@ Wallet::Wallet(QObject *parent) : QObject(parent)
     connect(&process_, &QProcess::finished, this, [this] {
         // служба упала посреди работы: ответы на незавершённые запросы уже не придут
         waiting_.clear();
+        // новая служба кошелька открытого кошелька не знает: следующая загрузка откроет его заново
+        opened_.clear();
         if (failure_.isEmpty())
             failure_ = tr("Служба кошелька остановилась");
+        const QString state = sending_["state"].toString();
+        if (state == "busy" || state == "preparing" || state == "auth") {
+            ++sendSerial_;
+            sending_["state"] = "failed";
+            sending_["error"] = failure_;
+            emit sendingChanged();
+        }
         emit changed();
     });
 }
@@ -404,15 +415,25 @@ void Wallet::replaceSend(bool cancel)
     sending_.remove("error");
     emit sendingChanged();
     call({{"cmd", "send_replace"}, {"coin", sending_["coin"].toString()}, {"cancel", cancel}},
-         [this](const QJsonObject &reply) { finishSend(reply); });
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::replaceStuck(const QString &coin, const QString &txid, bool cancel)
 {
+    ++sendSerial_;
     sending_ = {{"coin", coin}, {"state", "busy"}, {"bare", "replace"}};
     emit sendingChanged();
     call({{"cmd", "send_replace"}, {"coin", coin}, {"txid", txid}, {"cancel", cancel}},
-         [this](const QJsonObject &reply) { finishSend(reply); });
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
+}
+
+void Wallet::speedUpIncoming(const QString &coin, const QString &txid)
+{
+    ++sendSerial_;
+    sending_ = {{"coin", coin}, {"state", "busy"}, {"bare", "child"}};
+    emit sendingChanged();
+    call({{"cmd", "send_replace"}, {"coin", coin}, {"txid", txid}, {"child", true}},
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::contactCall(QJsonObject request)
@@ -446,6 +467,46 @@ void Wallet::forgetContact(const QString &name, const QString &address)
     contactCall({{"cmd", "forget_contact"}, {"name", name}, {"address", address}});
 }
 
+void Wallet::loadApprovals(const QString &coin, int index)
+{
+    if (approvals_["coin"].toString() != coin)
+        approvals_ = {{"coin", coin}};
+    approvals_["loading"] = true;
+    approvals_.remove("error");
+    emit approvalsChanged();
+    call({{"cmd", "approvals"}, {"coin", coin}, {"index", index}}, [this, coin](const QJsonObject &reply) {
+        if (approvals_["coin"].toString() != coin)
+            return;
+        if (reply.contains("error")) {
+            approvals_["error"] = reply["error"].toString();
+        } else {
+            approvals_ = reply["ok"].toObject().toVariantMap();
+            approvals_["coin"] = coin;
+        }
+        approvals_["loading"] = false;
+        emit approvalsChanged();
+    });
+}
+
+void Wallet::watchSpender(const QString &coin, const QString &address, bool on)
+{
+    call({{"cmd", "watch_spender"}, {"coin", coin}, {"address", address}, {"on", on}},
+         [this, coin](const QJsonObject &reply) {
+             if (reply.contains("error"))
+                 return emit problem(reply["error"].toString());
+             loadApprovals(coin, 0);
+         });
+}
+
+void Wallet::revokeApproval(const QString &coin, int index, const QString &token, const QString &spender)
+{
+    ++sendSerial_;
+    sending_ = {{"coin", coin}, {"state", "busy"}, {"bare", "revoke"}};
+    emit sendingChanged();
+    call({{"cmd", "revoke"}, {"coin", coin}, {"index", index}, {"token", token}, {"spender", spender}},
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
+}
+
 void Wallet::loadStake(const QString &coin, int fromIndex, bool keep)
 {
     if (!keep || staking_["coin"].toString() != coin)
@@ -470,12 +531,13 @@ void Wallet::loadStake(const QString &coin, int fromIndex, bool keep)
 void Wallet::stakeAct(const QVariantMap &request)
 {
     const QString coin = staking_["coin"].toString();
+    ++sendSerial_;
     sending_ = {{"coin", coin}, {"state", "busy"}, {"bare", "stake"}};
     emit sendingChanged();
     QJsonObject line = QJsonObject::fromVariantMap(request);
     line["cmd"] = "stake_act";
     line["coin"] = coin;
-    call(line, [this](const QJsonObject &reply) { finishSend(reply); });
+    call(line, [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::openSwap(const QString &coin, int fromIndex)
@@ -547,13 +609,15 @@ void Wallet::goSwap()
     // оценка уходит в обмен: вторая подпись по ней не нужна
     swapping_.remove("quote");
     emit swappingChanged();
+    ++sendSerial_;
     sending_ = {{"coin", coin}, {"state", "busy"}, {"bare", "swap"}};
     emit sendingChanged();
-    call({{"cmd", "swap_go"}, {"coin", coin}}, [this](const QJsonObject &reply) { finishSend(reply); });
+    call({{"cmd", "swap_go"}, {"coin", coin}}, [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::prepareSend(const QString &coin, int fromIndex)
 {
+    ++sendSerial_;
     sending_ = {{"coin", coin}, {"state", "preparing"}};
     emit sendingChanged();
     call({{"cmd", "send_prepare"}, {"coin", coin}, {"from_index", fromIndex}}, [this, coin](const QJsonObject &reply) {
@@ -592,15 +656,23 @@ void Wallet::planSend(const QVariantMap &draft)
     });
 }
 
-void Wallet::finishSend(const QJsonObject &reply)
+void Wallet::finishSend(const QJsonObject &reply, int serial)
 {
+    // ответ на прежнюю операцию (человек уже начал другой перевод) в новую форму не попадает
+    if (serial != sendSerial_)
+        return;
     const QJsonObject ok = reply["ok"].toObject();
     sending_.remove("stage");
     if (reply.contains("error")) {
         // после отказа человек возвращается к полям: исправить и повторить; у операции
-        // без формы полей нет
-        sending_["state"] = sending_.contains("bare") ? "failed" : "edit";
+        // без формы полей нет, а отданный на подпись перевод ждёт подписанного дальше
+        sending_["state"] = sending_.contains("bare") ? "failed" : sending_.contains("export") ? "export" : "edit";
         sending_["error"] = reply["error"].toString();
+    } else if (ok.contains("export")) {
+        sending_["state"] = "export";
+        sending_["export"] = ok["export"].toString();
+        sending_["qr"] = ok["qr"].toBool();
+        sending_.remove("error");
     } else if (ok["need_auth"].toBool()) {
         // PIN или пароль не подошёл: шаг подтверждения остаётся, ошибка видна на нём
         sending_["state"] = "auth";
@@ -617,12 +689,48 @@ void Wallet::finishSend(const QJsonObject &reply)
     emit sendingChanged();
 }
 
+bool Wallet::savePsbt(const QUrl &file)
+{
+    // по BIP 174 файл PSBT двоичный: так его открывают Sparrow и Electrum
+    const QByteArray raw = QByteArray::fromBase64(sending_["export"].toString().toLatin1());
+    QSaveFile out(file.toLocalFile());
+    if (raw.isEmpty() || !out.open(QIODevice::WriteOnly) || out.write(raw) != raw.size() || !out.commit()) {
+        emit problem(tr("Файл не записан"));
+        return false;
+    }
+    emit done(tr("PSBT сохранён: откройте его в кошельке, который подписывает"));
+    return true;
+}
+
+QString Wallet::readSigned(const QUrl &file)
+{
+    QFile in(file.toLocalFile());
+    if (!in.open(QIODevice::ReadOnly)) {
+        emit problem(tr("Файл не прочитан"));
+        return {};
+    }
+    const QByteArray raw = in.read(1 << 20);
+    // двоичный PSBT начинается с «psbt» и 0xff; base64 и hex передаются как есть
+    if (raw.startsWith(QByteArray("psbt\xff", 5)))
+        return QString::fromLatin1(raw.toBase64());
+    return QString::fromUtf8(raw).trimmed();
+}
+
+void Wallet::submitSigned(const QString &text)
+{
+    sending_["state"] = "busy";
+    sending_.remove("error");
+    emit sendingChanged();
+    call({{"cmd", "send_signed"}, {"coin", sending_["coin"].toString()}, {"text", text}},
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
+}
+
 void Wallet::submitSend(const QVariantMap &draft)
 {
     sending_["state"] = "busy";
     sending_.remove("error");
     emit sendingChanged();
-    call(draftRequest("send_submit", draft), [this](const QJsonObject &reply) { finishSend(reply); });
+    call(draftRequest("send_submit", draft), [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::authSend(const QString &secret)
@@ -631,7 +739,7 @@ void Wallet::authSend(const QString &secret)
     sending_["stage"] = QString();
     emit sendingChanged();
     call({{"cmd", "send_auth"}, {"coin", sending_["coin"].toString()}, {"secret", secret}},
-         [this](const QJsonObject &reply) { finishSend(reply); });
+         [this, serial = sendSerial_](const QJsonObject &reply) { finishSend(reply, serial); });
 }
 
 void Wallet::toggleFrozen(const QString &id)
@@ -649,6 +757,7 @@ void Wallet::toggleFrozen(const QString &id)
 
 void Wallet::closeSend()
 {
+    ++sendSerial_;
     sending_.clear();
     ++planSerial_;
     emit sendingChanged();

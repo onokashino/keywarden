@@ -34,11 +34,20 @@ fn failed(e: electrum_client::Error) -> String {
     tr!("сервер Electrum прервал обмен").into()
 }
 
-/// Комиссии по возрастанию и не меньше минимальной: серверы иногда отвечают нулём или -1.
+/// Дороже этого байт не стоил ни в одной из сетей (у Dogecoin обычные 1000-2000):
+/// выше это ошибка или обман сервера.
+const MAX_RATE: f64 = 5000.0;
+
+/// Комиссии по возрастанию, не меньше минимальной и не выше `MAX_RATE`: серверы иногда
+/// отвечают нулём или -1, а сломанный сервер может назвать что угодно.
 fn tidy(mut rates: [f64; 3]) -> [f64; 3] {
     let mut floor = 1.0f64;
     for r in &mut rates {
-        *r = if r.is_finite() { r.max(floor) } else { floor };
+        *r = if r.is_finite() {
+            r.max(floor).min(MAX_RATE)
+        } else {
+            floor
+        };
         floor = *r;
     }
     rates
@@ -246,32 +255,39 @@ pub fn transactions(
 }
 
 /// Отправить подписанную транзакцию в сеть. Ответ: её номер.
+/// Номер транзакции всегда считается здесь, из подписанной: по нему кошелёк потом узнаёт
+/// свой перевод, и сервер не должен его подсказывать.
 pub fn broadcast(net: &dyn Net, server: &str, tx: &Transaction) -> Result<Txid, String> {
-    if electrum::is_electrum(server) {
-        return electrum::connect(net, server, 0)?
+    let own = tx.compute_txid();
+    let said = if electrum::is_electrum(server) {
+        electrum::connect(net, server, 0)?
             .transaction_broadcast(tx)
             .map_err(|e| {
                 tracing::debug!("Electrum отклонил отправку: {e}");
                 tr!("сеть не приняла перевод: {reason}", reason = e)
-            });
-    }
-    let server = server.trim_end_matches('/');
-    let hex = bitcoin::consensus::encode::serialize_hex(tx);
-    if is_blockcypher(server) {
-        let reply = chains::post_json(
-            net,
-            "broadcast",
-            &format!("{server}/txs/push"),
-            serde_json::json!({"tx": hex}),
-        )?;
-        if let Some(error) = reply["error"].as_str() {
-            return Err(tr!("сеть не приняла перевод: {reason}", reason = error));
+            })?
+    } else {
+        let server = server.trim_end_matches('/');
+        let hex = bitcoin::consensus::encode::serialize_hex(tx);
+        if is_blockcypher(server) {
+            let reply = chains::post_json(
+                net,
+                "broadcast",
+                &format!("{server}/txs/push"),
+                serde_json::json!({"tx": hex}),
+            )?;
+            if let Some(error) = reply["error"].as_str() {
+                return Err(tr!("сеть не приняла перевод: {reason}", reason = error));
+            }
+            return Ok(own);
         }
-        // номер считаем сами: это та транзакция, которую подписал Keywarden
-        return Ok(tx.compute_txid());
+        let id = chains::post_text(net, "broadcast", &format!("{server}/tx"), &hex)?;
+        Txid::from_str(id.trim()).map_err(|_| tr!("сервер ответил не так, как ожидалось"))?
+    };
+    if said != own {
+        tracing::warn!("сервер назвал чужой номер отправленной транзакции");
     }
-    let id = chains::post_text(net, "broadcast", &format!("{server}/tx"), &hex)?;
-    Txid::from_str(id.trim()).map_err(|_| tr!("сервер ответил не так, как ожидалось").into())
+    Ok(own)
 }
 
 #[cfg(test)]
@@ -298,5 +314,10 @@ mod tests {
         assert_eq!(tidy([0.0, -1.0, f64::NAN]), [1.0, 1.0, 1.0]);
         assert_eq!(tidy([2.0, 1.0, 9.5]), [2.0, 2.0, 9.5]);
         assert_eq!(tidy([1.2, 3.4, 8.0]), [1.2, 3.4, 8.0]);
+        assert_eq!(
+            tidy([1.0, 2.0, 2_000_000.0]),
+            [1.0, 2.0, super::MAX_RATE],
+            "абсурдная цена срезана"
+        );
     }
 }

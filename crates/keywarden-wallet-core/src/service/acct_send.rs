@@ -7,9 +7,10 @@
 use super::evm_send::EvmDraft;
 use super::*;
 use crate::acct_send::{
-    TRON_RESERVE, abi_address, check_address, decimals, fee, sol_fee, sol_message, tron_raw,
-    tron_token_raw, tron_tokens,
+    TRON_RESERVE, abi_address, check_address, fee, sol_fee, sol_message, tron_raw, tron_token_raw,
+    tron_tokens,
 };
+use crate::chains::decimals;
 use crate::tronres::{self, Resources};
 use keywarden_core::{evm, sol, tron};
 
@@ -42,6 +43,17 @@ fn plan(
     let short = || tr!("не хватает средств вместе с комиссией").to_string();
     if draft.asset > 0 {
         let (token, have) = ready.tokens.get(draft.asset - 1).ok_or_else(short)?;
+        let to_token = if coin == Coin::Sol {
+            matches!((sol::parse_address(&draft.to), sol::parse_address(token.contract)), (Ok(a), Ok(b)) if a == b)
+        } else {
+            matches!((tron::parse_address(&draft.to), tron::parse_address(token.contract)), (Ok(a), Ok(b)) if a == b)
+        };
+        if to_token {
+            return Err(
+                tr!("получатель это адрес самого токена: монеты туда уйдут безвозвратно")
+                    .to_string(),
+            );
+        }
         let value = if draft.all {
             *have
         } else {
@@ -337,30 +349,49 @@ impl Service {
         let ready = self.acct_ready(coin)?;
         let net = &*self.0.tor;
         self.stage(coin, tr!("Отправляю в сеть").to_string());
+        // «такая транзакция уже есть»: её приняли раньше (ответ потерялся), это успех
         let txid = if coin == Coin::Sol {
-            chains::rpc(
+            let own = data_encoding::BASE64
+                .decode(raw.as_bytes())
+                .ok()
+                .and_then(|b| sol::signed_id(&b));
+            match chains::rpc_once(
                 net,
                 &ready.from,
                 &scan.server,
                 "sendTransaction",
                 json!([raw, {"encoding": "base64"}]),
-            )
-            .map(|v| v.as_str().unwrap_or_default().to_string())?
+            ) {
+                Ok(v) => v.as_str().unwrap_or_default().to_string(),
+                Err(e) if e.contains("already been processed") && own.is_some() => {
+                    own.unwrap_or_default()
+                }
+                Err(e) => return Err(e),
+            }
         } else {
-            let reply = chains::post_json(
+            let reply = chains::post_json_once(
                 net,
                 &ready.from,
                 &format!("{}/wallet/broadcasthex", scan.server.trim_end_matches('/')),
                 json!({"transaction": raw}),
             )?;
-            if reply["result"].as_bool() != Some(true) {
+            let own = data_encoding::HEXLOWER_PERMISSIVE
+                .decode(raw.as_bytes())
+                .ok()
+                .and_then(|b| tron::signed_id(&b));
+            if reply["code"].as_str() == Some("DUP_TRANSACTION_ERROR")
+                && let Some(own) = own
+            {
+                own
+            } else if reply["result"].as_bool() == Some(true) {
+                reply["txid"].as_str().unwrap_or_default().to_string()
+            } else {
                 return Err(tr!(
                     "сеть не приняла перевод: {reason}",
                     reason = refusal_reason(&reply)
                 )
                 .to_string());
             }
-            reply["txid"].as_str().unwrap_or_default().to_string()
         };
         // остаток изменился: прежний ответ сети для нового перевода уже не годится
         self.state().acct.remove(&coin);

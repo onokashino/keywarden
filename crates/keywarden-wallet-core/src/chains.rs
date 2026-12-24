@@ -287,10 +287,6 @@ impl Progress {
         }
     }
 
-    pub fn load(&self, order: std::sync::atomic::Ordering) -> u32 {
-        self.count.load(order)
-    }
-
     pub fn fetch_add(&self, n: u32, order: std::sync::atomic::Ordering) -> u32 {
         self.count.fetch_add(n, order)
     }
@@ -560,6 +556,51 @@ fn post(agents: Agents, key: &str, url: &str, body: Value) -> Result<Value, Stri
     })
 }
 
+/// Отправка подписанной транзакции: одна попытка. Повтор после обрыва мог бы стать
+/// вторым платежом, если сеть первую отправку приняла, а ответ потерялся.
+pub fn post_json_once(net: &dyn Net, key: &str, url: &str, body: Value) -> Result<Value, String> {
+    let agent = net
+        .agent(circuit(key, url))
+        .ok_or(tr!("нет связи через Tor"))?;
+    let started = std::time::Instant::now();
+    let sent = agent.post(url).send_json(body);
+    // в журнале только куда и итог: сама транзакция в него не идёт
+    crate::journal::request(
+        "→ broadcast",
+        url,
+        started,
+        match &sent {
+            Ok(_) => Ok(()),
+            Err(_) => Err("refused"),
+        },
+    );
+    match sent {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r.into_json().map_err(|_| unexpected()),
+        Err(e) => Err(tr!(
+            "Сеть не ответила ({reason}). Перевод мог уйти: проверьте историю, прежде чем отправлять снова",
+            reason = http_error(e)
+        )),
+    }
+}
+
+/// JSON-RPC отправки транзакции: одна попытка (см. `post_json_once`).
+pub fn rpc_once(
+    net: &dyn Net,
+    key: &str,
+    server: &str,
+    method: &str,
+    params: Value,
+) -> Result<Value, String> {
+    crate::journal::note(crate::journal::Level::Info, format!("JSON-RPC {method}"));
+    let reply = post_json_once(
+        net,
+        key,
+        server.trim_end_matches('/'),
+        json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
+    )?;
+    rpc_result(method, &reply)
+}
+
 /// Запрос с телом JSON к серверу сети (TRON): ответ как есть.
 pub fn post_json(net: &dyn Net, key: &str, url: &str, body: Value) -> Result<Value, String> {
     post(&|k| net.agent(k), key, url, body)
@@ -581,6 +622,10 @@ pub fn rpc(
         server.trim_end_matches('/'),
         json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}),
     )?;
+    rpc_result(method, &reply)
+}
+
+fn rpc_result(method: &str, reply: &Value) -> Result<Value, String> {
     if let Some(message) = reply["error"]["message"].as_str() {
         tracing::debug!("{method}: {message}");
         return Err(tr!("сеть отклонила запрос: {reason}", reason = message));

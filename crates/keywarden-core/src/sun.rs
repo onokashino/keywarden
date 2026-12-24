@@ -8,7 +8,7 @@
 //!
 //! Адреса из документации sun.io (docs.sun.io, github.com/sun-protocol), без байта 0x41.
 
-use crate::dex::{self, Approval, Router, Swap, hex20};
+use crate::dex::{self, Approval, Router, Swap, address, address_word, hex20, number, word};
 
 /// Номер сети TRON в счёте сетей EVM: у роутеров здесь он только для порядка.
 const CHAIN: u64 = 728_126_428;
@@ -51,27 +51,6 @@ pub struct Single {
     pub min_out: u128,
     /// получатель получает TRX, а не обёрнутый TRX
     pub unwrap: bool,
-}
-
-fn word(v: u128) -> [u8; 32] {
-    let mut w = [0u8; 32];
-    w[16..].copy_from_slice(&v.to_be_bytes());
-    w
-}
-
-fn address_word(a: &[u8; 20]) -> [u8; 32] {
-    let mut w = [0u8; 32];
-    w[12..].copy_from_slice(a);
-    w
-}
-
-fn number(w: &[u8]) -> Option<u128> {
-    (w.len() == 32 && w[..16] == [0; 16])
-        .then(|| u128::from_be_bytes(w[16..].try_into().expect("16")))
-}
-
-fn address(w: &[u8]) -> Option<[u8; 20]> {
-    (w.len() == 32 && w[..12] == [0; 12]).then(|| w[12..].try_into().expect("20"))
 }
 
 // exactInputSingle((address,address,uint24,address,uint256,uint256,uint256,uint160))
@@ -207,6 +186,8 @@ pub enum Call {
     Single(Single),
     /// разрешение роутеру тратить токен, которому адресован вызов
     Approve(Router, Approval),
+    /// отзыв разрешения (`approve` на ноль) у любого контракта
+    Revoke(Approval),
 }
 
 /// Разобрать вызов контракта `contract` с приложенными `value` sun как обмен на SunSwap или
@@ -230,6 +211,9 @@ pub fn review(contract: &[u8; 20], value: u128, data: &[u8], now: u64) -> Result
     let approval = Approval::parse(data)
         .filter(|_| value == 0)
         .ok_or_else(refused)?;
+    if approval.amount == 0 {
+        return Ok(Call::Revoke(approval));
+    }
     // разрешать тратить токен можно только известному роутеру
     let router = [V2, V3]
         .into_iter()
@@ -237,9 +221,6 @@ pub fn review(contract: &[u8; 20], value: u128, data: &[u8], now: u64) -> Result
         .ok_or_else(|| {
             crate::tr!("разрешение тратить токен просит неизвестный контракт").to_string()
         })?;
-    if approval.amount == 0 {
-        return Err(crate::tr!("разрешение на ноль токенов").into());
-    }
     Ok(Call::Approve(router, approval))
 }
 
@@ -424,6 +405,14 @@ mod tests {
             amount: 5_000_000,
         };
         assert!(review(&usdt(), 0, &stranger.data(), NOW).is_err());
+        let revoke = Approval {
+            spender: [0x33; 20],
+            amount: 0,
+        };
+        assert_eq!(
+            review(&usdt(), 0, &revoke.data(), NOW),
+            Ok(Call::Revoke(revoke.clone()))
+        );
         assert!(review(&usdt(), 1, &a.data(), NOW).is_err());
         assert!(review(&usdt(), 0, &[0xde, 0xad, 0xbe, 0xef], NOW).is_err());
     }

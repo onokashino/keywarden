@@ -4,6 +4,7 @@
 #include <QJsonArray>
 #include <QJsonObject>
 #include <QObject>
+#include <QUrl>
 #include <QProcess>
 #include <QVariantList>
 #include <QVariantMap>
@@ -34,6 +35,8 @@ class Wallet : public QObject {
     Q_PROPERTY(QVariantMap settings READ settings NOTIFY settingsChanged)
     /// Стейкинг открытой сети: ответ службы, а пока его нет, `loading` или `error`.
     Q_PROPERTY(QVariantMap staking READ staking NOTIFY stakingChanged)
+    // разрешения тратить токены: {coin, loading, error, items, own}
+    Q_PROPERTY(QVariantMap approvals READ approvals NOTIFY approvalsChanged)
     /// Обмен открытой сети: что на что меняется, свои адреса назначения и последняя оценка.
     Q_PROPERTY(QVariantMap swapping READ swapping NOTIFY swappingChanged)
     // показывать в списке и сети без монет (из настроек)
@@ -54,6 +57,7 @@ public:
     QVariantMap sending() const { return sending_; }
     QVariantMap settings() const { return settings_; }
     QVariantMap staking() const { return staking_; }
+    QVariantMap approvals() const { return approvals_; }
     QVariantMap swapping() const { return swapping_; }
     bool showEmpty() const { return showEmpty_; }
 
@@ -125,6 +129,16 @@ public:
     Q_INVOKABLE void forgetContact(const QString &name, const QString &address);
     /// Заменить перевод из истории (Bitcoin, Litecoin): формы у такой замены нет.
     Q_INVOKABLE void replaceStuck(const QString &coin, const QString &txid, bool cancel);
+    // ускорить поступающий перевод своей транзакцией (CPFP)
+    Q_INVOKABLE void speedUpIncoming(const QString &coin, const QString &txid);
+    // PSBT наблюдаемого кошелька: сохранить файлом, прочитать подписанный, отправить
+    Q_INVOKABLE bool savePsbt(const QUrl &file);
+    Q_INVOKABLE QString readSigned(const QUrl &file);
+    Q_INVOKABLE void submitSigned(const QString &text);
+    Q_INVOKABLE void loadApprovals(const QString &coin, int index);
+    // свой контракт, разрешения которому проверять (on=false: забыть)
+    Q_INVOKABLE void watchSpender(const QString &coin, const QString &address, bool on);
+    Q_INVOKABLE void revokeApproval(const QString &coin, int index, const QString &token, const QString &spender);
     /// Пересчитать перевод по введённому: ответ ложится в sending.plan или sending.planError.
     Q_INVOKABLE void planSend(const QVariantMap &draft);
     /// Собрать перевод и отдать Keywarden на подпись; он покажет своё окно подтверждения.
@@ -152,6 +166,7 @@ signals:
     void sendingChanged();
     void settingsChanged();
     void stakingChanged();
+    void approvalsChanged();
     void swappingChanged();
     void serversPinged(const QString &coin, const QVariantList &servers);
     /// Действие из настроек выполнено: короткий текст для показа.
@@ -178,7 +193,7 @@ private:
     /// Запрос, на который служба отвечает настройками целиком.
     void applySettings(const QJsonObject &request);
     QJsonObject draftRequest(const char *cmd, const QVariantMap &draft) const;
-    void finishSend(const QJsonObject &reply);
+    void finishSend(const QJsonObject &reply, int serial);
     void contactCall(QJsonObject request);
 
     QProcess process_;
@@ -190,8 +205,10 @@ private:
     bool missing_ = false;
     // какой кошелёк служба уже открыла: выбранный после создания открывается следом
     QString opened_;
+    // номер текущей операции отправки: старые ответы отбрасываются
+    int sendSerial_ = 0;
     QVariantList wallets_, networks_;
-    QVariantMap tor_, sending_, settings_, staking_, swapping_;
+    QVariantMap tor_, sending_, settings_, staking_, swapping_, approvals_;
     int quoteSerial_ = 0;
     bool showEmpty_ = false;
     // растёт с каждым пересчётом: ответ на прежний ввод не затирает ответ на новый

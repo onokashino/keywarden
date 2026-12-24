@@ -28,6 +28,13 @@ fn id(coin: Coin) -> &'static str {
 /// Цена одной целой монеты каждой сети.
 pub type Rates = HashMap<Coin, f64>;
 
+/// Стейблкоины, цена которых приходит тем же запросом: по ним обмен сверяется с рынком.
+/// Обозначение токена и его id у CoinGecko.
+const STABLES: [(&str, &str); 2] = [("USDT", "tether"), ("USDC", "usd-coin")];
+
+/// Цена одного токена-стейблкоина по его обозначению.
+pub type Stables = HashMap<&'static str, f64>;
+
 fn parse(v: &Value, fiat: &str) -> Rates {
     Coin::ALL
         .into_iter()
@@ -35,14 +42,23 @@ fn parse(v: &Value, fiat: &str) -> Rates {
         .collect()
 }
 
-pub fn load(net: &dyn Net, fiat: &str) -> Result<Rates, String> {
-    let ids: Vec<&str> = Coin::ALL.into_iter().map(id).collect();
+pub fn load(net: &dyn Net, fiat: &str) -> Result<(Rates, Stables), String> {
+    let ids: Vec<&str> = Coin::ALL
+        .into_iter()
+        .map(id)
+        .chain(STABLES.map(|(_, id)| id))
+        .collect();
     let url = format!("{SOURCE}?ids={}&vs_currencies={fiat}", ids.join(","));
-    let rates = parse(&chains::get_json(net, "rates", &url)?, fiat);
+    let reply = chains::get_json(net, "rates", &url)?;
+    let rates = parse(&reply, fiat);
     if rates.is_empty() {
         return Err(keywarden_core::tr!("сервер ответил не так, как ожидалось").into());
     }
-    Ok(rates)
+    let stables = STABLES
+        .into_iter()
+        .filter_map(|(symbol, id)| Some((symbol, reply[id][fiat].as_f64().filter(|p| *p > 0.0)?)))
+        .collect();
+    Ok((rates, stables))
 }
 
 /// Сумма словами: «≈ $1 234.56». Мелочь меньше цента показывается как «< $0.01».

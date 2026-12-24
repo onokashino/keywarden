@@ -190,7 +190,8 @@ fn standard(steps: &[ChildNumber], net: Network, coin: Coin) -> bool {
         && hard(&steps[1], &|i| i == slip44(coin, net))
         && hard(&steps[2], &|_| true)
         && matches!(steps[3], ChildNumber::Normal { index: 0 | 1 })
-        && matches!(steps[4], ChildNumber::Normal { .. })
+        // дальше миллиона адресов ни один кошелёк не ищет: сдача туда пропала бы из виду
+        && matches!(steps[4], ChildNumber::Normal { index } if index < 1_000_000)
 }
 
 /// Ключ по этому пути действительно наш и платит на этот скрипт.
@@ -263,8 +264,9 @@ pub fn review_coin(
                 }
                 out
             }
-            (None, Some(w)) => w,
-            (None, None) => return Err(tr!("в транзакции нет данных о входе").into()),
+            // одной witness_utxo верить нельзя: у legacy-входа подпись не закрепляет сумму,
+            // и комиссия могла бы оказаться любой
+            (None, _) => return Err(tr!("в транзакции нет данных о входе").into()),
         };
         total_in = total_in.checked_add(utxo.value).ok_or_else(too_big)?;
         let mut mine = false;
@@ -405,6 +407,12 @@ pub fn describe(r: &Review, unit: &str) -> String {
 /// Подписать входы этого кошелька. Вызывать только после `review` и согласия человека.
 pub fn sign(psbt: &mut Psbt, master: &Xpriv) -> Result<(), String> {
     let secp = Secp256k1::new();
+    // rust-bitcoin подписывает и запись с отпечатком родителя корня (00000000) и путём 0/...,
+    // а `review` проверяет только записи со своим отпечатком: чужие убираем до подписи
+    let ours = master.fingerprint(&secp);
+    for input in &mut psbt.inputs {
+        input.bip32_derivation.retain(|_, (f, _)| *f == ours);
+    }
     let count = |p: &Psbt| p.inputs.iter().map(|i| i.partial_sigs.len()).sum::<usize>();
     let before = count(psbt);
     psbt.sign(master, &secp).map_err(|(_, errors)| {
@@ -463,7 +471,10 @@ pub fn watch_reply(
     };
     let named = |label: &str| label.eq_ignore_ascii_case(coin.id());
     for (label, text) in wallet::parse_addresses(xpubs) {
-        let Ok(key) = wallet_derive::parse_xpub(&text) else {
+        let Ok((origin, bare)) = wallet_derive::split_origin(&text) else {
+            continue;
+        };
+        let Ok(key) = wallet_derive::parse_xpub(bare) else {
             continue;
         };
         if !(named(&label) || label.is_empty() && key.coin == coin) {
@@ -474,11 +485,13 @@ pub fn watch_reply(
         let Ok(address) = key.address_on(coin, kind, 0, 0, test) else {
             continue;
         };
+        // происхождение нужно аппаратному кошельку: по нему он узнаёт свои входы в PSBT
+        let (fingerprint, path) = origin.unwrap_or_default();
         return Some(Response::WalletAccount {
-            xpub: Some(text),
+            xpub: Some(bare.to_string()),
             address,
-            fingerprint: String::new(),
-            path: String::new(),
+            fingerprint,
+            path,
             watch: Some(Box::default()),
         });
     }
@@ -1001,6 +1014,58 @@ mod tests {
         p.inputs[0].witness_utxo = None;
         p.inputs[0].non_witness_utxo.as_mut().unwrap().output[0].value = Amount::from_sat(61_000);
         assert!(review(&p, &m, NET).is_err());
+    }
+
+    #[test]
+    fn input_without_previous_transaction_is_refused() {
+        // у legacy-входа подпись сумму не закрепляет: верить одной witness_utxo нельзя
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        p.inputs[0].non_witness_utxo = None;
+        assert!(review(&p, &m, NET).is_err());
+    }
+
+    #[test]
+    fn hidden_input_under_root_parent_fingerprint_is_not_signed() {
+        // запись (00000000, 0/84'/1'/0'/0/1) review не проверяет, а rust-bitcoin выводит по ней
+        // наш ключ: такой вход не должен получить подпись
+        let m = wallet();
+        let (mut p, _) = psbt(&m, "m/84'/1'/0'/1/0");
+        let (hidden_pk, _, hidden_script) = key(&m, "m/84'/1'/0'/0/1");
+        let prev = Transaction {
+            version: Version::TWO,
+            lock_time: LockTime::ZERO,
+            input: vec![],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000_000),
+                script_pubkey: hidden_script,
+            }],
+        };
+        p.unsigned_tx.input.push(TxIn {
+            previous_output: OutPoint {
+                txid: prev.compute_txid(),
+                vout: 0,
+            },
+            script_sig: ScriptBuf::new(),
+            sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
+            witness: Witness::new(),
+        });
+        let mut input = bitcoin::psbt::Input {
+            witness_utxo: Some(prev.output[0].clone()),
+            non_witness_utxo: Some(prev),
+            ..Default::default()
+        };
+        let disguised: DerivationPath = "m/0/84'/1'/0'/0/1".parse().unwrap();
+        input
+            .bip32_derivation
+            .insert(hidden_pk.inner, (Fingerprint::default(), disguised));
+        p.inputs.push(input);
+        sign(&mut p, &m).unwrap();
+        assert_eq!(p.inputs[0].partial_sigs.len(), 1);
+        assert!(
+            p.inputs[1].partial_sigs.is_empty(),
+            "скрытый вход не подписан"
+        );
     }
 
     #[test]

@@ -144,27 +144,28 @@ pub struct Swap {
     pub deadline: u64,
 }
 
-fn word(v: u128) -> [u8; 32] {
+/// Слово ABI (32 байта) из числа. Эти четыре функции общие для dex, sun и swap.
+pub(crate) fn word(v: u128) -> [u8; 32] {
     let mut w = [0u8; 32];
     w[16..].copy_from_slice(&v.to_be_bytes());
     w
 }
 
-fn address_word(a: &[u8; 20]) -> [u8; 32] {
+pub(crate) fn address_word(a: &[u8; 20]) -> [u8; 32] {
     let mut w = [0u8; 32];
     w[12..].copy_from_slice(a);
     w
 }
 
 /// Число из слова; `None`, если оно не помещается в 128 бит (такими суммы не бывают).
-fn number(w: &[u8]) -> Option<u128> {
+pub(crate) fn number(w: &[u8]) -> Option<u128> {
     if w.len() != 32 || w[..16] != [0; 16] {
         return None;
     }
     Some(u128::from_be_bytes(w[16..].try_into().ok()?))
 }
 
-fn address(w: &[u8]) -> Option<[u8; 20]> {
+pub(crate) fn address(w: &[u8]) -> Option<[u8; 20]> {
     if w.len() != 32 || w[..12] != [0; 12] {
         return None;
     }
@@ -294,6 +295,8 @@ pub enum Call {
     Single(Router, crate::sun::Single),
     /// разрешение известному роутеру тратить токен `tx.to`
     Approve(Router, Approval),
+    /// отзыв разрешения (`approve` на ноль) у любого контракта: прав это только убавляет
+    Revoke(Approval),
 }
 
 /// Годится ли разобранный обмен для подписи: есть нижняя граница, срок близкий, а монета
@@ -346,15 +349,15 @@ pub fn review(tx: &Tx, now: u64) -> Result<Option<Call>, String> {
     if tx.value == 0
         && let Some(a) = Approval::parse(&tx.data)
     {
+        if a.amount == 0 {
+            return Ok(Some(Call::Revoke(a)));
+        }
         // разрешать тратить токен можно только известному роутеру
         let known =
             router(tx.chain_id, &a.spender).or(v3(tx.chain_id, &a.spender).map(|v| v.router));
         let Some(r) = known else {
             return Err(crate::tr!("разрешение тратить токен просит неизвестный контракт").into());
         };
-        if a.amount == 0 {
-            return Err(crate::tr!("разрешение на ноль токенов").into());
-        }
         return Ok(Some(Call::Approve(r, a)));
     }
     Ok(None)
@@ -583,6 +586,20 @@ mod tests {
             amount: 5_000_000,
         };
         assert!(review(&tx(USDT, 0, stranger.data()), NOW).is_err());
+        // отзыв (разрешение на ноль) годится у любого контракта: прав он только убавляет
+        let revoke = Approval {
+            spender: [0x33; 20],
+            amount: 0,
+        };
+        assert_eq!(
+            review(&tx(USDT, 0, revoke.data()), NOW).unwrap(),
+            Some(Call::Revoke(revoke.clone()))
+        );
+        // с монетами в придачу это уже не отзыв
+        assert!(!matches!(
+            review(&tx(USDT, 1, revoke.data()), NOW),
+            Ok(Some(Call::Revoke(_)))
+        ));
         // «без ограничения»: все биты единицы; это не разрешение, а чужой вызов
         let mut unlimited = a.data();
         let n = unlimited.len();

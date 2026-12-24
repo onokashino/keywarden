@@ -88,19 +88,32 @@ pub fn queued(
         }
         let price = hex_u128(&t["gasPrice"]).ok()?;
         let data = t["input"].as_str()?.trim_start_matches("0x");
-        Some((
-            Tx {
-                nonce,
-                gas_price: price,
-                gas: hex_u128(&t["gas"]).ok()? as u64,
-                to: evm::parse_address(t["to"].as_str()?).ok()?,
-                value: hex_u128(&t["value"]).ok()?,
-                data: data_encoding::HEXLOWER_PERMISSIVE
-                    .decode(data.as_bytes())
-                    .ok()?,
-                chain_id: 0,
-            },
-            price,
-        ))
+        let tx = Tx {
+            nonce,
+            gas_price: price,
+            gas: hex_u128(&t["gas"]).ok()? as u64,
+            to: evm::parse_address(t["to"].as_str()?).ok()?,
+            value: hex_u128(&t["value"]).ok()?,
+            data: data_encoding::HEXLOWER_PERMISSIVE
+                .decode(data.as_bytes())
+                .ok()?,
+            chain_id: 0,
+        };
+        // поля пришли от сервера: замену строим, только если они дают тот самый хеш,
+        // который кошелёк запомнил при отправке. Иначе сервер подменил получателя
+        let bytes = |name: &str| {
+            data_encoding::HEXLOWER_PERMISSIVE
+                .decode(t[name].as_str()?.trim_start_matches("0x").as_bytes())
+                .ok()
+        };
+        let mine = data_encoding::HEXLOWER_PERMISSIVE
+            .decode(hash.trim_start_matches("0x").as_bytes())
+            .ok()?;
+        let v = hex_u128(&t["v"]).ok()?;
+        if tx.signed_hash(v, &bytes("r")?, &bytes("s")?)[..] != mine[..] {
+            tracing::warn!("сервер вернул не ту транзакцию, что кошелёк отправлял");
+            return None;
+        }
+        Some((tx, price))
     })
 }

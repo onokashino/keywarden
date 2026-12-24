@@ -95,6 +95,20 @@ fn describe_call(t: &tron::Trigger, call: &sun::Call) -> String {
             ]
             .join("\n");
         }
+        sun::Call::Revoke(a) => {
+            let token: [u8; 20] = t.contract[1..].try_into().expect("20 байт");
+            return [
+                tr!(
+                    "Отозвать разрешение тратить {token}",
+                    token = tron::token_by_contract(false, &t.contract)
+                        .map_or_else(|| text(&token), |k| k.symbol.to_string())
+                ),
+                tr!("У контракта {spender}", spender = text(&a.spender)),
+                tr!("С адреса {from}", from = tron::address_text(&t.from)),
+                fee,
+            ]
+            .join("\n");
+        }
         sun::Call::Swap(s) => (
             sun::V2,
             token_text(&s.path[0], s.amount_in),
@@ -135,7 +149,8 @@ fn describe_call(t: &tron::Trigger, call: &sun::Call) -> String {
 
 /// Что делает перевод, словами для окна подтверждения.
 pub fn describe(action: &Action, test: bool) -> String {
-    let unit = if test { "tTRX" } else { "TRX" };
+    // номера сети в подписанных байтах нет: тестовую монету не смягчаем, подпись годна и в основной
+    let unit = "TRX";
     let t = match action {
         Action::Trx(t) => t,
         Action::Swap(t, call) => return describe_call(t, call),
@@ -207,7 +222,9 @@ pub fn describe(action: &Action, test: bool) -> String {
                 let gives = format!("{} USDT", evm::units_text(t.amount, 6));
                 return describe_swap(memo, gives, &t.to, &t.from, fee);
             }
-            let what = match tron::token_by_contract(test, &t.contract) {
+            let token = tron::token_by_contract(false, &t.contract)
+                .or_else(|| tron::token_by_contract(test, &t.contract));
+            let what = match token {
                 Some(token) => tr!(
                     "{amount} на {to}",
                     amount = format!(
@@ -258,6 +275,17 @@ pub fn describe(action: &Action, test: bool) -> String {
     .join("\n")
 }
 
+/// В транзакциях TRON и Solana нет номера сети: подпись для тестовой сети действует и в основной.
+pub(crate) fn with_network_warning(text: String, test: bool) -> String {
+    if !test {
+        return text;
+    }
+    format!(
+        "{text}\n{}",
+        tr!("Сеть по подписи не различить: эта подпись действует и в основной сети")
+    )
+}
+
 impl Daemon {
     pub(crate) async fn tron_sign(
         &self,
@@ -275,6 +303,13 @@ impl Daemon {
         // роутеры обмена есть только в основной сети
         if test && matches!(transfer, Action::Swap(..)) {
             return Err(invalid(tr!("Обмен работает только в Mainnet")));
+        }
+        if let Action::Token(t) = &transfer
+            && t.to == t.contract
+        {
+            return Err(invalid(tr!(
+                "получатель это адрес самого токена: монеты туда уйдут безвозвратно"
+            )));
         }
         let path = wallet_derive::default_path(Coin::Tron, Script::Legacy, account, index);
         let key = |s: &crate::wallet_sign::Secrets| s.key(&path, false).map_err(invalid);
@@ -296,7 +331,7 @@ impl Daemon {
                 coin = if test { "TRON Nile" } else { "TRON" },
                 title = title
             ),
-            text: describe(&transfer, test),
+            text: with_network_warning(describe(&transfer, test), test),
             reason: None,
             allow_always: false,
             always_minutes: None,
@@ -410,8 +445,15 @@ mod tests {
             "{text}"
         );
         assert!(text.contains("30 TRX"), "{text}");
-        // в тестовой сети этот контракт не известен: имя не показывается
+        // подпись из тестовой сети годна и в основной: контракт USDT назван как там
         let text = describe(&Action::Token(t.clone()), true);
+        assert!(text.contains("12.5 USDT"), "{text}");
+        // незнакомый контракт имени не получает: видно сырое количество
+        let unknown = tron::TokenTransfer {
+            contract: [0x41; 21],
+            ..t.clone()
+        };
+        let text = describe(&Action::Token(unknown), false);
         assert!(
             text.contains("12500000") && !text.contains("USDT"),
             "{text}"
@@ -522,6 +564,8 @@ mod tests {
             }),
             true,
         );
-        assert!(text.contains("100 tTRX") && text.contains("14"), "{text}");
+        // в тестовой сети монета названа как в основной: подпись годится в обеих
+        assert!(text.contains("100 TRX") && text.contains("14"), "{text}");
+        assert!(with_network_warning(text, true).contains("основной сети"));
     }
 }

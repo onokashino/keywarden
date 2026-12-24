@@ -510,6 +510,22 @@ Item {
                         Fact { name: qsTr("Не меньше"); value: form.quote.floor || ""; pending: !form.quoted }
                         Fact { name: qsTr("Комиссия обмена"); value: form.quote.fee || ""; pending: !form.quoted }
                         Fact { name: qsTr("Время"); value: form.quote.time || ""; pending: !form.quoted }
+                        Fact {
+                            visible: !!form.quote.market
+                            name: qsTr("По рынку")
+                            value: form.quote.market ? qsTr("%1 за %2").arg(form.quote.market.got).arg(form.quote.market.given) : ""
+                            pending: !form.quoted
+                        }
+                    }
+                    // курс заметно хуже рыночного: пул с малым запасом, плохой маршрут или подмена
+                    Text {
+                        visible: form.quoted && !!form.quote.market && form.quote.market.warn === true
+                        width: parent.width
+                        wrapMode: Text.Wrap
+                        text: qsTr("Вы получите на %1 меньше рыночной цены вместе с комиссиями. Проверьте сумму, другой маршрут или обменяйте меньше.").arg(form.quote.market ? form.quote.market.loss : "")
+                        color: Theme.danger
+                        font.pixelSize: Theme.fontSmall
+                        font.weight: Font.Medium
                     }
                     // обмен между сетями виден всем: адреса отправки и получения связаны навсегда
                     Text {
