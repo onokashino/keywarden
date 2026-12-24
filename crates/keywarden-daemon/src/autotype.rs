@@ -453,6 +453,11 @@ impl Daemon {
         window: Option<String>,
         sequence: Option<String>,
     ) -> Reply<Response> {
+        // GNOME и KDE: активное окно не узнать, печатает портал после выбора в лаунчере
+        #[cfg(target_os = "linux")]
+        if window.is_none() && crate::portal::needed() {
+            return self.autotype_portal(id, sequence).await;
+        }
         let target = match &window {
             Some(t) => Window {
                 id: String::new(),
@@ -523,6 +528,41 @@ impl Daemon {
         })
         .await?;
         tracing::info!("автоввод выполнен");
+        Ok(Response::Ok)
+    }
+
+    /// Автоввод через портал: запись выбирает человек, окно не сверяется (его не узнать),
+    /// поэтому набор идёт после паузы, когда лаунчер закрылся и фокус вернулся.
+    #[cfg(target_os = "linux")]
+    async fn autotype_portal(
+        &self,
+        id: Option<String>,
+        sequence: Option<String>,
+    ) -> Reply<Response> {
+        let Some(id) = id else {
+            return Ok(Response::AutoTypeChoices {
+                window: String::new(),
+                entries: vec![],
+            });
+        };
+        let seq = match sequence {
+            Some(s) => s,
+            None => self.read(|db| autotype::sequence_for(db, &id).map_err(model_err))?,
+        };
+        let actions = self.read(|db| autotype::compile(db, &id, &seq).map_err(invalid))?;
+        self.touch_entry(&id);
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        let restore = self.config().autotype_restore.clone();
+        let fresh = crate::portal::type_actions(&actions, restore)
+            .await
+            .map_err(invalid)?;
+        if let Some(token) = fresh {
+            self.update_config(move |c| {
+                c.autotype_restore = Some(token);
+                true
+            });
+        }
+        tracing::info!("автоввод через портал выполнен");
         Ok(Response::Ok)
     }
 }
