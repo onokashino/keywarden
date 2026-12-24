@@ -238,5 +238,20 @@
   "Расширение просит показать «{field}» записи «{title}».": "The extension asks to show “{field}” of “{title}”.",
   "эта запись правится только в приложении": "this entry can only be edited in the app",
   "поле «{name}» из расширения не правится": "field “{name}” cannot be edited from the extension",
-  "такой тип записи из расширения не создаётся": "this entry type cannot be created from the extension"
+  "такой тип записи из расширения не создаётся": "this entry type cannot be created from the extension",
+  "Собираю отзыв разрешения": "Building the approval revoke",
+  "Собираю ускорение перевода": "Building the speed-up",
+  "без предела": "unlimited",
+  "в этой сети у токенов нет разрешений": "tokens in this network have no approvals",
+  "в этой сети узлы такое ускорение не передают": "nodes of this network do not relay such a speed-up",
+  "в этом переводе нет монет на ваши адреса": "this transfer pays nothing to your addresses",
+  "ваш адрес": "your address",
+  "монет не хватает на комиссию ускорения": "not enough coins for the speed-up fee",
+  "перевод и так платит по ставке следующего блока: ускорять незачем": "the transfer already pays the next-block rate: no need to speed it up",
+  "ускорение стоило бы больше половины поступившего: лучше подождать": "the speed-up would cost more than half of what arrives: better wait",
+  "этот перевод отправлен не из этого кошелька: его можно только отменить": "this transfer was not sent from this wallet: it can only be cancelled",
+  "не похоже на xpub": "does not look like an xpub",
+  "не похоже на подписанный перевод: нужен PSBT или транзакция в hex": "does not look like a signed transfer: a PSBT or a transaction in hex is needed",
+  "сначала соберите перевод для подписи": "build the transfer for signing first",
+  "это не тот перевод, что был отдан на подпись": "this is not the transfer that was handed out for signing"
 }
