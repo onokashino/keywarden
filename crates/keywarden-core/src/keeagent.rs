@@ -79,6 +79,32 @@ fn unescape(s: String) -> String {
         .replace("&amp;", "&")
 }
 
+/// Поменять в настройках KeeAgent, предлагать ли ключ агентом и спрашивать ли перед
+/// подписью. Остальной XML (его пишет и KeePassXC) остаётся как был; ответ в UTF-8.
+pub fn with_flags(bytes: &[u8], offer: Option<bool>, confirm: Option<bool>) -> Option<Vec<u8>> {
+    let mut text = decode(bytes)?;
+    let set = |text: &mut String, name: &str, value: bool| -> Option<()> {
+        let open = format!("<{name}>");
+        let start = text.find(&open)? + open.len();
+        let end = text[start..].find(&format!("</{name}>"))? + start;
+        text.replace_range(start..end, if value { "true" } else { "false" });
+        Some(())
+    };
+    if let Some(on) = offer {
+        set(&mut text, "AllowUseOfSshKey", on)?;
+        set(&mut text, "AddAtDatabaseOpen", on)?;
+    }
+    if let Some(on) = confirm {
+        set(&mut text, "UseConfirmConstraintWhenAdding", on)?;
+    }
+    // кодировку в заголовке приводим к тому, чем пишем
+    Some(
+        text.replacen("encoding=\"utf-16\"", "encoding=\"UTF-8\"", 1)
+            .replacen("encoding=\"UTF-16\"", "encoding=\"UTF-8\"", 1)
+            .into_bytes(),
+    )
+}
+
 /// XML для нового ключа (UTF-8): ключ из вложения, добавлять при открытии базы.
 pub fn generate(attachment: &str, confirm: bool) -> Vec<u8> {
     format!(
@@ -124,6 +150,27 @@ mod tests {
         let s = parse(&bytes).unwrap();
         assert_eq!(s.attachment.as_deref(), Some("id_rsa"));
         assert!(!s.confirm);
+    }
+
+    #[test]
+    fn flags_change_and_the_rest_stays() {
+        let xml = String::from_utf8(generate("id_rsa", false))
+            .unwrap()
+            .replace("UTF-8", "UTF-16");
+        let mut bytes = vec![0xFF, 0xFE];
+        bytes.extend(xml.encode_utf16().flat_map(u16::to_le_bytes));
+        let changed = with_flags(&bytes, Some(false), Some(true)).unwrap();
+        let s = parse(&changed).unwrap();
+        assert!(!s.allow_use && !s.add_at_open && s.confirm);
+        assert_eq!(s.attachment.as_deref(), Some("id_rsa"));
+        assert!(
+            String::from_utf8(changed)
+                .unwrap()
+                .contains("encoding=\"UTF-8\"")
+        );
+        // ничего не меняем: тот же разбор
+        let same = with_flags(&generate("k", true), None, None).unwrap();
+        assert_eq!(parse(&same), parse(&generate("k", true)));
     }
 
     #[test]

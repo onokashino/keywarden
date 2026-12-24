@@ -38,6 +38,8 @@ struct Loaded {
     title: String,
     /// хосты из поля «Хост» записи (для ~/.ssh/keywarden/config)
     hosts: Vec<String>,
+    /// ключ только для этих хостов: другим не предлагается и не подписывает
+    only_hosts: bool,
     confirm: bool,
     key: PrivateKey,
 }
@@ -101,15 +103,117 @@ pub async fn serve(daemon: Arc<Daemon>) {
             }
         }
     });
+    #[cfg(unix)]
+    let listener = Listener(listener);
     if let Err(e) = ssh_agent_lib::agent::listen(listener, agent).await {
         tracing::error!("SSH-агент остановился: {e}");
     }
 }
 
+/// Самое длинное сообщение агенту, как AGENT_MAX_LEN в OpenSSH. Без предела хост, куда
+/// проброшен агент, прислал бы длину в гигабайты, и служба копила бы их в памяти.
 #[cfg(unix)]
-impl Agent<UnixListener> for KeyAgent {
-    fn new_session(&mut self, socket: &UnixStream) -> impl Session {
-        let cred = socket.peer_cred().ok();
+const MAX_MESSAGE: usize = 256 * 1024;
+
+/// Сокет агента, чьи соединения не принимают сообщений длиннее `MAX_MESSAGE`.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Listener(UnixListener);
+
+#[cfg(unix)]
+#[ssh_agent_lib::async_trait]
+impl ssh_agent_lib::agent::ListeningSocket for Listener {
+    type Stream = Limited;
+    async fn accept(&mut self) -> std::io::Result<Limited> {
+        let (inner, _) = self.0.accept().await?;
+        Ok(Limited {
+            inner,
+            header: [0; 4],
+            have: 0,
+            left: 0,
+        })
+    }
+}
+
+/// Соединение с клиентом агента: читает длины сообщений и рвёт связь на слишком длинном.
+#[cfg(unix)]
+#[derive(Debug)]
+struct Limited {
+    inner: UnixStream,
+    header: [u8; 4],
+    /// сколько байт длины следующего сообщения уже пришло
+    have: usize,
+    /// сколько байт текущего сообщения ещё впереди
+    left: usize,
+}
+
+#[cfg(unix)]
+impl tokio::io::AsyncRead for Limited {
+    fn poll_read(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        buf: &mut tokio::io::ReadBuf<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        use std::task::Poll;
+        let before = buf.filled().len();
+        match std::pin::Pin::new(&mut self.inner).poll_read(cx, buf) {
+            Poll::Ready(Ok(())) => {}
+            other => return other,
+        }
+        let this = &mut *self;
+        let mut fresh = &buf.filled()[before..];
+        while !fresh.is_empty() {
+            if this.left > 0 {
+                let n = this.left.min(fresh.len());
+                this.left -= n;
+                fresh = &fresh[n..];
+                continue;
+            }
+            this.header[this.have] = fresh[0];
+            this.have += 1;
+            fresh = &fresh[1..];
+            if this.have == 4 {
+                this.have = 0;
+                this.left = u32::from_be_bytes(this.header) as usize;
+                if this.left > MAX_MESSAGE {
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidData,
+                        "SSH agent message too long",
+                    )));
+                }
+            }
+        }
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[cfg(unix)]
+impl tokio::io::AsyncWrite for Limited {
+    fn poll_write(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+        data: &[u8],
+    ) -> std::task::Poll<std::io::Result<usize>> {
+        std::pin::Pin::new(&mut self.inner).poll_write(cx, data)
+    }
+    fn poll_flush(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_flush(cx)
+    }
+    fn poll_shutdown(
+        mut self: std::pin::Pin<&mut Self>,
+        cx: &mut std::task::Context<'_>,
+    ) -> std::task::Poll<std::io::Result<()>> {
+        std::pin::Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
+#[cfg(unix)]
+impl Agent<Listener> for KeyAgent {
+    fn new_session(&mut self, socket: &Limited) -> impl Session {
+        let cred = socket.inner.peer_cred().ok();
         let trusted = cred
             .as_ref()
             .is_some_and(|c| c.uid() == unsafe { libc::getuid() });
@@ -151,7 +255,7 @@ impl Agent<NamedPipeListener> for KeyAgent {
 /// Команда процесса-клиента для окна подтверждения (`ssh -T git@github.com`); на macOS пусто.
 #[cfg(unix)]
 fn client_command(pid: i32) -> String {
-    std::fs::read(format!("/proc/{pid}/cmdline"))
+    let command = std::fs::read(format!("/proc/{pid}/cmdline"))
         .map(|b| {
             b.split(|c| *c == 0)
                 .filter(|p| !p.is_empty())
@@ -159,7 +263,13 @@ fn client_command(pid: i32) -> String {
                 .collect::<Vec<_>>()
                 .join(" ")
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    // командную строку программа задаёт сама: переводы строк и смена направления письма
+    // нарисовали бы в окне подтверждения поддельный текст
+    #[cfg(target_os = "linux")]
+    return crate::requester::clean(&command);
+    #[cfg(not(target_os = "linux"))]
+    command
 }
 
 struct KeySession {
@@ -177,6 +287,49 @@ impl KeySession {
         let known = std::fs::read_to_string(ssh_dir().join("known_hosts")).unwrap_or_default();
         let cands = keywarden_core::ssh_setup::host_candidates(&self.client);
         keywarden_core::ssh_setup::known_host_name(&known, key, &cands)
+    }
+
+    /// Ключ подходит серверу, куда входят: `Some(true)` или `Some(false)`. Сервер узнаётся
+    /// по его ключу из session-bind (его подпись проверена) и known_hosts, а не по
+    /// командной строке. `None`: ssh не сообщил сервер (старше 8.9) или его нет в known_hosts.
+    fn fits(&self, keys: &[Arc<Loaded>]) -> Vec<Option<bool>> {
+        let Some((server, _)) = self.bound.as_ref() else {
+            return vec![None; keys.len()];
+        };
+        let known = std::fs::read_to_string(ssh_dir().join("known_hosts")).unwrap_or_default();
+        // хешированные имена узнаются только среди кандидатов: команда и поля «Хост» ключей
+        let mut cands = keywarden_core::ssh_setup::host_candidates(&self.client);
+        cands.extend(keys.iter().flat_map(|k| k.hosts.iter().cloned()));
+        let names = keywarden_core::ssh_setup::known_host_names(&known, server, &cands);
+        if names.is_empty() {
+            return vec![None; keys.len()];
+        }
+        keys.iter()
+            .map(|k| {
+                Some(k.hosts.iter().any(|pattern| {
+                    names
+                        .iter()
+                        .any(|name| keywarden_core::ssh_setup::host_matches(pattern, name))
+                }))
+            })
+            .collect()
+    }
+
+    /// Ключи для этого входа по порядку: сначала заданные для этого сервера, потом общие.
+    /// Ключ «только для своих серверов» другим не достаётся: так сервер не узнаёт лишних
+    /// ключей, а ssh не упирается в «Too many authentication failures».
+    fn offered(&self) -> Vec<Arc<Loaded>> {
+        let keys = self.agent.keys();
+        let fits = self.fits(&keys);
+        let mut out: Vec<(bool, Arc<Loaded>)> = keys
+            .into_iter()
+            .zip(fits)
+            .filter(|(k, fit)| !k.only_hosts || *fit == Some(true))
+            .map(|(k, fit)| (fit == Some(true), k))
+            .collect();
+        // сортировка устойчивая: внутри групп порядок базы
+        out.sort_by_key(|(fit, _)| !fit);
+        out.into_iter().map(|(_, k)| k).collect()
     }
 }
 
@@ -196,7 +349,7 @@ impl KeyAgent {
         if !self.daemon.config().ssh_unlock_prompt {
             return false;
         }
-        let client: String = client.chars().take(80).collect();
+        // команда целиком (она уже очищена и не длиннее 300 знаков): окно показывает её переносами
         let reason = if client.is_empty() {
             tr!("SSH просит ключ из хранилища").to_string()
         } else {
@@ -275,6 +428,7 @@ fn load_keys(db: &Database) -> Vec<Loaded> {
                 &e,
                 e.get(fields::URL).unwrap_or_default(),
             )),
+            only_hosts: e.get(ONLY_HOSTS) == Some("1"),
             title,
             confirm: settings.confirm,
             key,
@@ -293,10 +447,17 @@ impl Session for KeySession {
         use ssh_agent_lib::proto::extension::SessionBind;
         match ext.parse_message::<SessionBind>() {
             Ok(Some(bind)) if bind.verify_signature().is_ok() => {
+                // как в OpenSSH: соединение, уже привязанное к входу на сервер, второй раз
+                // не привязывается, а пометка «через проброс» не снимается: иначе процесс на
+                // промежуточном сервере выдал бы свой запрос за обычный вход
+                if matches!(self.bound, Some((_, false))) {
+                    return Err(AgentError::Failure);
+                }
+                let forwarded = bind.is_forwarding || self.bound.as_ref().is_some_and(|(_, f)| *f);
                 let key = PublicKey::from(bind.host_key.clone())
                     .to_openssh()
                     .unwrap_or_default();
-                self.bound = Some((key, bind.is_forwarding));
+                self.bound = Some((key, forwarded));
                 Ok(None)
             }
             Ok(Some(_)) => Err(AgentError::Failure),
@@ -311,8 +472,7 @@ impl Session for KeySession {
             return Ok(vec![]);
         }
         Ok(self
-            .agent
-            .keys()
+            .offered()
             .iter()
             .map(|k| Identity {
                 credential: k.key.public_key().key_data().clone().into(),
@@ -326,24 +486,28 @@ impl Session for KeySession {
             return Err(AgentError::Failure);
         }
         let wanted: PublicKey = req.credential.key_data().clone().into();
+        // ключ «только для своих серверов» подписывает только для них
         let Some(k) = self
-            .agent
-            .keys()
+            .offered()
             .into_iter()
             .find(|k| k.key.public_key().key_data() == wanted.key_data())
         else {
+            tracing::info!("SSH: подпись отклонена: ключ не для этого сервера или его нет");
             return Err(AgentError::Failure);
         };
         let epoch = self.agent.daemon.change_stamp().map_or(0, |s| s.0);
-        let allowed = self
-            .agent
-            .allowed
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .get(&k.entry)
-            .is_some_and(|(e, until)| *e == epoch && Instant::now() < *until);
+        // через проброс агента каждая подпись спрашивается: «на 15 минут» отдало бы ключ
+        // любому процессу на том сервере
+        let forwarded = self.bound.as_ref().is_some_and(|(_, f)| *f);
+        let allowed = !forwarded
+            && self
+                .agent
+                .allowed
+                .lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .get(&k.entry)
+                .is_some_and(|(e, until)| *e == epoch && Instant::now() < *until);
         if k.confirm && !allowed {
-            let forwarded = self.bound.as_ref().is_some_and(|(_, f)| *f);
             let title = match self.server_name() {
                 Some(host) => tr!(
                     "Вход на {host} ключом «{title}»",
@@ -368,7 +532,7 @@ impl Session for KeySession {
                 title,
                 text: text.join("\n"),
                 reason: None,
-                allow_always: true,
+                allow_always: !forwarded,
                 always_minutes: Some(ALLOW_MINUTES),
                 queued: 0,
             };
@@ -379,7 +543,7 @@ impl Session for KeySession {
                     tracing::info!("SSH: подпись ключом «{}» отклонена пользователем", k.title);
                     return Err(AgentError::Failure);
                 }
-                Decision::Always => {
+                Decision::Always if !forwarded => {
                     let until = Instant::now() + Duration::from_secs(u64::from(ALLOW_MINUTES) * 60);
                     self.agent
                         .allowed
@@ -387,7 +551,7 @@ impl Session for KeySession {
                         .unwrap_or_else(|p| p.into_inner())
                         .insert(k.entry.clone(), (epoch, until));
                 }
-                Decision::Once => {}
+                Decision::Always | Decision::Once => {}
             }
         }
         tracing::info!(entry = %k.entry, "SSH: подпись ключом «{}»", k.title);
@@ -399,37 +563,46 @@ fn ssh_dir() -> std::path::PathBuf {
     keywarden_core::platform::home().join(".ssh")
 }
 
-/// Включить или выключить строку Include в ~/.ssh/config; при выключении убрать и наш каталог.
-pub fn set_host_config(on: bool) {
+/// Включить или выключить строку Include в ~/.ssh/config; при выключении убрать и наши
+/// файлы хостов. Ошибка возвращается: настройка не должна считаться включённой, если
+/// конфиг ssh не изменился (например, он только для чтения из home-manager).
+pub fn set_host_config(on: bool) -> std::io::Result<()> {
     use keywarden_core::ssh_setup::{with_include, without_include};
     let dir = ssh_dir();
     let config = dir.join("config");
-    let res = (|| -> std::io::Result<()> {
-        keywarden_core::platform::create_private_dir(&dir)?;
-        let existed = config.exists();
-        let text = std::fs::read_to_string(&config).unwrap_or_default();
-        let new = if on {
-            with_include(&text)
-        } else {
-            without_include(&text)
-        };
-        if new != text {
-            std::fs::write(&config, new)?;
-            if !existed {
-                keywarden_core::platform::restrict_to_owner(&config)?;
-            }
+    keywarden_core::platform::create_private_dir(&dir)?;
+    // нечитаемый конфиг (не UTF-8, нет прав) не трогаем: пустой текст затёр бы его целиком
+    let text = match std::fs::read_to_string(&config) {
+        Ok(text) => Some(text),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
+    let existed = text.is_some();
+    let text = text.unwrap_or_default();
+    let new = if on {
+        with_include(&text)
+    } else {
+        without_include(&text)
+    };
+    if new != text {
+        keywarden_core::vault::write_atomic(&config, new.as_bytes())?;
+        if !existed {
+            keywarden_core::platform::restrict_to_owner(&config)?;
         }
-        if !on {
-            match std::fs::remove_dir_all(dir.join("keywarden")) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-        }
-        Ok(())
-    })();
-    if let Err(e) = res {
-        tracing::warn!("SSH: ~/.ssh/config: {e}");
     }
+    if !on {
+        // allowed_signers в том же каталоге нужен git для проверки подписей: его оставляем
+        let ours = dir.join("keywarden");
+        if let Ok(files) = std::fs::read_dir(&ours) {
+            for e in files.flatten() {
+                let name = e.file_name().to_string_lossy().into_owned();
+                if name == "config" || name.ends_with(".pub") {
+                    std::fs::remove_file(e.path())?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Держит ~/.ssh/keywarden/ в соответствии с ключами базы, пока настройка включена.
@@ -596,6 +769,9 @@ pub fn load_hosts(db: &Database) -> Vec<HostRec> {
         let some = |v: String| Some(v.trim().to_string()).filter(|v| !v.is_empty());
         let title = get(fields::TITLE);
         let (Some(alias), Some(address)) = (h::alias(&title), h::address(&get(fields::URL))) else {
+            tracing::warn!(
+                "SSH: у сервера «{title}» имя или адрес не годятся для ssh, он пропущен"
+            );
             continue;
         };
         if out.iter().any(|o| o.alias.eq_ignore_ascii_case(&alias)) {
@@ -907,6 +1083,84 @@ fn algorithm_label(k: &ssh_key::public::KeyData) -> String {
     }
 }
 
+/// Поле записи ключа: ключ только для серверов из поля «Хост».
+pub const ONLY_HOSTS: &str = "keywarden:ssh-only-hosts";
+
+/// Настройки ключа для агента: предлагается ли он, спрашивать ли перед подписью, только ли
+/// для своих серверов, и сами эти серверы.
+pub fn key_options(db: &Database, id: &str) -> model::Result<(bool, bool, bool, Vec<String>)> {
+    let e = db
+        .entry(model::parse_entry_id(id)?)
+        .ok_or(model::ModelError::EntryNotFound)?;
+    let s = e
+        .attachment_by_name(model::KEEAGENT_SETTINGS)
+        .and_then(|a| keeagent::parse(a.data.get()))
+        .ok_or_else(|| model::ModelError::AttachmentNotFound(model::KEEAGENT_SETTINGS.into()))?;
+    let hosts = keywarden_core::ssh_setup::hosts(&model::resolve(
+        db,
+        &e,
+        e.get(fields::URL).unwrap_or_default(),
+    ));
+    Ok((
+        s.allow_use && s.add_at_open,
+        s.confirm,
+        e.get(ONLY_HOSTS) == Some("1"),
+        hosts,
+    ))
+}
+
+/// Что поменять в настройках ключа для агента; `None` оставляет как было.
+pub struct KeyOptions {
+    pub offer: Option<bool>,
+    pub confirm: Option<bool>,
+    pub only_hosts: Option<bool>,
+    pub hosts: Option<String>,
+}
+
+/// Поменять настройки ключа для агента. Прежние значения уходят в историю записи.
+pub fn set_key_options(db: &mut Database, id: &str, change: &KeyOptions) -> model::Result<()> {
+    let KeyOptions {
+        offer,
+        confirm,
+        only_hosts,
+        hosts,
+    } = change;
+    let (offer, confirm, only_hosts) = (*offer, *confirm, *only_hosts);
+    let eid = model::parse_entry_id(id)?;
+    let settings = {
+        let e = db.entry(eid).ok_or(model::ModelError::EntryNotFound)?;
+        let old = e
+            .attachment_by_name(model::KEEAGENT_SETTINGS)
+            .map(|a| a.data.get().clone())
+            .ok_or_else(|| {
+                model::ModelError::AttachmentNotFound(model::KEEAGENT_SETTINGS.into())
+            })?;
+        keeagent::with_flags(&old, offer, confirm)
+            .ok_or_else(|| model::ModelError::AttachmentNotFound(model::KEEAGENT_SETTINGS.into()))?
+    };
+    let mut patch = model::EntryPatch::default();
+    match only_hosts {
+        Some(true) => patch.set.push(model::FieldSet::new(ONLY_HOSTS, "1")),
+        Some(false) => patch.remove.push(ONLY_HOSTS.into()),
+        None => {}
+    }
+    if let Some(hosts) = hosts {
+        patch
+            .set
+            .push(model::FieldSet::new(fields::URL, hosts.trim()));
+    }
+    model::update_entry(db, id, &patch)?;
+    if offer.is_some() || confirm.is_some() {
+        let mut e = db.entry_mut(eid).ok_or(model::ModelError::EntryNotFound)?;
+        e.remove_attachment_by_name(model::KEEAGENT_SETTINGS);
+        e.add_attachment(
+            model::KEEAGENT_SETTINGS,
+            keepass::db::Value::unprotected(settings),
+        );
+    }
+    Ok(())
+}
+
 /// Импорт ключа из файла OpenSSH в запись (для kw ssh-import): проверка формата и пароля.
 pub fn check_key(pem: &[u8], passphrase: &str) -> Result<String, String> {
     let k = PrivateKey::from_openssh(pem).map_err(|e| tr!("не ключ OpenSSH: {e}", e = e))?;
@@ -917,4 +1171,80 @@ pub fn check_key(pem: &[u8], passphrase: &str) -> Result<String, String> {
         k
     };
     k.public_key().to_openssh().map_err(|e| e.to_string())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    #[test]
+    fn key_options_change_settings_and_hosts_and_keep_the_rest() {
+        let mut db = Database::new();
+        let id = model::create_entry(
+            &mut db,
+            &model::EntryPatch {
+                kind: Some(model::EntryKind::SshKey),
+                set: vec![model::FieldSet::new("Title", "deploy")],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        {
+            let mut e = db.entry_mut(model::parse_entry_id(&id).unwrap()).unwrap();
+            e.add_attachment(
+                model::KEEAGENT_SETTINGS,
+                keepass::db::Value::unprotected(keeagent::generate("id_deploy", false)),
+            );
+        }
+        assert_eq!(key_options(&db, &id).unwrap(), (true, false, false, vec![]));
+        let change = KeyOptions {
+            offer: Some(false),
+            confirm: Some(true),
+            only_hosts: Some(true),
+            hosts: Some(" github.com, *.corp.example ".into()),
+        };
+        set_key_options(&mut db, &id, &change).unwrap();
+        let (offer, confirm, only, hosts) = key_options(&db, &id).unwrap();
+        assert_eq!((offer, confirm, only), (false, true, true));
+        assert_eq!(hosts, ["github.com", "*.corp.example"]);
+        // вложение ключа указывает туда же: менялись только флаги
+        let e = db.entry(model::parse_entry_id(&id).unwrap()).unwrap();
+        let s = keeagent::parse(
+            e.attachment_by_name(model::KEEAGENT_SETTINGS)
+                .unwrap()
+                .data
+                .get(),
+        );
+        assert_eq!(s.unwrap().attachment.as_deref(), Some("id_deploy"));
+        // снять ограничение
+        let off = KeyOptions {
+            offer: None,
+            confirm: None,
+            only_hosts: Some(false),
+            hosts: None,
+        };
+        set_key_options(&mut db, &id, &off).unwrap();
+        assert!(!key_options(&db, &id).unwrap().2);
+    }
+
+    #[tokio::test]
+    async fn too_long_message_drops_the_connection() {
+        let (inner, mut client) = UnixStream::pair().unwrap();
+        let mut limited = Limited {
+            inner,
+            header: [0; 4],
+            have: 0,
+            left: 0,
+        };
+        // обычное сообщение (длина 1, код 11) проходит
+        client.write_all(&[0, 0, 0, 1, 11]).await.unwrap();
+        let mut message = [0u8; 5];
+        limited.read_exact(&mut message).await.unwrap();
+        // длина больше предела рвёт связь, тело копить не начинаем
+        let huge = u32::try_from(MAX_MESSAGE + 1).unwrap().to_be_bytes();
+        client.write_all(&huge).await.unwrap();
+        let mut header = [0u8; 4];
+        assert!(limited.read_exact(&mut header).await.is_err());
+    }
 }

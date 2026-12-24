@@ -387,9 +387,44 @@ pub fn host_candidates(command: &str) -> Vec<String> {
 /// Имя сервера с этим ключом (`тип base64`) по known_hosts. Хешированные имена (`|1|соль|хэш`)
 /// проверяются на кандидатах, обычные берутся как есть.
 pub fn known_host_name(known_hosts: &str, key: &str, candidates: &[String]) -> Option<String> {
+    known_host_names(known_hosts, key, candidates)
+        .into_iter()
+        .next()
+}
+
+/// Подходит ли имя сервера под образец из записи: `*` и `?` как в ssh_config, регистр не
+/// важен, порт у имени (`host:2222`) не учитывается.
+pub fn host_matches(pattern: &str, host: &str) -> bool {
+    fn glob(p: &[u8], h: &[u8]) -> bool {
+        match (p.split_first(), h.split_first()) {
+            (None, None) => true,
+            (Some((b'*', rest)), _) => glob(rest, h) || (!h.is_empty() && glob(p, &h[1..])),
+            (Some((b'?', rest)), Some((_, h_rest))) => glob(rest, h_rest),
+            (Some((a, rest)), Some((b, h_rest))) => a == b && glob(rest, h_rest),
+            _ => false,
+        }
+    }
+    let host = host.rsplit_once(':').map_or(host, |(name, _)| name);
+    glob(
+        pattern.to_ascii_lowercase().as_bytes(),
+        host.to_ascii_lowercase().as_bytes(),
+    )
+}
+
+/// Все имена сервера с этим ключом по known_hosts, в порядке строк. Хешированные имена
+/// узнаются только среди кандидатов.
+pub fn known_host_names(known_hosts: &str, key: &str, candidates: &[String]) -> Vec<String> {
     use hmac::{Hmac, KeyInit, Mac};
+    let mut out: Vec<String> = vec![];
+    let mut add = |name: String| {
+        if !out.contains(&name) {
+            out.push(name);
+        }
+    };
     let b64 = |s: &str| data_encoding::BASE64.decode(s.as_bytes()).ok();
-    let want = key.split_whitespace().nth(1)?;
+    let Some(want) = key.split_whitespace().nth(1) else {
+        return out;
+    };
     for line in known_hosts.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') || line.starts_with('@') {
@@ -416,21 +451,40 @@ pub fn known_host_name(known_hosts: &str, key: &str, candidates: &[String]) -> O
                     };
                     mac.update(c.as_bytes());
                     if mac.finalize().into_bytes().as_slice() == hash.as_slice() {
-                        return Some(c.clone());
+                        add(c.clone());
                     }
                 }
             } else if !h.starts_with('!') {
                 // [host]:2222 -> host:2222
-                return Some(h.replace(['[', ']'], ""));
+                add(h.replace(['[', ']'], ""));
             }
         }
     }
-    None
+    out
 }
 
 #[cfg(test)]
 mod known_hosts_tests {
     use super::*;
+
+    #[test]
+    fn server_names_and_patterns() {
+        let known = "a.example.com,10.0.0.1 ssh-ed25519 AAAAkey\nother ssh-ed25519 AAAAnot\n[b.example.com]:2222 ssh-ed25519 AAAAkey\n";
+        let key = "ssh-ed25519 AAAAkey";
+        assert_eq!(
+            known_host_names(known, key, &[]),
+            ["a.example.com", "10.0.0.1", "b.example.com:2222"]
+        );
+        assert_eq!(
+            known_host_name(known, key, &[]).as_deref(),
+            Some("a.example.com")
+        );
+        assert!(host_matches("*.example.com", "b.example.com:2222"));
+        assert!(host_matches("A.EXAMPLE.com", "a.example.com"));
+        assert!(host_matches("10.0.0.?", "10.0.0.1"));
+        assert!(!host_matches("*.example.com", "example.com"));
+        assert!(!host_matches("a.example.com", "a.example.com.evil"));
+    }
 
     #[test]
     fn candidates_from_command() {
@@ -583,14 +637,6 @@ pub const TERMINALS: [(&str, &str); 9] = [
     ("xfce4-terminal", "-x"),
     ("xterm", "-e"),
 ];
-
-/// Установленные терминалы для выбора в настройках (на Windows и macOS выбора нет).
-pub fn installed_terminals() -> Vec<(&'static str, &'static str)> {
-    #[cfg(all(unix, not(target_os = "macos")))]
-    return TERMINALS.into_iter().filter(|(t, _)| which(t)).collect();
-    #[cfg(not(all(unix, not(target_os = "macos"))))]
-    vec![]
-}
 
 #[cfg(not(target_os = "macos"))]
 fn which(prog: &str) -> bool {
