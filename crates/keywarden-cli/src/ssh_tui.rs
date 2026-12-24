@@ -387,9 +387,11 @@ impl App {
     }
 }
 
-pub fn pick(b: &mut dyn Backend, config: String) -> anyhow::Result<Exit> {
+/// `query`: с чем открыть строку поиска (`kw ssh prod` при нескольких совпадениях).
+pub fn pick(b: &mut dyn Backend, config: String, query: &str) -> anyhow::Result<Exit> {
     let servers = b.servers()?;
     let mut app = App::new(b.entries()?, &servers, config);
+    app.query = query.to_string();
     let mut terminal = ratatui::init();
     let res = run(&mut terminal, &mut app, b);
     ratatui::restore();
@@ -729,7 +731,8 @@ fn prompt_done(
         Ask::Edit(i) => {
             let h = app.hosts[i].clone();
             if let Source::Server { id, .. } = &h.source {
-                if ssh_setup::ssh_args(&input).is_none() {
+                // сервер из базы служба читает этим же правилом: иначе он молча пропал бы
+                if keywarden_core::ssh_hosts::address(&input).is_none() {
                     app.status = Some((bad_address(), true));
                 } else {
                     save_url(app, b, id, input, tr!("Сохранено").into());

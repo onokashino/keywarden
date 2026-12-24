@@ -23,6 +23,16 @@ step "add card"; $B/kw mkgroup Finance/Cards
 $B/kw add -t card --title "Mir" -g Finance/Cards --field "Cardholder=PETR" --field "Card Number=2200111122223333"
 $B/kw show Mir
 step "edit"; $B/kw edit GitHub --url https://github.com/login --field "Recovery code=NEW-CODE"
+step "секреты для скриптов: kw read, kw run, --json и коды выхода"
+$B/kw read kw://Mir/Cardholder | grep -x PETR
+$B/kw read "kw://Mir/card number" -n | grep -qx 2200111122223333
+[ "$($B/kw --json read kw://Mir/Cardholder)" = '{"value":"PETR"}' ]
+printf 'HOLDER=kw://Mir/Cardholder\nPLAIN=x\n' > $W/env.kw
+[ "$($B/kw run --env-file $W/env.kw -- sh -c 'echo "$HOLDER-$PLAIN"')" = "PETR-x" ]
+[ "$($B/kw run --env-file $W/env.kw --mask -- sh -c 'echo "$HOLDER"')" = "<concealed by kw>" ]
+$B/kw --json tags | grep -q '"tag"'
+set +e; $B/kw show "нет такой записи" 2>/dev/null; code=$?; set -e; [ $code -eq 3 ]
+step "автодополнение и man"; $B/kw completions bash | bash -n; $B/kw man | grep -q "^.TH"; $B/kw man --dir $W/man >/dev/null; [ -f $W/man/kw-read.1 ]
 step "generate"; $B/kw generate -l 24; $B/kw generate -p -w 5
 step "attach"; echo "hello" > $W/note.txt; $B/kw attach GitHub $W/note.txt --name extra.txt; $B/kw attachment GitHub extra.txt
 step "импорт Bitwarden"; $B/kw import-bitwarden crates/keywarden-core/tests/fixtures/bitwarden.json
@@ -107,7 +117,10 @@ echo new-pw | keepassxc-cli ls -q -k $W/new.keyx $W/db.kdbx | grep -q GitHub
 $B/kw lock
 ! echo t | $B/kw unlock --password-stdin
 echo new-pw | $B/kw unlock --password-stdin
-printf 'new-pw\nt\n' | $B/kw passwd --password-stdin
+# смена одного пароля оставляет файл-ключ частью ключа
+printf 'new-pw\nnew-pw2\n' | $B/kw passwd --password-stdin
+echo new-pw2 | keepassxc-cli ls -q -k $W/new.keyx $W/db.kdbx | grep -q GitHub
+printf 'new-pw2\nt\n' | $B/kw passwd --password-stdin --no-keyfile
 echo t | keepassxc-cli ls -q $W/db.kdbx | grep -q GitHub
 step "несколько баз: профиль work со своим демоном"
 printf 'w\nw\n' | keepassxc-cli db-create -q -p $W/work.kdbx >/dev/null 2>&1

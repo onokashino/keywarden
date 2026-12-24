@@ -1,6 +1,7 @@
 //! kw: командная строка Keywarden. Всё делает keywardend, kw только спрашивает и печатает.
 
 mod browser;
+mod refs;
 mod ssh_tui;
 mod term;
 
@@ -29,6 +30,9 @@ struct Cli {
     #[arg(help = tr!("база (профиль): по умолчанию основная; также KEYWARDEN_PROFILE"))]
     #[arg(long, global = true)]
     profile: Option<String>,
+    #[arg(help = tr!("вывод в JSON для скриптов (списки, записи, состояние, коды)"))]
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     cmd: Cmd,
 }
@@ -37,6 +41,7 @@ struct Cli {
 enum WalletCmd {
     #[command(about = tr!("Сохранённые адреса: название, подпись, сеть, адрес (через табуляцию)"))]
     Addresses {
+        #[arg(help = tr!("фильтр по названию, подписи, сети или адресу"))]
         #[arg(default_value = "")]
         query: String,
     },
@@ -46,6 +51,8 @@ enum WalletCmd {
 enum SyncCmd {
     #[command(about = tr!("Журнал синхронизаций и версия, которая ждёт решения"))]
     Status,
+    #[command(about = tr!("Синхронизировать сейчас: файл базы и WebDAV"))]
+    Now,
     #[command(about = tr!("Принять удаления из версии на паузе"))]
     Accept,
     #[command(about = tr!("Отклонить удаления: записи останутся и вернутся на другие устройства"))]
@@ -54,7 +61,9 @@ enum SyncCmd {
     Revert { id: u64 },
     #[command(about = tr!("Копия базы на сервере WebDAV: адрес файла или папки"))]
     Webdav {
+        #[arg(help = tr!("адрес файла или папки на сервере (https://…)"))]
         url: Option<String>,
+        #[arg(help = tr!("логин на сервере"))]
         #[arg(long, short = 'u', default_value = "")]
         user: String,
         #[arg(help = tr!("пароль от сервера одной строкой из stdin"))]
@@ -63,6 +72,9 @@ enum SyncCmd {
         #[arg(help = tr!("выключить WebDAV"))]
         #[arg(long)]
         off: bool,
+        #[arg(help = tr!("доверять своему сертификату сервера с этим отпечатком SHA-256"))]
+        #[arg(long, value_name = "SHA256")]
+        cert: Option<String>,
     },
     #[command(about = tr!("Обмен базой с компьютерами в той же сети: on или off"))]
     Lan { state: String },
@@ -70,6 +82,7 @@ enum SyncCmd {
     Offer,
     #[command(about = tr!("Получить базу с компьютера в этой сети по одноразовому коду"))]
     Receive {
+        #[arg(help = tr!("одноразовый код с другого компьютера"))]
         code: String,
         #[arg(help = tr!("куда положить файл базы (по умолчанию: домашняя папка)"))]
         #[arg(long)]
@@ -85,8 +98,10 @@ enum Cmd {
     ProfileAdd { name: String, db: PathBuf },
     #[command(about = tr!("Открыть базу (по умолчанию из конфига)"))]
     Unlock {
+        #[arg(help = tr!("файл базы (по умолчанию из конфига)"))]
         #[arg(long)]
         db: Option<PathBuf>,
+        #[arg(help = tr!("файл-ключ"))]
         #[arg(long, short = 'k')]
         keyfile: Option<PathBuf>,
         #[arg(help = tr!("база открывается только файлом-ключом"))]
@@ -104,6 +119,7 @@ enum Cmd {
     },
     #[command(about = tr!("Задать PIN быстрой разблокировки (нужен мастер-пароль) или убрать его"))]
     Pin {
+        #[arg(help = tr!("убрать PIN"))]
         #[arg(long)]
         remove: bool,
         #[arg(help = tr!("две строки со stdin: мастер-пароль, затем PIN"))]
@@ -118,11 +134,15 @@ enum Cmd {
     Ping,
     #[command(about = tr!("Создать новую базу KDBX 4 (Argon2id, 256 МиБ, ~1 с на разблокировку)"))]
     New {
+        #[arg(help = tr!("куда создать файл базы"))]
         path: PathBuf,
+        #[arg(help = tr!("файл-ключ (создать: kw keyfile ПУТЬ)"))]
         #[arg(long, short = 'k')]
         keyfile: Option<PathBuf>,
+        #[arg(help = tr!("шифр"))]
         #[arg(long, value_enum, default_value = "aes256")]
         cipher: CipherArg,
+        #[arg(help = tr!("без пароля, только файл-ключ"))]
         #[arg(long)]
         no_password: bool,
         #[arg(long, help = tr!("пароль одной строкой со stdin (для скриптов)"))]
@@ -131,16 +151,27 @@ enum Cmd {
         #[arg(long, short = 'y', value_name = "SLOT[:SERIAL]")]
         yubikey: Option<String>,
     },
+    #[command(about = tr!("Автодополнение команд: kw completions bash > ~/.local/share/bash-completion/completions/kw"))]
+    Completions {
+        #[arg(help = tr!("оболочка"))]
+        shell: clap_complete::Shell,
+    },
+    #[command(about = tr!("Страница man: без --dir в stdout, с --dir kw.1 и страницы всех команд"))]
+    Man {
+        #[arg(help = tr!("каталог для страниц, например ~/.local/share/man/man1"))]
+        #[arg(long)]
+        dir: Option<PathBuf>,
+    },
     #[command(about = tr!("Подключённые YubiKey"))]
     Yubikeys,
     #[command(about = tr!("Найти записи (нечёткий поиск по названию, логину, адресу)"))]
     Search {
+        #[arg(help = tr!("что искать; пусто: все записи"))]
         #[arg(default_value = "")]
         query: String,
+        #[arg(help = tr!("сколько записей показать"))]
         #[arg(long, short = 'n', default_value_t = 30)]
         limit: usize,
-        #[arg(long)]
-        json: bool,
     },
     #[command(about = tr!("Синхронизация: журнал, решение по массовому удалению, отмена слияния"))]
     Sync {
@@ -154,17 +185,42 @@ enum Cmd {
     },
     #[command(about = tr!("Показать запись"))]
     Show {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[arg(help = tr!("показать значения защищённых полей"))]
         #[arg(long, short = 'r')]
         reveal: bool,
-        #[arg(long)]
-        json: bool,
         #[command(flatten)]
         pick: Pick,
     },
+    #[command(about = tr!("Вывести один секрет для скрипта: kw read kw://запись/поле"))]
+    Read {
+        #[arg(help = tr!("ссылка kw://запись/поле (без поля: пароль) или название записи"))]
+        reference: String,
+        #[arg(help = tr!("поле, если ссылка без него: password, username, url, totp, notes или своё"))]
+        #[arg(long, short = 'f')]
+        field: Option<String>,
+        #[arg(help = tr!("без перевода строки в конце"))]
+        #[arg(long, short = 'n')]
+        no_newline: bool,
+        #[command(flatten)]
+        pick: Pick,
+    },
+    #[command(about = tr!("Запустить команду с секретами в переменных окружения: значения kw://запись/поле заменяются секретами"))]
+    Run {
+        #[arg(help = tr!("файл с переменными ИМЯ=значение; можно несколько"))]
+        #[arg(long = "env-file", value_name = "FILE")]
+        env_file: Vec<PathBuf>,
+        #[arg(help = tr!("прятать секреты в выводе команды (вывод идёт построчно, без терминала)"))]
+        #[arg(long)]
+        mask: bool,
+        #[arg(help = tr!("команда и её аргументы после --"))]
+        #[arg(trailing_var_arg = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
     #[command(about = tr!("Скопировать поле в буфер (очистится через 30 с)"))]
     Copy {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[arg(help = tr!("password, username, url, totp, notes или имя своего поля"))]
         #[arg(long, short = 'f', default_value = "password")]
@@ -174,7 +230,9 @@ enum Cmd {
     },
     #[command(about = tr!("Код 2FA"))]
     Totp {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("скопировать код в буфер"))]
         #[arg(long, short = 'c')]
         copy: bool,
         #[command(flatten)]
@@ -182,8 +240,10 @@ enum Cmd {
     },
     #[command(about = tr!("Добавить запись"))]
     Add {
+        #[arg(help = tr!("тип записи"))]
         #[arg(long = "type", short = 't', value_enum, default_value = "login")]
         kind: KindArg,
+        #[arg(help = tr!("название записи"))]
         #[arg(long)]
         title: String,
         #[command(flatten)]
@@ -191,9 +251,12 @@ enum Cmd {
     },
     #[command(about = tr!("Изменить запись (старая версия уходит в историю)"))]
     Edit {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("новое название"))]
         #[arg(long)]
         title: Option<String>,
+        #[arg(help = tr!("сменить тип записи"))]
         #[arg(long = "type", value_enum)]
         kind: Option<KindArg>,
         #[command(flatten)]
@@ -213,7 +276,7 @@ enum Cmd {
     #[command(about = tr!("2FA: задать, распознать QR, показать QR для телефона"))]
     #[command(subcommand)]
     Otp(OtpCmd),
-    #[command(about = tr!("Автоввод в активное окно niri (горячая клавиша): запись подбирается по заголовку окна, при нескольких открывается лаунчер для выбора"))]
+    #[command(about = tr!("Автоввод в активное окно (горячая клавиша): в niri и X11 запись подбирается по заголовку окна, при нескольких и в GNOME и KDE запись выбирают в лаунчере"))]
     Autotype {
         #[arg(help = tr!("конкретная запись вместо подбора"))]
         query: Option<String>,
@@ -228,7 +291,9 @@ enum Cmd {
     SecretsImport,
     #[command(about = tr!("Иконка сайта записи: скачать favicon (один запрос к сайту) или убрать (--clear)"))]
     Icon {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("убрать иконку"))]
         #[arg(long)]
         clear: bool,
         #[command(flatten)]
@@ -236,13 +301,16 @@ enum Cmd {
     },
     #[command(about = tr!("Дублировать запись (копия рядом, « (копия)» в названии)"))]
     Dup {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[command(flatten)]
         pick: Pick,
     },
     #[command(about = tr!("Переместить запись в группу (путь Finance/Cards, / для корня)"))]
     Mv {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("путь группы, / для корня"))]
         group: String,
         #[command(flatten)]
         pick: Pick,
@@ -251,6 +319,7 @@ enum Cmd {
     Tags,
     #[command(about = tr!("Удалить запись (сначала в корзину, из корзины насовсем)"))]
     Rm {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[command(flatten)]
         pick: Pick,
@@ -261,24 +330,32 @@ enum Cmd {
     Mkgroup { path: String },
     #[command(about = tr!("Сгенерировать пароль или парольную фразу"))]
     Generate {
+        #[arg(help = tr!("длина пароля"))]
         #[arg(long, short = 'l', default_value_t = 20)]
         length: usize,
+        #[arg(help = tr!("без знаков препинания"))]
         #[arg(long)]
         no_symbols: bool,
+        #[arg(help = tr!("без цифр"))]
         #[arg(long)]
         no_digits: bool,
         #[arg(help = tr!("парольная фраза из словаря EFF"))]
         #[arg(long, short = 'p')]
         passphrase: bool,
+        #[arg(help = tr!("слов во фразе"))]
         #[arg(long, short = 'w', default_value_t = 6)]
         words: usize,
+        #[arg(help = tr!("скопировать в буфер"))]
         #[arg(long, short = 'c')]
         copy: bool,
     },
     #[command(about = tr!("Приложить файл к записи"))]
     Attach {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("файл, который приложить"))]
         file: PathBuf,
+        #[arg(help = tr!("имя вложения (по умолчанию имя файла)"))]
         #[arg(long)]
         name: Option<String>,
         #[command(flatten)]
@@ -286,18 +363,24 @@ enum Cmd {
     },
     #[command(about = tr!("Сохранить вложение на диск"))]
     Attachment {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
+        #[arg(help = tr!("имя вложения"))]
         name: String,
+        #[arg(help = tr!("куда сохранить файл"))]
         #[arg(long, short = 'o')]
         output: Option<PathBuf>,
         #[command(flatten)]
         pick: Pick,
     },
-    #[command(about = tr!("Импортировать приватный ключ OpenSSH в запись «Ключ SSH» (пароль ключа спросит, если он есть)"))]
+    #[command(about = tr!("Импортировать приватный ключ (OpenSSH, PuTTY .ppk, PEM, PKCS#8) в запись «Ключ SSH»; пароль ключа спросит, если он есть"))]
     SshImport {
+        #[arg(help = tr!("файл приватного ключа"))]
         file: PathBuf,
+        #[arg(help = tr!("название записи"))]
         #[arg(long)]
         title: Option<String>,
+        #[arg(help = tr!("путь группы: Finance/Cards"))]
         #[arg(long, short = 'g')]
         group: Option<String>,
         #[arg(help = tr!("спрашивать подтверждение при каждом использовании ключа"))]
@@ -327,6 +410,7 @@ enum Cmd {
     },
     #[command(about = tr!("Создать новый ключ в записи «Ключ SSH» и показать открытый ключ"))]
     SshGenerate {
+        #[arg(help = tr!("название записи"))]
         #[arg(long)]
         title: String,
         #[arg(long = "type", short = 't', default_value = "ed25519", value_parser = ["ed25519", "ecdsa", "rsa"], help = tr!("алгоритм: ed25519 (рекомендуется), ecdsa (P-256) или rsa (4096, для старых серверов)"))]
@@ -335,6 +419,7 @@ enum Cmd {
         host: Option<String>,
         #[arg(long, help = tr!("комментарий ключа (по умолчанию название)"))]
         comment: Option<String>,
+        #[arg(help = tr!("путь группы: Finance/Cards"))]
         #[arg(long, short = 'g')]
         group: Option<String>,
         #[arg(long, help = tr!("спрашивать подтверждение при каждом использовании ключа"))]
@@ -353,6 +438,12 @@ enum Cmd {
         #[arg(help = tr!("без пароля, только файл-ключ"))]
         #[arg(long)]
         no_password: bool,
+        #[arg(help = tr!("убрать файл-ключ (по умолчанию нынешний остаётся частью ключа)"))]
+        #[arg(long, conflicts_with = "keyfile")]
+        no_keyfile: bool,
+        #[arg(help = tr!("убрать YubiKey (по умолчанию нынешний остаётся частью ключа)"))]
+        #[arg(long, conflicts_with = "yubikey")]
+        no_yubikey: bool,
         #[arg(help = tr!("текущий файл-ключ, если он не из конфига"))]
         #[arg(long)]
         current_keyfile: Option<PathBuf>,
@@ -367,8 +458,10 @@ enum Cmd {
     Keyfile { path: PathBuf },
     #[command(about = tr!("Настройки базы: без параметров показать, с параметрами изменить"))]
     DbSettings {
+        #[arg(help = tr!("название базы"))]
         #[arg(long)]
         name: Option<String>,
+        #[arg(help = tr!("описание базы"))]
         #[arg(long)]
         description: Option<String>,
         #[arg(help = tr!("корзина: on или off"))]
@@ -380,13 +473,16 @@ enum Cmd {
         #[arg(help = tr!("предел истории одной записи, МиБ (-1 без ограничения)"))]
         #[arg(long, allow_negative_numbers = true)]
         history_size: Option<i64>,
+        #[arg(help = tr!("шифр"))]
         #[arg(long, value_enum)]
         cipher: Option<CipherArg>,
         #[arg(help = tr!("память Argon2, МиБ"))]
         #[arg(long)]
         memory: Option<u64>,
+        #[arg(help = tr!("проходов Argon2"))]
         #[arg(long)]
         iterations: Option<u64>,
+        #[arg(help = tr!("потоков Argon2"))]
         #[arg(long)]
         parallelism: Option<u32>,
         #[arg(help = tr!("подобрать Argon2id под ~1 с на этом компьютере"))]
@@ -395,7 +491,9 @@ enum Cmd {
     },
     #[command(about = tr!("Экспорт: csv (пароли открытым текстом) или kdbx (копия базы с другим паролем)"))]
     Export {
+        #[arg(help = tr!("куда сохранить"))]
         path: PathBuf,
+        #[arg(help = tr!("формат файла"))]
         #[arg(long, short = 'f', value_enum, default_value = "csv")]
         format: ExportArg,
         #[arg(help = tr!("для kdbx: файл-ключ копии"))]
@@ -407,7 +505,9 @@ enum Cmd {
     },
     #[command(about = tr!("Импорт в новую папку: CSV (KeePassXC, Chrome, Firefox, Bitwarden, 1Password, Proton Pass), другая база KeePass (.kdbx, .kdb) или JSON Bitwarden. Формат по расширению, если не указан."))]
     Import {
+        #[arg(help = tr!("файл для импорта"))]
         file: PathBuf,
+        #[arg(help = tr!("формат (по умолчанию по расширению файла)"))]
         #[arg(long, short = 'f', value_enum)]
         format: Option<ImportArg>,
         #[arg(help = tr!("для KeePass: файл-ключ той базы"))]
@@ -419,9 +519,12 @@ enum Cmd {
     },
     #[command(about = tr!("Слить с другой копией этой базы (по UUID и времени правки, как Merge в KeePassXC)"))]
     Merge {
+        #[arg(help = tr!("другая копия этой базы"))]
         file: PathBuf,
+        #[arg(help = tr!("файл-ключ той копии"))]
         #[arg(long, short = 'k')]
         keyfile: Option<PathBuf>,
+        #[arg(help = tr!("пароль той копии одной строкой со stdin"))]
         #[arg(long)]
         password_stdin: bool,
     },
@@ -478,10 +581,13 @@ struct Pick {
 
 #[derive(Args)]
 struct EditArgs {
+    #[arg(help = tr!("логин"))]
     #[arg(long, short = 'u')]
     username: Option<String>,
+    #[arg(help = tr!("адрес сайта"))]
     #[arg(long)]
     url: Option<String>,
+    #[arg(help = tr!("заметки"))]
     #[arg(long)]
     notes: Option<String>,
     #[arg(help = tr!("путь группы: Finance/Cards"))]
@@ -502,6 +608,7 @@ struct EditArgs {
     #[arg(help = tr!("защищённое поле, значение спросить: --secret-field CVV"))]
     #[arg(long = "secret-field", value_name = "NAME")]
     secret_fields: Vec<String>,
+    #[arg(help = tr!("тег (можно несколько раз)"))]
     #[arg(long = "tag")]
     tags: Vec<String>,
     #[arg(help = tr!("срок действия ГГГГ-ММ-ДД или none (снять)"))]
@@ -538,6 +645,7 @@ impl From<KindArg> for EntryKind {
 enum OtpCmd {
     #[command(about = tr!("Задать 2FA записи: секрет base32, otpauth:// или KeeOtp"))]
     Set {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[arg(help = tr!("без значения kw спросит: так секрет не виден в списке процессов"))]
         value: Option<String>,
@@ -548,6 +656,7 @@ enum OtpCmd {
     Scan { file: Option<PathBuf> },
     #[command(about = tr!("QR-код записи в терминале, чтобы отсканировать телефоном (показывает секрет)"))]
     Qr {
+        #[arg(help = tr!("название, часть названия или id записи"))]
         query: String,
         #[command(flatten)]
         pick: Pick,
@@ -558,6 +667,8 @@ enum OtpCmd {
 enum ExportArg {
     Csv,
     Kdbx,
+    #[value(help = tr!("JSON для Bitwarden без шифрования: записи, папки, история паролей, ключи доступа"))]
+    Bitwarden,
     #[value(help = tr!("бэкап 2FAS: все коды 2FA"))]
     #[value(name = "2fas")]
     TwoFas,
@@ -570,6 +681,10 @@ enum ImportArg {
     Bitwarden,
     #[value(name = "2fas")]
     TwoFas,
+    #[value(name = "1password", help = tr!("экспорт 1Password (.1pux)"))]
+    OnePassword,
+    #[value(help = tr!("экспорт Proton Pass без шифрования (ZIP или JSON)"))]
+    Proton,
 }
 
 fn parse_on_off(s: &str) -> Result<bool, String> {
@@ -586,19 +701,55 @@ enum CipherArg {
     Chacha20,
 }
 
+/// Коды выхода для скриптов: что случилось, видно без разбора текста ошибки. 1 любая
+/// другая ошибка, 2 неверные аргументы (так отвечает разбор аргументов).
+mod exit {
+    pub const NOT_FOUND: i32 = 3;
+    pub const AMBIGUOUS: i32 = 4;
+    pub const LOCKED: i32 = 5;
+    pub const DENIED: i32 = 6;
+    pub const NO_DAEMON: i32 = 7;
+}
+
+/// Ошибка со своим кодом выхода.
+#[derive(Debug)]
+struct Exit(i32, String);
+
+impl std::fmt::Display for Exit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.1)
+    }
+}
+
+impl std::error::Error for Exit {}
+
+fn exit_error(code: i32, message: impl Into<String>) -> anyhow::Error {
+    anyhow::Error::new(Exit(code, message.into()))
+}
+
 fn main() {
     keywarden_core::platform::no_core_dumps();
+    keywarden_core::platform::quiet_broken_pipe();
     if let Err(e) = run(Cli::parse()) {
         term::fail(&format!("{e:#}"));
-        std::process::exit(1);
+        let code = e
+            .chain()
+            .find_map(|c| c.downcast_ref::<Exit>())
+            .map_or(1, |x| x.0);
+        std::process::exit(code);
     }
 }
 
 fn connect() -> Result<Client> {
-    Client::connect().context(if cfg!(target_os = "linux") {
-        tr!("keywardend не запущен (systemctl --user start keywardend)")
-    } else {
-        tr!("keywardend не запущен: откройте Keywarden или запустите keywardend")
+    Client::connect().map_err(|_| {
+        exit_error(
+            exit::NO_DAEMON,
+            if cfg!(target_os = "linux") {
+                tr!("keywardend не запущен (systemctl --user start keywardend)")
+            } else {
+                tr!("keywardend не запущен: откройте Keywarden или запустите keywardend")
+            },
+        )
     })
 }
 
@@ -618,7 +769,18 @@ fn call(c: &mut Client, req: Request) -> Result<Response> {
         Response::Error {
             code: ErrorCode::Locked,
             ..
-        } => bail!(tr!("база заблокирована, выполните kw unlock")),
+        } => Err(exit_error(
+            exit::LOCKED,
+            tr!("база заблокирована, выполните kw unlock"),
+        )),
+        Response::Error {
+            code: ErrorCode::NotFound,
+            message,
+        } => Err(exit_error(exit::NOT_FOUND, message)),
+        Response::Error {
+            code: ErrorCode::Denied | ErrorCode::WrongKey | ErrorCode::NeedsAuth,
+            message,
+        } => Err(exit_error(exit::DENIED, message)),
         Response::Error { message, .. } => Err(anyhow!(message)),
         r => Ok(r),
     }
@@ -706,11 +868,71 @@ fn run(cli: Cli) -> Result<()> {
             });
             return Ok(());
         }
+        // служба этим командам не нужна: `eval "$(kw ssh-env)"` в rc-файле не должен
+        // ломаться, пока служба перезапускается при обновлении
+        Cmd::SshEnv => {
+            let sock = keywarden_core::ipc::endpoint("ssh");
+            if cfg!(windows) {
+                // PowerShell; встроенный OpenSSH Windows понимает канал в SSH_AUTH_SOCK
+                println!("$env:SSH_AUTH_SOCK = '{}'", sock.display());
+            } else {
+                println!("export SSH_AUTH_SOCK={}", sock.display());
+            }
+            return Ok(());
+        }
+        Cmd::Completions { shell } => {
+            use clap::CommandFactory;
+            clap_complete::generate(*shell, &mut Cli::command(), "kw", &mut std::io::stdout());
+            return Ok(());
+        }
+        Cmd::Man { dir } => {
+            use clap::CommandFactory;
+            let cmd = Cli::command();
+            let Some(dir) = dir else {
+                clap_mangen::Man::new(cmd).render(&mut std::io::stdout())?;
+                return Ok(());
+            };
+            std::fs::create_dir_all(dir)?;
+            let written = man_pages(&cmd, "kw", dir)?;
+            term::done(tr!("Страниц записано: {n}. Проверка: man kw", n = written));
+            return Ok(());
+        }
+        Cmd::Yubikeys => {
+            let keys = keywarden_core::vault::yubikeys().map_err(|e| anyhow!(e))?;
+            if cli.json {
+                let list: Vec<_> = keys
+                    .iter()
+                    .map(|(serial, name)| serde_json::json!({"serial": serial, "name": name}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
+            if keys.is_empty() {
+                println!("{}", tr!("YubiKey не найден"));
+            }
+            for (serial, name) in keys {
+                println!("{serial}  {}", name.unwrap_or_default());
+            }
+            return Ok(());
+        }
+        Cmd::SshGitSign { off: true, .. } => {
+            keywarden_core::git_signing::disable().map_err(|e| anyhow!(e))?;
+            term::done(tr!("git больше не подписывает коммиты ключом Keywarden"));
+            return Ok(());
+        }
         _ => {}
     }
+    let json = cli.json;
     let mut c = connect()?;
     match cli.cmd {
-        Cmd::Profiles | Cmd::ProfileAdd { .. } | Cmd::BrowserSetup { .. } => unreachable!(),
+        Cmd::Profiles
+        | Cmd::ProfileAdd { .. }
+        | Cmd::BrowserSetup { .. }
+        | Cmd::SshEnv
+        | Cmd::Yubikeys
+        | Cmd::Completions { .. }
+        | Cmd::Man { .. }
+        | Cmd::SshGitSign { off: true, .. } => unreachable!(),
         Cmd::SshSetup { hosts, .. } => {
             let Response::Prefs { mut prefs } = call(&mut c, Request::Prefs { set: None })? else {
                 bail!(tr!("неожиданный ответ демона"));
@@ -730,7 +952,9 @@ fn run(cli: Cli) -> Result<()> {
         }
         Cmd::Status => {
             if let Response::Status(s) = call(&mut c, Request::Status)? {
-                if term::fancy_out() {
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&s)?);
+                } else if term::fancy_out() {
                     let n = s.entries as u64;
                     let plural = keywarden_core::i18n::plural(n, "запись", "записи", "записей");
                     if s.locked {
@@ -767,15 +991,6 @@ fn run(cli: Cli) -> Result<()> {
                         )
                     );
                 }
-            }
-        }
-        Cmd::Yubikeys => {
-            let keys = keywarden_core::vault::yubikeys().map_err(|e| anyhow!(e))?;
-            if keys.is_empty() {
-                println!("{}", tr!("YubiKey не найден"));
-            }
-            for (serial, name) in keys {
-                println!("{serial}  {}", name.unwrap_or_default());
             }
         }
         Cmd::Unlock {
@@ -886,6 +1101,11 @@ fn run(cli: Cli) -> Result<()> {
             term::ok(tr!("база создана и открыта"));
         }
         Cmd::Sync { cmd } => match cmd {
+            SyncCmd::Now => {
+                if let Response::Merged { summary } = call(&mut c, Request::SyncNow)? {
+                    term::done(summary);
+                }
+            }
             SyncCmd::Status => {
                 let Response::SyncJournal {
                     records,
@@ -896,6 +1116,12 @@ fn run(cli: Cli) -> Result<()> {
                 else {
                     bail!(tr!("нет ответа"))
                 };
+                if json {
+                    let body =
+                        serde_json::json!({"records": records, "held": held, "remote": remote});
+                    println!("{}", serde_json::to_string_pretty(&body)?);
+                    return Ok(());
+                }
                 let quiet = remote.as_ref().is_none_or(|r| {
                     r.webdav_url.is_none()
                         && r.lan_state.is_none()
@@ -963,6 +1189,7 @@ fn run(cli: Cli) -> Result<()> {
                 user,
                 password_stdin,
                 off,
+                cert,
             } => {
                 let url = if off {
                     String::new()
@@ -976,14 +1203,23 @@ fn run(cli: Cli) -> Result<()> {
                 } else {
                     Some(prompt(tr!("Пароль от сервера (Enter: прежний): "))?)
                 };
-                call(
+                let reply = call(
                     &mut c,
                     Request::WebdavSet {
-                        url,
+                        url: url.clone(),
                         user,
                         password,
+                        cert,
                     },
                 )?;
+                // свой сертификат сервера: отпечаток сверяют с сервером и подтверждают явно
+                if let Response::WebdavCertificate { fingerprint } = reply {
+                    term::warn(tr!(
+                        "Сертификат сервера не подписан известным центром. Отпечаток SHA-256:\n  {fingerprint}\nСверьте его с сервером и повторите с --cert {fingerprint}",
+                        fingerprint = fingerprint
+                    ));
+                    return Err(exit_error(exit::DENIED, tr!("сертификат не подтверждён")));
+                }
                 term::ok(if off {
                     tr!("WebDAV выключен")
                 } else {
@@ -1048,6 +1284,7 @@ fn run(cli: Cli) -> Result<()> {
             use keywarden_core::model::EntryKind;
             let entries = search(&mut c, &query, 500)?;
             let mut found = false;
+            let mut rows = vec![];
             for e in entries
                 .into_iter()
                 .filter(|e| e.kind == EntryKind::CryptoWallet)
@@ -1070,6 +1307,11 @@ fn run(cli: Cli) -> Result<()> {
                     .unwrap_or_default();
                 for (label, addr) in keywarden_core::wallet::parse_addresses(&text) {
                     found = true;
+                    if json {
+                        let nets = keywarden_core::wallet::address_networks(&addr);
+                        rows.push(serde_json::json!({"wallet": e.title, "label": label, "networks": nets, "address": addr}));
+                        continue;
+                    }
                     let nets = keywarden_core::wallet::address_networks(&addr).join(",");
                     println!(
                         "{}\t{}\t{}\t{}",
@@ -1081,10 +1323,16 @@ fn run(cli: Cli) -> Result<()> {
                 }
             }
             if !found {
-                bail!(tr!("адресов кошельков не найдено"));
+                return Err(exit_error(
+                    exit::NOT_FOUND,
+                    tr!("адресов кошельков не найдено"),
+                ));
+            }
+            if json {
+                println!("{}", serde_json::to_string_pretty(&rows)?);
             }
         }
-        Cmd::Search { query, limit, json } => {
+        Cmd::Search { query, limit } => {
             let entries = search(&mut c, &query, limit)?;
             if json {
                 println!("{}", serde_json::to_string_pretty(&entries)?);
@@ -1095,7 +1343,6 @@ fn run(cli: Cli) -> Result<()> {
         Cmd::Show {
             query,
             reveal,
-            json,
             pick,
         } => {
             let e = resolve(&mut c, &query, &pick)?;
@@ -1107,6 +1354,69 @@ fn run(cli: Cli) -> Result<()> {
             } else {
                 print_entry(&entry);
             }
+        }
+        Cmd::Read {
+            reference,
+            field,
+            no_newline,
+            pick,
+        } => {
+            let (entry, linked) = refs::split(&reference);
+            let value = field_value(&mut c, entry, field.as_deref().unwrap_or(linked), &pick)?;
+            if json {
+                println!("{}", serde_json::json!({ "value": value }));
+            } else {
+                print!("{value}{}", if no_newline { "" } else { "\n" });
+            }
+        }
+        Cmd::Run {
+            env_file,
+            mask,
+            command,
+        } => {
+            let mut vars: Vec<(String, String)> = std::env::vars().collect();
+            for file in &env_file {
+                let text = std::fs::read_to_string(file)
+                    .with_context(|| tr!("не прочитан {path}", path = file.display()))?;
+                let read = refs::env_file(&text).map_err(|e| anyhow!("{}: {e}", file.display()))?;
+                // файл главнее окружения: как у docker --env-file
+                vars.retain(|(name, _)| !read.iter().any(|(n, _)| n == name));
+                vars.extend(read);
+            }
+            let mut secrets = vec![];
+            let any = Pick { first: false };
+            for (name, value) in vars.iter_mut() {
+                if !value.starts_with(refs::SCHEME) {
+                    continue;
+                }
+                let (entry, field) = refs::split(value);
+                let secret = field_value(&mut c, entry, field, &any)
+                    .with_context(|| tr!("переменная {name}", name = name))?;
+                secrets.push(secret.clone());
+                *value = secret;
+            }
+            drop(c);
+            let mut child = std::process::Command::new(&command[0]);
+            child.args(&command[1..]).env_clear().envs(vars);
+            if !mask {
+                let status = child
+                    .status()
+                    .with_context(|| tr!("не запущена {cmd}", cmd = command[0]))?;
+                std::process::exit(status.code().unwrap_or(1));
+            }
+            let mut child = child
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped())
+                .spawn()
+                .with_context(|| tr!("не запущена {cmd}", cmd = command[0]))?;
+            let out = child.stdout.take().expect("вывод перенаправлен");
+            let err = child.stderr.take().expect("вывод перенаправлен");
+            let status = std::thread::scope(|scope| {
+                scope.spawn(|| refs::copy_masked(out, std::io::stdout(), &secrets));
+                scope.spawn(|| refs::copy_masked(err, std::io::stderr(), &secrets));
+                child.wait()
+            })?;
+            std::process::exit(status.code().unwrap_or(1));
         }
         Cmd::Copy { query, field, pick } => {
             let e = resolve(&mut c, &query, &pick)?;
@@ -1135,10 +1445,17 @@ fn run(cli: Cli) -> Result<()> {
                 )?;
             }
             if let Response::Totp { code } = call(&mut c, Request::Totp { id: e.id })? {
-                println!(
-                    "{}",
-                    tr!("{code}  ({s} с)", code = code.code, s = code.remaining)
-                );
+                // в скрипт (`$(kw totp X)`) только сам код, срок действия нужен глазам
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&code)?);
+                } else if std::io::stdout().is_terminal() {
+                    println!(
+                        "{}",
+                        tr!("{code}  ({s} с)", code = code.code, s = code.remaining)
+                    );
+                } else {
+                    println!("{}", code.code);
+                }
             }
         }
         Cmd::Add { kind, title, edit } => {
@@ -1174,6 +1491,10 @@ fn run(cli: Cli) -> Result<()> {
             let Response::Health { report: r } = call(&mut c, Request::Health { breaches })? else {
                 bail!(tr!("нет ответа"))
             };
+            if json {
+                println!("{}", serde_json::to_string_pretty(&r)?);
+                return Ok(());
+            }
             println!(
                 "{}",
                 tr!(
@@ -1299,11 +1620,17 @@ fn run(cli: Cli) -> Result<()> {
                 },
             )? {
                 {
-                    term::info(tr!(
-                        "к окну «{window}» подходит записей: {n}; выберите в лаунчере",
-                        window = window,
-                        n = entries.len()
-                    ));
+                    if window.is_empty() {
+                        term::info(tr!(
+                            "Этот рабочий стол не сообщает активное окно: выберите запись в лаунчере"
+                        ));
+                    } else {
+                        term::info(tr!(
+                            "к окну «{window}» подходит записей: {n}; выберите в лаунчере",
+                            window = window,
+                            n = entries.len()
+                        ));
+                    }
                     let ui = std::env::current_exe()
                         .ok()
                         .and_then(|p| p.parent().map(|d| d.join("keywarden-qt")))
@@ -1377,6 +1704,14 @@ fn run(cli: Cli) -> Result<()> {
             let Response::Tags { tags } = call(&mut c, Request::Tags)? else {
                 bail!(tr!("нет ответа"))
             };
+            if json {
+                let list: Vec<_> = tags
+                    .iter()
+                    .map(|(tag, n)| serde_json::json!({"tag": tag, "entries": n}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&list)?);
+                return Ok(());
+            }
             for (t, n) in tags {
                 println!("#{t}  [{n}]");
             }
@@ -1387,7 +1722,12 @@ fn run(cli: Cli) -> Result<()> {
             term::ok(tr!("«{title}» удалено", title = e.title));
         }
         Cmd::Groups => {
-            for g in groups(&mut c)?.iter().skip(1) {
+            let all = groups(&mut c)?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&all[1..])?);
+                return Ok(());
+            }
+            for g in all.iter().skip(1) {
                 let bin = if g.is_recycle_bin {
                     tr!("  (корзина)")
                 } else {
@@ -1540,8 +1880,14 @@ fn run(cli: Cli) -> Result<()> {
             host,
         } => {
             let data = std::fs::read(&file).with_context(|| file.display().to_string())?;
-            let encrypted = String::from_utf8_lossy(&data).contains("BEGIN OPENSSH PRIVATE KEY")
-                && is_encrypted_openssh(&data);
+            let text = String::from_utf8_lossy(&data);
+            // зашифрованный ключ PuTTY: строка «Encryption:» не «none»
+            let encrypted = (text.contains("BEGIN OPENSSH PRIVATE KEY")
+                && is_encrypted_openssh(&data))
+                || (keywarden_core::ppk::is_ppk(&data)
+                    && text.lines().any(|l| {
+                        l.starts_with("Encryption:") && l.trim_end() != "Encryption: none"
+                    }));
             let passphrase = match (encrypted, passphrase_stdin) {
                 (false, _) => None,
                 (true, true) => Some(read_stdin_line()?),
@@ -1682,7 +2028,7 @@ fn run(cli: Cli) -> Result<()> {
             if !std::io::stdout().is_terminal() {
                 bail!(tr!("нужен терминал; список: kw ssh --list"));
             }
-            match ssh_tui::pick(&mut TuiBackend(&mut c), config)? {
+            match ssh_tui::pick(&mut TuiBackend(&mut c), config, &q)? {
                 ssh_tui::Exit::Quit => {}
                 ssh_tui::Exit::Exec {
                     program,
@@ -1733,13 +2079,8 @@ fn run(cli: Cli) -> Result<()> {
                 "Открытый ключ выше: добавьте его на сервер или в GitHub"
             ));
         }
-        Cmd::SshGitSign { query, off, pick } => {
+        Cmd::SshGitSign { query, pick, .. } => {
             use keywarden_core::git_signing;
-            if off {
-                git_signing::disable().map_err(|e| anyhow!(e))?;
-                term::done(tr!("git больше не подписывает коммиты ключом Keywarden"));
-                return Ok(());
-            }
             let query = query.ok_or_else(|| anyhow!(tr!("укажите запись с ключом SSH")))?;
             let e = resolve_kind(&mut c, &query, &pick, Some(EntryKind::SshKey))?;
             let Response::Entry { entry } = call(
@@ -1808,6 +2149,8 @@ fn run(cli: Cli) -> Result<()> {
             keyfile,
             yubikey,
             no_password,
+            no_keyfile,
+            no_yubikey,
             current_keyfile,
             current_yubikey,
             password_stdin,
@@ -1817,7 +2160,15 @@ fn run(cli: Cli) -> Result<()> {
             };
             let (cur_pw, new_pw) = if password_stdin {
                 let mut lines = read_stdin_lines()?.into_iter();
-                (lines.next(), if no_password { None } else { lines.next() })
+                let cur = lines.next();
+                let new = if no_password { None } else { lines.next() };
+                // одна строка без --no-password дала бы базу без пароля, хотя об этом не просили
+                if !no_password && new.is_none() {
+                    bail!(tr!(
+                        "нужны две строки: текущий пароль и новый (или --no-password)"
+                    ));
+                }
+                (cur, new)
             } else {
                 let cur = prompt(tr!("Текущий мастер-пароль (пусто, если его нет): "))?;
                 let new = if no_password {
@@ -1836,10 +2187,14 @@ fn run(cli: Cli) -> Result<()> {
                 keyfile: current_keyfile.map(abs).or(st.keyfile),
                 yubikey: current_yubikey.or(st.yubikey),
             };
+            // нынешние файл-ключ и YubiKey остаются частью ключа, пока их не убрали явно:
+            // иначе смена одного пароля молча ослабила бы защиту базы
             let new = KeySpec {
                 password: new_pw,
-                keyfile: keyfile.map(abs),
-                yubikey,
+                keyfile: keyfile
+                    .map(abs)
+                    .or_else(|| current.keyfile.clone().filter(|_| !no_keyfile)),
+                yubikey: yubikey.or_else(|| current.yubikey.clone().filter(|_| !no_yubikey)),
             };
             call(&mut c, Request::ChangeKey { current, new })?;
             term::done(tr!(
@@ -1993,6 +2348,26 @@ fn run(cli: Cli) -> Result<()> {
                     path = path.display()
                 ));
             }
+            ExportArg::Bitwarden => {
+                let Response::BitwardenExported { report } = call(
+                    &mut c,
+                    Request::ExportBitwarden {
+                        path: abs(path.clone()),
+                    },
+                )?
+                else {
+                    bail!(tr!("нет ответа"))
+                };
+                term::done(tr!(
+                    "Выгружено {n} записей и {folders} папок в {path}. В файле пароли открытым текстом: удалите его после переноса.",
+                    n = report.items,
+                    folders = report.folders,
+                    path = path.display()
+                ));
+                for x in &report.review {
+                    println!("{}", tr!("  не перенесётся: {x}", x = x));
+                }
+            }
             ExportArg::TwoFas => {
                 call(
                     &mut c,
@@ -2044,11 +2419,16 @@ fn run(cli: Cli) -> Result<()> {
                 Some(ImportArg::Keepass) => ImportFormat::Keepass,
                 Some(ImportArg::Bitwarden) => ImportFormat::Bitwarden,
                 Some(ImportArg::TwoFas) => ImportFormat::TwoFas,
+                Some(ImportArg::OnePassword) => ImportFormat::OnePassword,
+                Some(ImportArg::Proton) => ImportFormat::ProtonPass,
+                // data.json Proton Pass служба узнаёт сама
                 None => match ext.as_str() {
                     "csv" => ImportFormat::Csv,
                     "kdbx" | "kdb" => ImportFormat::Keepass,
                     "json" => ImportFormat::Bitwarden,
                     "2fas" => ImportFormat::TwoFas,
+                    "1pux" => ImportFormat::OnePassword,
+                    "zip" => ImportFormat::ProtonPass,
                     _ => bail!(tr!("формат не понятен по расширению, укажите --format")),
                 },
             };
@@ -2087,6 +2467,12 @@ fn run(cli: Cli) -> Result<()> {
                 ssh = r.ssh_keys,
                 folders = r.folders
             ));
+            if r.skipped_duplicates > 0 {
+                term::note(tr!(
+                    "Уже были в базе и пропущены: {n}",
+                    n = r.skipped_duplicates
+                ));
+            }
             for x in &r.review {
                 println!("{}", tr!("  проверить: {x}", x = x));
             }
@@ -2116,15 +2502,6 @@ fn run(cli: Cli) -> Result<()> {
                 bail!(tr!("нет ответа"))
             };
             term::done(tr!("Слияние: {summary}", summary = summary));
-        }
-        Cmd::SshEnv => {
-            let sock = keywarden_core::ipc::endpoint("ssh");
-            if cfg!(windows) {
-                // PowerShell; встроенный OpenSSH Windows понимает канал в SSH_AUTH_SOCK
-                println!("$env:SSH_AUTH_SOCK = '{}'", sock.display());
-            } else {
-                println!("export SSH_AUTH_SOCK={}", sock.display());
-            }
         }
         Cmd::Watch => {
             call(&mut c, Request::Subscribe)?;
@@ -2464,16 +2841,91 @@ fn resolve_kind(
         return Ok(exact[0].clone());
     }
     match hits.len() {
-        0 => bail!(tr!("ничего не найдено по «{query}»", query = query)),
+        0 => Err(exit_error(
+            exit::NOT_FOUND,
+            tr!("ничего не найдено по «{query}»", query = query),
+        )),
         1 => Ok(hits[0].clone()),
         _ if pick.first => Ok(hits[0].clone()),
         _ => {
-            print_table(&hits);
-            bail!(tr!(
-                "несколько совпадений: уточните запрос, укажите id или добавьте --first"
+            // кандидаты в stderr: stdout ждёт скрипт (`kw show X --json | jq`)
+            for e in &hits {
+                eprintln!(
+                    "{}  {}  {}  {}",
+                    &e.id[..8],
+                    clip(&e.title, 32),
+                    clip(&e.username, 32),
+                    clip(&e.group, 32)
+                );
+            }
+            Err(exit_error(
+                exit::AMBIGUOUS,
+                tr!("несколько совпадений: уточните запрос, укажите id или добавьте --first"),
             ))
         }
     }
+}
+
+/// Страницы man: своя у каждой команды и подкоманды (kw-sync-webdav.1), как у git.
+fn man_pages(cmd: &clap::Command, name: &str, dir: &std::path::Path) -> Result<usize> {
+    let mut page = Vec::new();
+    let cmd = cmd.clone().name(name.to_string());
+    clap_mangen::Man::new(cmd.clone()).render(&mut page)?;
+    std::fs::write(dir.join(format!("{name}.1")), page)?;
+    let mut written = 1;
+    for sub in cmd.get_subcommands().filter(|s| !s.is_hide_set()) {
+        written += man_pages(sub, &format!("{name}-{}", sub.get_name()), dir)?;
+    }
+    Ok(written)
+}
+
+/// Значение одного поля записи для скрипта: пароль, логин, адрес, код 2FA, заметки или
+/// своё поле по имени (регистр не важен).
+fn field_value(c: &mut Client, query: &str, field: &str, pick: &Pick) -> Result<String> {
+    let e = resolve(c, query, pick)?;
+    let field = field.to_lowercase();
+    if field == "totp" || field == "otp" {
+        let Response::Totp { code } = call(c, Request::Totp { id: e.id })? else {
+            bail!(tr!("нет ответа"))
+        };
+        return Ok(code.code);
+    }
+    let Response::Entry { entry } = call(
+        c,
+        Request::Get {
+            id: e.id,
+            reveal: true,
+        },
+    )?
+    else {
+        bail!(tr!("нет ответа"))
+    };
+    if field == "notes" {
+        return Ok(entry.notes.clone());
+    }
+    let name = match field.as_str() {
+        "password" | "pass" => "password",
+        "username" | "user" | "login" => "username",
+        "url" | "site" => "url",
+        "title" => return Ok(entry.summary.title.clone()),
+        other => other,
+    };
+    entry
+        .fields
+        .iter()
+        .find(|f| f.name.to_lowercase() == name)
+        .and_then(|f| f.value.as_ref())
+        .map(|v| v.expose().to_string())
+        .ok_or_else(|| {
+            exit_error(
+                exit::NOT_FOUND,
+                tr!(
+                    "в записи «{title}» нет поля {field}",
+                    title = entry.summary.title,
+                    field = field
+                ),
+            )
+        })
 }
 
 fn edit_patch(c: &mut Client, a: &EditArgs) -> Result<EntryPatch> {
@@ -2666,8 +3118,13 @@ fn print_table_fancy(entries: &[EntrySummary], wt: usize, wu: usize, wg: usize) 
 }
 
 fn clip(s: &str, n: usize) -> String {
+    // строка из базы (например, из чужого CSV) не должна управлять терминалом
+    let s: String = s
+        .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
     if s.chars().count() <= n {
-        s.to_string()
+        s
     } else {
         s.chars().take(n.saturating_sub(1)).chain(['…']).collect()
     }

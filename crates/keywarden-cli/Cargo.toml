@@ -12,7 +12,10 @@ path = "src/main.rs"
 keywarden-core.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true
-clap = { version = "4", features = ["derive", "env"] }
+clap = { version = "4", features = ["derive", "env", "string"] }
+# автодополнение для оболочек и страница man из того же описания команд
+clap_complete = "4.6"
+clap_mangen = "0.3"
 rpassword = "7"
 data-encoding = "2"
 uuid = "1"
