@@ -275,8 +275,10 @@ mod tests {
         );
         assert!(parse(b"PuTTY-User-Key-File-3: ssh-ed25519\n", "").is_err());
         assert!(!is_ppk(b"-----BEGIN OPENSSH PRIVATE KEY-----"));
-        // в Windows файлы PuTTY часто с CRLF
-        let crlf = fixture("v3-ed25519-plain.ppk").replace('\n', "\r\n");
+        // в Windows файлы PuTTY часто с CRLF; git в Windows сам мог отдать файл с CRLF
+        let crlf = fixture("v3-ed25519-plain.ppk")
+            .replace("\r\n", "\n")
+            .replace('\n', "\r\n");
         assert!(parse(crlf.as_bytes(), "").is_ok());
     }
 }
