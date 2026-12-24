@@ -2,7 +2,7 @@
 # and start on Debian 12 and Ubuntu 22.04 as well. Qt is newer than that system has, so it comes
 # from the Qt project and goes into the archive next to the program (scripts/bundle-qt.sh).
 #   docker build -t keywarden-release -f docker/Dockerfile.release docker
-FROM ubuntu:22.04
+FROM ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
 ENV DEBIAN_FRONTEND=noninteractive
 # build tools, what Qt links against, and the X11 libraries its xcb plugin loads at run time
 # (bundle-qt.sh follows them with ldd)
@@ -40,5 +40,5 @@ RUN git clone -q --depth 1 -b v6.10.0 https://github.com/KDE/extra-cmake-modules
     && rm -rf /tmp/ecm /tmp/lsq
 
 ENV RUSTUP_HOME=/opt/rustup CARGO_HOME=/opt/cargo
-RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable \
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain 1.100.1 \
     && chmod -R a+rwX /opt/rustup /opt/cargo
