@@ -34,7 +34,7 @@ lunch break. The rules live in `crates/keywarden-daemon/src/gate.rs`.
 An entry with the field `keywarden:confirm = each` is never handed out without a window:
 
 - through the keyring (Secret Service): no "Allow always", asked even when confirmations are off;
-- through the daemon socket (`kw show -s`, `kw copy`, the windows, the local API): revealing its
+- through the daemon socket (`kw show -r`, `kw copy`, the windows, the local API): revealing its
   secrets, copying a field, reading an attachment or the 2FA link asks first. Without this the
   mark would only guard the keyring, and any program of the same user could read the entry
   with `kw`.

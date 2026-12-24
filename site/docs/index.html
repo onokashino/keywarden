@@ -172,16 +172,16 @@ kw unlock --db ~/Sync/passwords.kdbx  # open; the path is remembered</code></pre
 <div class="table-wrap"><table>
   <thead><tr><th>Keys</th><th>Action</th></tr></thead>
   <tbody>
-    <tr><td><kbd>Ctrl+F</kbd></td><td>search</td></tr>
-    <tr><td><kbd>Ctrl+N</kbd></td><td>new entry</td></tr>
+    <tr><td><kbd>Ctrl+F</kbd> · <kbd>Ctrl+K</kbd></td><td>search · command palette</td></tr>
+    <tr><td><kbd>Ctrl+N</kbd> · <kbd>Ctrl+Shift+N</kbd></td><td>new login · choose the entry type</td></tr>
     <tr><td><kbd>Ctrl+E</kbd> · <kbd>Ctrl+S</kbd> · <kbd>Esc</kbd></td><td>edit · save · cancel</td></tr>
-    <tr><td><kbd>Ctrl+D</kbd> · <kbd>Shift+Del</kbd></td><td>duplicate · delete</td></tr>
-    <tr><td><kbd>Ctrl+Shift+C</kbd> · <kbd>Ctrl+U</kbd> · <kbd>Ctrl+T</kbd></td><td>copy password · username · 2FA code</td></tr>
-    <tr><td><kbd>Ctrl+J</kbd> / <kbd>Ctrl+K</kbd></td><td>next / previous entry</td></tr>
-    <tr><td><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd></td><td>previous / next sidebar section</td></tr>
+    <tr><td><kbd>Enter</kbd> or <kbd>Ctrl+C</kbd> · <kbd>Ctrl+U</kbd> · <kbd>Ctrl+T</kbd></td><td>copy password · username · 2FA code (in the entry list)</td></tr>
+    <tr><td><kbd>Ctrl+Shift+U</kbd></td><td>open the entry's site</td></tr>
+    <tr><td><kbd>Ctrl+A</kbd> · <kbd>Del</kbd></td><td>select every entry in the list · delete</td></tr>
+    <tr><td><kbd>Alt+↑</kbd> / <kbd>Alt+↓</kbd></td><td>move the entry up / down in manual order</td></tr>
+    <tr><td><kbd>Ctrl+B</kbd></td><td>show or hide the folder tree</td></tr>
     <tr><td><kbd>Ctrl+G</kbd></td><td>password generator</td></tr>
-    <tr><td><kbd>Ctrl+Tab</kbd></td><td>switch to the next open vault</td></tr>
-    <tr><td><kbd>Ctrl+,</kbd></td><td>settings (<kbd>Alt+1</kbd>..<kbd>Alt+6</kbd> switch tabs)</td></tr>
+    <tr><td><kbd>Ctrl+,</kbd></td><td>settings</td></tr>
     <tr><td><kbd>Ctrl+L</kbd></td><td>lock</td></tr>
   </tbody>
 </table></div>
@@ -276,7 +276,7 @@ kw autotype github    # a specific entry</code></pre>
     <tr><td>niri</td><td><code>wtype</code>, the active window comes from niri</td></tr>
     <tr><td>Sway, other wlroots</td><td><code>wtype</code>; pick the entry in the launcher</td></tr>
     <tr><td>X11</td><td><code>xdotool</code></td></tr>
-    <tr><td>GNOME on Wayland</td><td>not possible: GNOME does not let apps type into other windows</td></tr>
+    <tr><td>GNOME and KDE on Wayland</td><td>the desktop's Remote Desktop portal: it asks for permission once and remembers it. These desktops do not report the active window, so you pick the entry in the launcher and Keywarden types after the launcher closes</td></tr>
   </tbody>
 </table></div>
 
@@ -285,7 +285,7 @@ kw autotype github    # a specific entry</code></pre>
 <h3>Get a key in</h3>
 <ul>
   <li><b>Create one</b>: New entry, SSH key, the <b>Create</b> tab. Algorithm: Ed25519 (recommended), ECDSA P-256, or RSA 4096 for old servers. You get the key and its public key with Copy, Add to GitHub and GitLab buttons. From the terminal: <code>kw ssh-generate --title GitHub --host github.com</code> (<code>-t ecdsa</code>, <code>-t rsa</code>).</li>
-  <li><b>Add an existing one</b>: the <b>Add existing</b> tab lists keys in <code>~/.ssh</code> that are not in the vault yet, one click to pick. You can also choose a file or paste the key text; a key with a passphrase asks for it. Or <code>kw ssh-import ~/.ssh/id_ed25519 --host github.com</code>.</li>
+  <li><b>Add an existing one</b>: the <b>Add existing</b> tab lists keys in <code>~/.ssh</code> that are not in the vault yet, one click to pick. You can also choose a file or paste the key text; a key with a passphrase asks for it. Or <code>kw ssh-import ~/.ssh/id_ed25519 --host github.com</code>. Besides OpenSSH keys this takes PuTTY <code>.ppk</code> (versions 2 and 3, with or without a passphrase), PEM (<code>BEGIN RSA PRIVATE KEY</code>, <code>BEGIN EC PRIVATE KEY</code>) and PKCS#8; they are stored converted to OpenSSH.</li>
   <li><b>Move everything from ~/.ssh</b>: the <b>Keys on disk</b> card on the SSH tab, <b>Move to the vault…</b>: tick the keys you want and choose whether to delete the private files (the <code>.pub</code> files stay). Or <code>kw ssh-migrate --import [--delete]</code>.</li>
 </ul>
 <h3>Works for every app</h3>
@@ -296,6 +296,7 @@ eval "$(kw ssh-env)"
 kw ssh-env | source</code></pre>
 <h3>The right key for each server</h3>
 <p>Put the server into the key's <b>Host</b> field (<code>github.com</code>, <code>git@host</code>, <code>ssh://user@host:2222</code>, several separated by commas) and turn on <b>Servers in ssh</b> (<code>kw ssh-setup --hosts</code>). Keywarden keeps <code>~/.ssh/keywarden/config</code> with <code>IdentitiesOnly yes</code> for each host and includes it from <code>~/.ssh/config</code> with one line. ssh then offers exactly one key instead of trying them all, so "Too many authentication failures" goes away.</p>
+<p>The agent itself also puts the keys meant for the server first. It learns the server from the key the server signs during the handshake (OpenSSH 8.9+) and finds its name in <code>known_hosts</code>, so a process cannot pretend to connect somewhere else. In the key card, the <b>SSH agent</b> section has three switches: offer the key at all, ask before every signature, and <b>Only for its servers</b>: such a key is neither shown nor signs anything for a server outside its list (like <code>ssh-add -h</code>). That also protects a key when the agent is forwarded to another machine.</p>
 <h3>SSH servers in the vault: settings travel to every computer</h3>
 <p>An <b>SSH server</b> entry holds what usually lives in <code>~/.ssh/config</code>: the address (<code>user@host:port</code>), which vault key to log in with, ProxyJump, port forwarding (<code>8080, 5432:db:5432</code>), any other ssh_config lines separated by <code>;</code>, and a port knocking sequence. The entries sync with the vault, and with <b>Servers in ssh</b> on, Keywarden writes them as <code>Host</code> blocks into <code>~/.ssh/keywarden/config</code>, so <code>ssh prod</code>, scp, rsync, git and IDEs see them as ordinary hosts. Your <code>~/.ssh/config</code> stays as it is (apart from one Include line), and when a name exists in both, the vault entry wins.</p>
 <p>To move what you already have: the <b>Servers from ~/.ssh/config</b> card on the SSH tab (the window shows which folder and key each host gets; untick what you do not need), or <code>kw ssh-import-config</code>. Every <code>Host</code> without wildcards becomes an entry in the "SSH" folder; sort them into your own subfolders afterwards. An IdentityFile that is already in the vault (matched by public key) becomes a link to that entry; otherwise the IdentityFile line stays among the other lines. Hosts imported earlier are skipped.</p>
@@ -369,7 +370,11 @@ kw ssh-env | source</code></pre>
 <h3>Sending</h3>
 <p>The fee buttons show the live price: the median of the real queue for the next block in Bitcoin, the gas price in gwei in Ethereum and BNB. A fourth button takes your own number, and a number 50 times above the usual is refused as a typo.</p>
 <p>In Bitcoin, Litecoin and Dogecoin you can pick the coins by hand, freeze coins so they are never spent, and pay several recipients in one transfer. When a transfer takes coins from several addresses, the form says how many addresses it will link.</p>
-<p>A Bitcoin or Litecoin transfer that is not in a block yet can be sped up or cancelled from its history row: the raise is taken from the change, and a cancellation returns the coins to the address they came from. In Ethereum and BNB the form shows transfers still waiting in the network queue and can speed up or cancel the first of them.</p>
+<p>A Bitcoin or Litecoin transfer that is not in a block yet can be sped up or cancelled from its history row: the raise is taken from the change, and a cancellation returns the coins to the address they came from. Only transfers sent from this wallet can be sped up: the wallet remembers their numbers, which it computes itself. A server could show a fake pending transfer to its own address, and a speed-up would then sign that address. A transfer the wallet did not send can only be cancelled, at the current rate. In Ethereum and BNB the form shows transfers still waiting in the network queue and can speed up or cancel the first of them.</p>
+<p><b>A stuck incoming transfer</b> in Bitcoin or Litecoin is sped up with your own transaction (CPFP): it moves the incoming coins back to the same address and pays the fee for both. It never costs more than half of what arrives, and the confirmation window shows it as a transfer to yourself.</p>
+<p><b>Look-alike addresses.</b> When the recipient matches a saved contact, one of your addresses or an address from the history by its first and last characters but is a different address, the form warns in red: this is how USDT gets stolen, with a zero transfer from a matching address that you later copy from the history. Such incoming transfers are marked in the history.</p>
+<p><b>Hardware wallets.</b> A watch-only Bitcoin, Litecoin or Dogecoin wallet (an xpub, ypub or zpub, optionally with its origin <code>[fingerprint/84h/0h/0h]</code> as Sparrow and hardware wallets export it) can send: the transfer is built as a PSBT and handed over as a file, a QR code or text to a hardware wallet, Sparrow or Electrum. The signed PSBT or transaction comes back the same way and is sent only if it is exactly the transfer that was built.</p>
+<p><b>Approvals.</b> The Approvals tab in Ethereum, BNB and TRON lists which contracts may spend your tokens and how much, for the known swap routers and any contract address you add. An approval stays after a swap, and an unlimited one lets a hacked contract take the tokens without a new signature: revoke it with one button (an approval for zero, which Keywarden shows and signs like any transfer).</p>
 <h3>Tokens</h3>
 <p>The Tokens tab lists what the address holds. A token is offered in transfers when it is built in or when you added it, by its contract address or from the list found on the address. Tokens found on the address are not offered by themselves: junk tokens are sent to strangers on purpose and copy real names, so check the contract first. In Solana, a token is sent together with creating the recipient's token account when they do not have one; the network charges about 0.002 SOL for it, and both the form and the confirmation window say so.</p>
 <h3>History and the link graph</h3>
@@ -386,17 +391,21 @@ kw ssh-env | source</code></pre>
 <p>Keywarden syncs through files. Put the vault into a folder synced by Syncthing, Nextcloud, Dropbox or anything else, and open the same file on your phone with KeePassDX (Android) or KeePassium (iOS).</p>
 <p>When the file changes on disk while the vault is open, Keywarden merges it entry by entry: newer edits win, deletions are respected, nothing is silently lost. Syncthing conflict copies are merged and moved to backups automatically, and you get a notification. If a merge would delete many entries at once, Keywarden asks first. Step by step, with every option: <a href="../sync/">sync page</a>.</p>
 <p><b>WebDAV.</b> Without a sync app: Settings, Sync, WebDAV. Enter the file or folder address on your server (Nextcloud, Synology, any WebDAV), the username and the password; Keywarden checks them and then downloads and uploads the vault about once a minute and after each save. The setting is stored inside the vault, so another computer that opens it connects by itself. From the terminal: <code>kw sync webdav https://cloud.example.com/remote.php/dav/files/anna/ -u anna</code>.</p>
+<p><b>Self-signed certificate.</b> A NAS with its own certificate is not trusted by the system. Keywarden then shows the certificate's SHA-256 fingerprint: compare it with the one the server shows and press Trust; from then on only this certificate is accepted, and a changed one stops the sync until you confirm it again. From the terminal: <code>kw sync webdav URL --cert FINGERPRINT</code>.</p>
+<p><b>Now and pause.</b> <b>Sync now</b> checks the file and the server at once (<code>kw sync now</code>). <b>Pause sync</b> stops merging other versions and uploading until you resume. In the log, each merge opens to the entries it touched; an entry edited on both devices in the same second is marked, and the other version sits in its history.</p>
 <p><b>A new computer.</b> You do not have to carry the vault file by hand. On the computer that has the vault open Settings, Sync and click Show code (or <code>kw sync offer</code>). On the new one choose Get from another computer and enter the code (or <code>kw sync receive CODE</code>). The code is one-time, good for one attempt and 5 minutes; only the encrypted vault file travels over the network and existing files are never overwritten. The key file and YubiKey are not transferred. Port 47470 (TCP) must be open on the computer that has the vault.</p>
 <p><b>On the same network.</b> Turn on Exchange on every computer (or <code>kw sync lan on</code>). Computers with the same vault and password find each other and swap changes directly. Allow port 47470, UDP and TCP, in the firewall. On Linux the exchange runs only in trusted networks: the network where you turned it on is added automatically, and elsewhere Keywarden stays silent until you click Trust this network. A new computer in the exchange triggers a notification. Every incoming version, from a file, a server or another computer, goes through the same merge, mass-deletion check and log.</p>
 
 <h2 id="import">Import and export</h2>
 <p>From <b>Settings, Transfer</b> or the command line:</p>
 <ul>
-  <li><b>Import</b>: Bitwarden (JSON and CSV), 1Password, Proton Pass, Chrome, Firefox and KeePassXC CSV, another <code>.kdbx</code> or old <code>.kdb</code>, 2FAS backups. You get a report: what was moved and what needs a manual look.</li>
-  <li><b>Export</b>: CSV in the KeePassXC format, a copy of the vault with a different password, a <code>.2fas</code> backup of your codes.</li>
-  <li><b>Merge</b> another copy of the same vault.</li>
+  <li><b>Import</b>: Bitwarden (JSON and CSV), 1Password (<code>.1pux</code> with attachments, or CSV), Proton Pass (unencrypted ZIP with attachments, or JSON), Chrome, Firefox and KeePassXC CSV, another <code>.kdbx</code> or old <code>.kdb</code>, 2FAS backups. Entries already in the vault are skipped, so importing the same file twice adds nothing. You get a report: what was moved and what needs a manual look.</li>
+  <li><b>Export</b>: Bitwarden JSON (folders, password history, passkeys, cards, identities and SSH keys; attachments cannot go into it, the report lists them), CSV in the KeePassXC format, a copy of the vault with a different password, a <code>.2fas</code> backup of your codes.</li>
+  <li><b>Merge</b> another copy of the same vault or a different vault, like Merge from database in KeePassXC: entries are matched by their ids, newer edits win, the rest is added. That vault's trash is not carried over.</li>
 </ul>
 <pre><code>kw import bitwarden_export.json
+kw import 1password.1pux
+kw export ~/bitwarden.json -f bitwarden
 kw export ~/backup.kdbx -f kdbx
 kw merge ~/old-laptop.kdbx</code></pre>
 
@@ -413,6 +422,7 @@ kw profiles</code></pre>
   <li>A save goes to a temporary file, which is decrypted again and compared with what is in memory, then atomically replaces the original.</li>
   <li>If another app changed the file since it was opened, Keywarden merges instead of overwriting.</li>
   <li>Old KDBX 3.1 and 4.0 files are upgraded to 4.1 on the first save, which KeePassXC 2.7+ and current mobile apps read.</li>
+  <li><b>Emergency kit</b>: Settings, Vault saves a one-page PDF to print: where the vault file is, whether a key file or YubiKey is needed, how to open it on another computer, and empty boxes for the master password and a seed phrase to write in by hand. Nothing secret is printed.</li>
 </ul>
 
 <h2 id="keyring">Secret Service (Linux)</h2>
@@ -447,7 +457,16 @@ kw ssh-import-config                   kw knock NAME
 kw otp set|scan|qr                     kw autotype [QUERY]
 kw passwd [-k KEYFILE]   kw keyfile PATH   kw db-settings [--tune]
 kw profiles   kw profile-add NAME FILE.kdbx   kw --profile NAME ...
-kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
+kw browser-setup [--chrome-id ID] [--check]   kw new PATH
+kw sync now   kw sync status   kw sync webdav URL [--cert SHA256]</code></pre>
+<h3>Secrets in scripts</h3>
+<p><code>kw read</code> prints one secret, and <code>kw run</code> starts a command with secrets in its environment: every variable whose value is a <code>kw://entry/field</code> reference (from the environment or <code>--env-file</code>) gets the secret instead. The field is <code>password</code>, <code>username</code>, <code>url</code>, <code>totp</code>, <code>notes</code> or a custom field; without one it is the password. With <code>--mask</code> secrets in the command's output are replaced by <code>&lt;concealed by kw&gt;</code>. Entries marked to ask every time still ask.</p>
+<pre><code>kw read kw://GitHub/token
+DB_PASSWORD=kw://Postgres/password kw run -- psql -h db
+kw run --env-file .env.kw --mask -- ./deploy.sh</code></pre>
+<h3>For scripts</h3>
+<p>Shell completions and man pages: the installer puts them in place; by hand <code>kw completions bash|zsh|fish|elvish|powershell</code> and <code>kw man --dir ~/.local/share/man/man1</code> (a page for every command, like <code>man kw-read</code>).</p>
+<p><code>--json</code> works with every command that prints a list, an entry, the status or a code. Exit codes: 0 success, 1 other error, 2 wrong arguments, 3 not found, 4 several matches (add <code>--first</code> or an id), 5 the vault is locked, 6 refused in a confirmation window, 7 the daemon is not running.</p>
 
 <h2 id="platforms">Platform support</h2>
 <div class="table-wrap"><table>
@@ -456,7 +475,7 @@ kw browser-setup [--chrome-id ID] [--check]   kw new PATH</code></pre>
     <tr><td>Window, launcher, kw, extension, sync</td><td><span class="pill ok">Yes</span></td></tr>
     <tr><td>Launcher over all windows</td><td><span class="pill ok">Yes</span><small>layer-shell on niri, Sway, KDE; centered window elsewhere</small></td></tr>
     <tr><td>Clipboard hidden from history</td><td><span class="pill ok">Yes</span></td></tr>
-    <tr><td>Autotype</td><td><span class="pill part">Most</span><small>not GNOME on Wayland</small></td></tr>
+    <tr><td>Autotype</td><td><span class="pill ok">Yes</span><small>GNOME and KDE on Wayland through the portal, entry picked in the launcher</small></td></tr>
     <tr><td>Lock on screen lock and sleep</td><td><span class="pill ok">Yes</span><small>systemd-logind</small></td></tr>
     <tr><td>SSH agent</td><td><span class="pill ok">Yes</span></td></tr>
     <tr><td>YubiKey</td><td><span class="pill ok">Yes</span></td></tr>
