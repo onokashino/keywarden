@@ -138,18 +138,16 @@ fn remap_attachments(dest: &mut Database, source: &Database) -> Database {
 }
 
 
-/// Get the last update time (modification or location change) of a group, considering its entries and subgroups.
+/// Get the last update time (modification or location change) of a group, considering its
+/// entries and subgroups at any depth: an entry edited deep inside a group that another copy
+/// deleted must keep the whole group alive, otherwise the edit is lost with the group.
 fn get_last_update(group: GroupRef<'_>) -> Option<NaiveDateTime> {
     let last_update = group.times.last_modification.or(group.times.location_changed);
 
     group
         .entries()
         .filter_map(|e| e.times.last_modification.or(e.times.location_changed))
-        .chain(
-            group
-                .groups()
-                .filter_map(|g| g.times.last_modification.or(g.times.location_changed)),
-        )
+        .chain(group.groups().filter_map(get_last_update))
         .chain(last_update)
         .max()
 }

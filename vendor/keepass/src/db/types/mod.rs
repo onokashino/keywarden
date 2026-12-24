@@ -114,6 +114,31 @@ impl Database {
         }
     }
 
+    /// Give the root group another id, keeping its children. Used to merge an unrelated
+    /// database into this one the way KeePassXC does: the two roots become one.
+    pub fn set_root_id(&mut self, id: GroupId) {
+        let old = self.root;
+        if old == id {
+            return;
+        }
+        let Some(mut root) = self.groups.remove(&old) else {
+            return;
+        };
+        root.id = id;
+        for child in root.groups.iter() {
+            if let Some(group) = self.groups.get_mut(child) {
+                group.parent = Some(id);
+            }
+        }
+        for child in root.entries.iter() {
+            if let Some(entry) = self.entries.get_mut(child) {
+                entry.parent = id;
+            }
+        }
+        self.groups.insert(id, root);
+        self.root = id;
+    }
+
     /// Get an immutable reference to the root group of the database.
     pub fn root(&self) -> GroupRef<'_> {
         GroupRef::new(self, self.root)

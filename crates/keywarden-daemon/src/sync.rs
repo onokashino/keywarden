@@ -17,8 +17,16 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// Размер и время изменения файла: дёшево сравнить, тот ли это файл, что в прошлый раз.
+fn fingerprint(path: &Path) -> Option<(u64, Option<std::time::SystemTime>)> {
+    let m = std::fs::metadata(path).ok()?;
+    Some((m.len(), m.modified().ok()))
+}
+
 /// Сколько строк журнала и снимков «до слияния» держать.
 const KEEP_RECORDS: usize = 50;
+/// Сколько изменённых записей помнит строка журнала.
+const KEEP_CHANGES: usize = 100;
 const KEEP_SNAPSHOTS: usize = 20;
 
 /// Журнал синхронизаций (`sync-journal.json` рядом с копиями базы) и версия на паузе.
@@ -40,6 +48,9 @@ pub struct SyncState {
     pub lan_port: Option<u16>,
     /// идёт передача базы на новый компьютер по одноразовому коду
     pub offer: Option<crate::lan::Offer>,
+    /// конфликтные копии, которые не открылись этим ключом: размер и время файла. Пока файл
+    /// тот же, его не разбираем снова (Argon2 на каждом обходе) и не сообщаем о нём повторно
+    pub unreadable: std::collections::HashMap<PathBuf, (u64, Option<std::time::SystemTime>)>,
     loaded_from: Option<PathBuf>,
 }
 
@@ -92,7 +103,8 @@ impl SyncState {
             .and_then(|b| serde_json::from_slice(&b).ok())
             .unwrap_or_default();
         self.records = j.records;
-        self.seen_revision = self.seen_revision.max(j.seen_revision);
+        // ревизия своя у каждой базы: максимум с прежней базы давал бы ложную тревогу «старая копия»
+        self.seen_revision = j.seen_revision;
         self.loaded_from = Some(dir.to_path_buf());
     }
 
@@ -114,7 +126,9 @@ impl SyncState {
         summary: String,
         status: &str,
         snapshot: Option<String>,
+        mut changes: Vec<keywarden_core::ipc::SyncChange>,
     ) -> u64 {
+        changes.truncate(KEEP_CHANGES);
         let id = self.records.iter().map(|r| r.id).max().unwrap_or(0) + 1;
         self.records.insert(
             0,
@@ -125,6 +139,7 @@ impl SyncState {
                 summary,
                 status: status.into(),
                 snapshot,
+                changes,
             },
         );
         self.records.truncate(KEEP_RECORDS);
@@ -233,6 +248,9 @@ struct Pass {
     merged_files: Vec<PathBuf>,
     sources: Vec<String>,
     new_hold: Option<SyncHeld>,
+    /// база в момент паузы: пишется снимком сразу, иначе при блокировке она бы пропала,
+    /// а файл на диске уже без удалённых записей
+    held_before: Option<Database>,
     stale: Option<(u64, u64)>,
 }
 
@@ -248,16 +266,21 @@ impl Daemon {
         };
         let guard_on = self.config().sync_guard;
         // версия на паузе: тот же файл заново не разбираем, ждём решения
-        let (held_hash, has_incoming) = {
+        let (held_hash, has_incoming, skip) = {
             let g = self.inner();
             (
                 g.sync.held.as_ref().and_then(|h| h.hash),
                 !g.sync.incoming.is_empty(),
+                g.sync.unreadable.clone(),
             )
         };
         let loaded = tokio::task::spawn_blocking(move || {
             let current = reader.hash_on_disk().map_err(|e| e.to_string())?;
-            let conflicts = reader.conflict_files();
+            let conflicts: Vec<PathBuf> = reader
+                .conflict_files()
+                .into_iter()
+                .filter(|c| fingerprint(c).is_none_or(|f| skip.get(c) != Some(&f)))
+                .collect();
             if (current == known_hash || Some(current) == held_hash) && conflicts.is_empty() {
                 return Ok::<_, String>(None);
             }
@@ -275,7 +298,7 @@ impl Daemon {
             for c in conflicts {
                 match reader.parse_file(&c) {
                     Ok(db) => parsed.push((c, db)),
-                    Err(e) => unreadable.push(format!("{}: {e}", c.display())),
+                    Err(e) => unreadable.push((c, e.to_string())),
                 }
             }
             Ok(Some((disk, parsed, unreadable)))
@@ -287,6 +310,18 @@ impl Daemon {
             None if has_incoming => (None, vec![], vec![]),
             None => return Ok(None),
         };
+        {
+            let mut g = self.inner();
+            for (path, _) in &unreadable {
+                if let Some(f) = fingerprint(path) {
+                    g.sync.unreadable.insert(path.clone(), f);
+                }
+            }
+        }
+        let unreadable: Vec<String> = unreadable
+            .into_iter()
+            .map(|(path, e)| format!("{}: {e}", path.display()))
+            .collect();
 
         // слияние в памяти: быстро, под мьютексом
         let outcome = {
@@ -306,6 +341,7 @@ impl Daemon {
                     merged_files: vec![],
                     sources: vec![],
                     new_hold: None,
+                    held_before: None,
                     stale: None,
                 };
                 let snapshot = vault.db.clone();
@@ -357,6 +393,7 @@ impl Daemon {
                             preview,
                         };
                         pass.new_hold = Some(held_info(&h));
+                        pass.held_before = Some(vault.db.clone());
                         sync.held = Some(h);
                         continue;
                     }
@@ -364,6 +401,12 @@ impl Daemon {
                         continue; // одна пауза за раз, остальное после решения
                     }
                     let r = merge::merge(&mut vault.db, &db).map_err(|e| e.to_string())?;
+                    for w in &r.warnings {
+                        tracing::warn!("слияние ({source}): {w}");
+                    }
+                    pass.report.changes.extend(r.changes.iter().cloned());
+                    pass.report.same_second += r.same_second;
+                    pass.report.skipped += r.skipped;
                     guard::keep_max_revision(&mut vault.db, guard::revision(&db));
                     if !r.is_empty() {
                         pass.sources.push(source);
@@ -400,6 +443,32 @@ impl Daemon {
             res?
         };
 
+        // пауза: версия до удалений в снимок и строку журнала, чтобы её можно было вернуть
+        // и после блокировки базы (решение о паузе блокировку не переживает)
+        if let (Some(before), Some(h)) = (outcome.held_before, &outcome.new_hold)
+            && let Some(r) = self.with_vault(|v, _| v.reader())
+        {
+            let dir2 = dir.clone();
+            let snap = tokio::task::spawn_blocking(move || {
+                let n = r.write_snapshot(&before, &dir2).ok();
+                prune_snapshots(&dir2);
+                n
+            })
+            .await
+            .ok()
+            .flatten();
+            self.inner().sync.push(
+                h.source.clone(),
+                tr!(
+                    "на паузе: убирает {removed} из {live} записей; версия до этого в снимке",
+                    removed = h.removed,
+                    live = h.live
+                ),
+                "held",
+                snap,
+                vec![],
+            );
+        }
         // снимок до слияния (Argon2) вне мьютекса, затем строка журнала
         if let Some(before) = outcome.before {
             let r2 = self.with_vault(|v, _| v.reader());
@@ -423,6 +492,7 @@ impl Daemon {
                 outcome.report.summary(),
                 "applied",
                 snap,
+                outcome.report.changes.clone(),
             );
         }
         if outcome.need_save {
@@ -603,7 +673,7 @@ impl Daemon {
     /// Принять удаления из версии на паузе или отклонить их (записи остаются и здесь, и на других
     /// копиях: они получают текущее время и побеждают удаление).
     pub(crate) async fn sync_decide(self: &Arc<Self>, accept: bool) -> Reply<Response> {
-        let (summary, source, file, before) = {
+        let (summary, source, file, before, changes) = {
             let mut g = self.inner();
             let Some(h) = g.sync.held.take() else {
                 return Err(Response::error(
@@ -632,7 +702,7 @@ impl Daemon {
             if let Some(hash) = h.hash {
                 vault.mark_saved(hash);
             }
-            (report.summary(), h.source, h.file, before)
+            (report.summary(), h.source, h.file, before, report.changes)
         };
         let dir = self
             .with_vault(|v, _| v.backups.dir.clone())
@@ -658,6 +728,7 @@ impl Daemon {
             },
             if accept { "accepted" } else { "rejected" },
             snap,
+            changes,
         );
         self.bump_and_wait_saved()
             .await
@@ -721,6 +792,7 @@ impl Daemon {
             ),
             "applied",
             undo_snap,
+            vec![],
         );
         Ok(Response::Ok)
     }
@@ -748,6 +820,8 @@ pub async fn watch(daemon: Arc<Daemon>) {
     // открытие и закрытие базы будят цикл сразу: иначе первые секунды после разблокировки
     // за файлом никто не следил
     let mut events = daemon.events.subscribe();
+    // последняя ошибка, о которой уже сообщили
+    let mut last_error: Option<String> = None;
     loop {
         let path = daemon.with_vault(|v, _| v.reader().path().to_path_buf());
         if path != current {
@@ -802,14 +876,20 @@ pub async fn watch(daemon: Arc<Daemon>) {
                 // Syncthing пишет временный файл и переименовывает: ждём, пока событие утихнет
                 tokio::time::sleep(Duration::from_millis(700)).await;
                 while rx.try_recv().is_ok() {}
-                // выключено в настройках: внешние изменения сольются при следующей записи
-                if !daemon.config().sync_watch {
+                // выключено или на паузе: внешние изменения сольются при следующей записи
+                if !daemon.config().sync_watch || daemon.config().sync_paused {
                     continue;
                 }
-                if let Err(e) = daemon.sync_from_disk().await {
-                    tracing::error!("синхронизация не удалась: {e}");
-                    daemon.events.send(Event::SaveFailed { message: e.clone() }).ok();
-                    notify_desktop(tr!("Keywarden: синхронизация не удалась"), &e).await;
+                match daemon.sync_from_disk().await {
+                    // та же ошибка на каждом обходе (файл с другим паролем): одно уведомление
+                    Err(e) if last_error.as_deref() != Some(e.as_str()) => {
+                        tracing::error!("синхронизация не удалась: {e}");
+                        daemon.events.send(Event::SaveFailed { message: e.clone() }).ok();
+                        notify_desktop(tr!("Keywarden: синхронизация не удалась"), &e).await;
+                        last_error = Some(e);
+                    }
+                    Err(_) => {}
+                    Ok(_) => last_error = None,
                 }
             }
             _ = tokio::time::sleep(poll) => {

@@ -42,6 +42,10 @@ pub struct WebDav {
     pub url: String,
     pub user: String,
     pub password: Secret,
+    /// отпечаток SHA-256 своего сертификата сервера, которому человек доверился (NAS с
+    /// самоподписанным): тогда принимается только он
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cert: Option<String>,
 }
 
 pub fn webdav(db: &Database) -> Option<WebDav> {
@@ -504,6 +508,7 @@ mod tests {
             url: "https://dav.example/vault.kdbx".into(),
             user: "anna".into(),
             password: Secret::new("pw"),
+            cert: None,
         };
         set_webdav(&mut db, Some(&cfg));
         assert_eq!(webdav(&db), Some(cfg));

@@ -97,6 +97,12 @@ pub struct Entry {
 }
 
 impl Entry {
+    /// Take over the attachment list of another version of this entry (restore from history).
+    /// Call `Database::remove_unused_attachments` afterwards to re-register the references.
+    pub fn copy_attachments_from(&mut self, other: &Entry) {
+        self.attachments = other.attachments.clone();
+    }
+
     pub(crate) fn new(parent: GroupId) -> Self {
         Entry::with_id(EntryId::new(), parent)
     }

@@ -552,10 +552,13 @@ async fn pull(d: &Arc<Daemon>, lan: &Lan, addr: SocketAddr) -> Result<(), String
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| e.to_string())?;
-    d.inner().sync.incoming.push(Incoming {
-        source: tr!("компьютер {ip}", ip = addr.ip()),
-        db,
-    });
+    {
+        // прежняя неслитая версия того же соседа заменяется новой, а не копится
+        let source = tr!("компьютер {ip}", ip = addr.ip());
+        let mut g = d.inner();
+        g.sync.incoming.retain(|i| i.source != source);
+        g.sync.incoming.push(Incoming { source, db });
+    }
     d.sync_from_disk().await?;
     Ok(())
 }
@@ -761,6 +764,7 @@ impl Daemon {
             c.keyfile = None;
             c.yubikey = None;
             c.pin = None;
+            c.pin_on = false;
             trust_current(c);
             c.lan_sync = true;
             true

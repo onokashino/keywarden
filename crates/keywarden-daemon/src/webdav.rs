@@ -25,8 +25,15 @@ fn poll() -> Duration {
     Duration::from_secs(secs)
 }
 
-fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
+fn agent(c: &WebDav) -> ureq::Agent {
+    let builder = match &c.cert {
+        Some(fingerprint) => ureq::AgentBuilder::new().tls_config(crate::tls::pinned(fingerprint)),
+        None => ureq::AgentBuilder::new(),
+    };
+    builder
+        // PUT по перенаправлению ureq повторил бы как GET без тела, а «успех» значил бы, что
+        // файл записан. Перенаправления не идём: адрес в настройках должен быть итоговым
+        .redirects(0)
         .timeout_connect(Duration::from_secs(10))
         .timeout(Duration::from_secs(120))
         .user_agent(concat!("Keywarden/", env!("CARGO_PKG_VERSION")))
@@ -47,6 +54,30 @@ fn status_error(code: u16) -> String {
     }
 }
 
+/// http не на этот же компьютер: такой адрес можно подменить в чужой сети.
+fn plain_http(url: &str) -> bool {
+    url::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "http"
+            && !matches!(u.host(), Some(url::Host::Domain("localhost")))
+            && !matches!(u.host(), Some(url::Host::Ipv4(ip)) if ip.is_loopback())
+            && !matches!(u.host(), Some(url::Host::Ipv6(ip)) if ip.is_loopback())
+    })
+}
+
+/// Сеть сейчас: MAC шлюза или пусто, если её не определить.
+fn network_here() -> String {
+    crate::lan::current_network()
+        .map(|n| n.id)
+        .unwrap_or_default()
+}
+
+fn moved(code: u16) -> String {
+    tr!(
+        "сервер перенаправляет на другой адрес ({code}): укажите в настройках итоговый",
+        code = code
+    )
+}
+
 fn etag_of(resp: &ureq::Response) -> Option<String> {
     resp.header("ETag")
         .or_else(|| resp.header("OC-ETag"))
@@ -60,13 +91,14 @@ pub(crate) enum Got {
 }
 
 pub(crate) fn get(c: &WebDav, etag: Option<&str>) -> Result<Got, String> {
-    let mut req = agent().get(&c.url).set("Authorization", &auth(c));
+    let mut req = agent(c).get(&c.url).set("Authorization", &auth(c));
     if let Some(e) = etag {
         req = req.set("If-None-Match", e);
     }
     match req.call() {
         // ureq считает ошибкой только коды от 400: 304 приходит как успешный ответ без тела
         Ok(resp) if resp.status() == 304 => Ok(Got::NotModified),
+        Ok(resp) if resp.status() >= 300 => Err(moved(resp.status())),
         Ok(resp) => {
             let etag = etag_of(&resp);
             let mut buf = vec![];
@@ -93,7 +125,7 @@ enum Put {
 
 /// `if_match`: ETag версии, поверх которой пишем; `None` и `exists = false`: файла ещё нет.
 fn put(c: &WebDav, bytes: &[u8], if_match: Option<&str>, exists: bool) -> Result<Put, String> {
-    let mut req = agent()
+    let mut req = agent(c)
         .put(&c.url)
         .set("Authorization", &auth(c))
         .set("Content-Type", "application/octet-stream");
@@ -106,6 +138,7 @@ fn put(c: &WebDav, bytes: &[u8], if_match: Option<&str>, exists: bool) -> Result
         (None, true) => {}
     }
     match req.send_bytes(bytes) {
+        Ok(resp) if resp.status() >= 300 => Err(moved(resp.status())),
         Ok(resp) => Ok(Put::Done(etag_of(&resp))),
         Err(ureq::Error::Status(412, _)) => Ok(Put::Conflict),
         Err(ureq::Error::Status(code, _)) => Err(status_error(code)),
@@ -114,7 +147,7 @@ fn put(c: &WebDav, bytes: &[u8], if_match: Option<&str>, exists: bool) -> Result
 }
 
 fn head_etag(c: &WebDav) -> Option<String> {
-    agent()
+    agent(c)
         .head(&c.url)
         .set("Authorization", &auth(c))
         .call()
@@ -138,8 +171,10 @@ struct Link {
     polls: u32,
 }
 
-/// Раз в столько обходов файл скачивается целиком и сверяется по sha256.
-const FULL_CHECK_EVERY: u32 = 5;
+/// Раз в столько обходов (около часа при обходе в минуту) файл скачивается целиком и
+/// сверяется по sha256. Чаще не нужно: после своей записи сверка идёт и так (`full_checks`),
+/// а база с вложениями весит десятки мегабайт.
+const FULL_CHECK_EVERY: u32 = 60;
 
 pub async fn watch(daemon: Arc<Daemon>) {
     let mut events = daemon.events.subscribe();
@@ -167,7 +202,8 @@ pub async fn watch(daemon: Arc<Daemon>) {
             tokio::select! {
                 _ = &mut wait => break,
                 ev = events.recv() => match ev {
-                    Ok(Event::Saved) | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
+                    Ok(Event::Saved | Event::SyncRequested)
+                    | Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                     Ok(_) => {}
                     Err(_) => return,
                 },
@@ -188,6 +224,31 @@ async fn pass(d: &Arc<Daemon>, link: &mut Link) -> Result<bool, String> {
         d.inner().sync.webdav_status = None;
         return Ok(false);
     };
+    if d.config().sync_paused {
+        d.set_webdav_status(true, tr!("на паузе").to_string());
+        return Ok(false);
+    }
+    if plain_http(&cfg.url) {
+        let here = network_here();
+        match d.config().webdav_http_network {
+            // сервер настроили до этой проверки: запоминаем сеть, в которой он отвечает сейчас
+            None => {
+                let here = here.clone();
+                d.update_config(move |c| {
+                    c.webdav_http_network = Some(here);
+                    true
+                });
+            }
+            Some(set) if set != here => {
+                d.set_webdav_status(
+                    false,
+                    tr!("Сервер по http: обмен идёт только в той сети, где его настроили").into(),
+                );
+                return Ok(false);
+            }
+            Some(_) => {}
+        }
+    }
     let key = (epoch, cfg.url.clone());
     if link.key.as_ref() != Some(&key) {
         *link = Link {
@@ -227,10 +288,15 @@ async fn pass(d: &Arc<Daemon>, link: &mut Link) -> Result<bool, String> {
                     .await
                     .map_err(|e| e.to_string())?
                     .map_err(|e| tr!("файл на сервере не открылся этим паролем: {e}", e = e))?;
-                d.inner().sync.incoming.push(Incoming {
-                    source: "WebDAV".into(),
-                    db: db.clone(),
-                });
+                {
+                    // прежняя версия с сервера, ещё не слитая, уже не нужна: новая её заменяет
+                    let mut g = d.inner();
+                    g.sync.incoming.retain(|i| i.source != "WebDAV");
+                    g.sync.incoming.push(Incoming {
+                        source: "WebDAV".into(),
+                        db: db.clone(),
+                    });
+                }
                 d.sync_from_disk().await?;
                 if d.sync_held() {
                     return Ok(false);
@@ -265,6 +331,11 @@ async fn pass(d: &Arc<Daemon>, link: &mut Link) -> Result<bool, String> {
     if link.exists && link.synced == Some(hash) {
         d.set_webdav_status(true, synced_now());
         return Ok(false);
+    }
+    // файл на диске не тот, что служба записала или уже слила (его только что привёз
+    // Syncthing): сначала пусть пройдёт слияние и шлюз удалений, выложим следующим обходом
+    if d.with_vault(|v, _| v.disk_hash()) != Some(hash) {
+        return Ok(true);
     }
     let c = cfg.clone();
     let (etag, exists) = (link.etag.clone(), link.exists);
@@ -357,6 +428,7 @@ impl Daemon {
         url: String,
         user: String,
         password: Option<Secret>,
+        cert: Option<String>,
     ) -> Reply<Response> {
         let (file_name, old) = self
             .with_vault(|v, _| {
@@ -375,6 +447,7 @@ impl Daemon {
         } else {
             let url = remote::check_webdav_url(&url, &file_name)
                 .map_err(|e| Response::error(ErrorCode::Invalid, e))?;
+            let old2 = old.clone();
             // пароль не ввели заново: прежний для того же сервера
             let password = match password.filter(|p| !p.is_empty()) {
                 Some(p) => p,
@@ -385,15 +458,42 @@ impl Daemon {
                         Response::error(ErrorCode::Invalid, tr!("нужен пароль от сервера"))
                     })?,
             };
+            // свой сертификат: подтверждённый сейчас или прежний для того же адреса
+            let cert = match cert.as_deref().filter(|c| !c.trim().is_empty()) {
+                Some(text) => Some(crate::tls::parse(text).ok_or_else(|| {
+                    Response::error(ErrorCode::Invalid, tr!("отпечаток сертификата не разобран"))
+                })?),
+                None => old2.filter(|o| o.url == url).and_then(|o| o.cert),
+            };
             let cfg = WebDav {
                 url,
                 user,
                 password,
+                cert,
             };
             let probe = cfg.clone();
-            blocking(move || get(&probe, None).map(|_| ())).await?;
+            match blocking(move || get(&probe, None).map(|_| ())).await {
+                Ok(()) => {}
+                // сервер со своим сертификатом: показать отпечаток и спросить человека
+                Err(Response::Error { message, .. }) if crate::tls::is_untrusted(&message) => {
+                    let url = cfg.url.clone();
+                    let seen = blocking(move || crate::tls::probe(&url)).await?;
+                    return Ok(Response::WebdavCertificate {
+                        fingerprint: crate::tls::pretty(&seen),
+                    });
+                }
+                Err(e) => return Err(e),
+            }
             Some(cfg)
         };
+        let network = cfg
+            .as_ref()
+            .filter(|c| plain_http(&c.url))
+            .map(|_| network_here());
+        self.update_config(move |c| {
+            c.webdav_http_network = network;
+            true
+        });
         let epoch = self.inner().epoch;
         self.with_vault_mut(epoch, |v| remote::set_webdav(&mut v.db, cfg.as_ref()))
             .ok_or_else(locked)?;
