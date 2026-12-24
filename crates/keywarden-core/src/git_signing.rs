@@ -48,6 +48,16 @@ pub fn current() -> Option<String> {
         .map(|k| k.strip_prefix("key::").unwrap_or(&k).to_string())
 }
 
+/// Настройки git, которые меняет подпись ключом из Keywarden, и где хранится их прежнее
+/// значение: при выключении человек получает обратно свою подпись GPG или свой список ключей.
+const TOUCHED: [(&str, &str); 5] = [
+    ("gpg.format", "keywarden.prevformat"),
+    ("user.signingkey", "keywarden.prevsigningkey"),
+    ("commit.gpgsign", "keywarden.prevcommitsign"),
+    ("tag.gpgsign", "keywarden.prevtagsign"),
+    ("gpg.ssh.allowedSignersFile", "keywarden.prevallowedsigners"),
+];
+
 /// Подписывать этим ключом (открытый ключ в формате OpenSSH).
 pub fn enable(public: &str) -> Result<(), String> {
     let body =
@@ -56,6 +66,15 @@ pub fn enable(public: &str) -> Result<(), String> {
     let file = allowed_signers();
     if let Some(dir) = file.parent() {
         crate::platform::create_private_dir(dir).map_err(|e| e.to_string())?;
+    }
+    // прежние значения сохраняются один раз: при смене ключа они уже наши
+    if get("keywarden.saved").is_none() {
+        for (key, keep) in TOUCHED {
+            if let Some(v) = get(key) {
+                git(&["config", "--global", keep, &v])?;
+            }
+        }
+        git(&["config", "--global", "keywarden.saved", "true"])?;
     }
     std::fs::write(&file, format!("{email} {body}\n")).map_err(|e| e.to_string())?;
     let signing = format!("key::{body}");
@@ -72,20 +91,23 @@ pub fn enable(public: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Перестать подписывать: убрать настройки, если они наши (чужую подпись GPG не трогаем).
+/// Перестать подписывать: вернуть настройки, что были до включения. Чужую подпись, которую
+/// включали не через Keywarden, не трогаем.
 pub fn disable() -> Result<(), String> {
-    if current().is_none() {
+    let ours = allowed_signers().to_string_lossy().into_owned();
+    let saved = get("keywarden.saved").is_some();
+    // включали до того, как Keywarden стал запоминать прежние значения: просто убираем свои
+    let legacy = get("gpg.ssh.allowedSignersFile").as_deref() == Some(ours.as_str());
+    if !saved && !legacy {
         return Ok(());
     }
-    for k in [
-        "user.signingkey",
-        "commit.gpgsign",
-        "tag.gpgsign",
-        "gpg.format",
-        "gpg.ssh.allowedSignersFile",
-    ] {
-        let _ = git(&["config", "--global", "--unset", k]);
+    for (key, keep) in TOUCHED {
+        let _ = match get(keep).filter(|_| saved) {
+            Some(v) => git(&["config", "--global", key, &v]),
+            None => git(&["config", "--global", "--unset", key]),
+        };
     }
+    let _ = git(&["config", "--global", "--remove-section", "keywarden"]);
     let _ = std::fs::remove_file(allowed_signers());
     Ok(())
 }

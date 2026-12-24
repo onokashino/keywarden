@@ -576,6 +576,19 @@ fn parse_expiry(s: &str) -> Result<chrono::NaiveDateTime> {
         })
 }
 
+/// Записи вне корзины с этим паролем, кроме `except`: названия по порядку базы.
+pub fn same_password(db: &Database, password: &str, except: Option<&str>) -> Vec<String> {
+    if password.is_empty() {
+        return vec![];
+    }
+    db.iter_all_entries()
+        .filter(|e| !in_recycle_bin(db, e.parent().id()))
+        .filter(|e| except != Some(e.id().uuid().to_string().as_str()))
+        .filter(|e| resolve(db, e, e.get(fields::PASSWORD).unwrap_or_default()) == password)
+        .map(|e| e.get(fields::TITLE).unwrap_or_default().to_string())
+        .collect()
+}
+
 pub fn detail(db: &Database, id: &str, reveal: bool) -> Result<EntryDetail> {
     let e = db
         .entry(parse_entry_id(id)?)
@@ -1050,7 +1063,7 @@ pub fn create_entry(db: &mut Database, patch: &EntryPatch) -> Result<String> {
         }
         e.id()
     };
-    apply(
+    let applied = apply(
         db,
         id,
         &EntryPatch {
@@ -1059,7 +1072,14 @@ pub fn create_entry(db: &mut Database, patch: &EntryPatch) -> Result<String> {
         },
         kind,
         false,
-    )?;
+    );
+    if let Err(e) = applied {
+        // ошибка в правке (например, неверная дата) не должна оставлять пустую запись в базе
+        if let Some(entry) = db.entry_mut(id) {
+            entry.remove();
+        }
+        return Err(e);
+    }
     Ok(id.uuid().to_string())
 }
 
@@ -1354,28 +1374,25 @@ pub fn restore_history(db: &mut Database, id: &str, index: usize) -> Result<()> 
             .cloned()
             .ok_or(ModelError::EntryNotFound)?
     };
-    let patch = EntryPatch {
-        set: old
-            .fields
-            .iter()
-            .map(|(k, v)| FieldSet {
-                name: k.clone(),
-                value: Secret::new(v.get().clone()),
-                protected: Some(v.is_protected()),
-            })
-            .collect(),
-        remove: db
-            .entry(eid)
-            .unwrap()
-            .fields
-            .keys()
-            .filter(|k| !old.fields.contains_key(*k))
-            .cloned()
-            .collect(),
-        tags: Some(old.tags.clone()),
-        ..Default::default()
-    };
-    update_entry(db, id, &patch)
+    let max_history = db.meta.history_max_items.unwrap_or(10);
+    let mut e = db.entry_mut(eid).ok_or(ModelError::EntryNotFound)?;
+    // вся версия целиком, как в KeePassXC: поля, теги, срок, автоввод и вложения.
+    // Разрешения сайтов и тип записи (custom data) остаются текущими
+    e.edit_tracking(|t| {
+        let now = Times::now();
+        t.fields = old.fields.clone();
+        t.tags = old.tags.clone();
+        t.autotype = old.autotype.clone();
+        t.times.expires = old.times.expires;
+        t.times.expiry = old.times.expiry;
+        t.copy_attachments_from(&old);
+        t.times.last_modification = Some(now);
+        t.times.last_access = Some(now);
+    });
+    trim_history(&mut e, max_history);
+    // регистрирует ссылки на вложения заново, файлы без ссылок уходят
+    db.remove_unused_attachments();
+    Ok(())
 }
 
 /// Отметить использование записи (как KeePassXC при копировании пароля).
@@ -1502,6 +1519,28 @@ mod tests {
             "old"
         );
         assert_eq!(detail(&db, &id, false).unwrap().history.len(), 2);
+    }
+
+    #[test]
+    fn restore_brings_back_removed_attachment() {
+        let mut db = db();
+        let id = create_entry(&mut db, &EntryPatch::default()).unwrap();
+        add_attachment(&mut db, &id, "scan.pdf", b"pdf".to_vec()).unwrap();
+        remove_attachment(&mut db, &id, "scan.pdf").unwrap();
+        let eid = parse_entry_id(&id).unwrap();
+        assert!(
+            db.entry(eid)
+                .unwrap()
+                .attachment_by_name("scan.pdf")
+                .is_none()
+        );
+        // версия 0: перед удалением, с вложением
+        restore_history(&mut db, &id, 0).unwrap();
+        let e = db.entry(eid).unwrap();
+        let file = e
+            .attachment_by_name("scan.pdf")
+            .expect("вложение вернулось");
+        assert_eq!(file.data.get().as_slice(), b"pdf");
     }
 
     #[test]
@@ -1669,6 +1708,11 @@ mod tests {
                 }
             )
             .is_err()
+        );
+        assert_eq!(
+            db.root().entries().count(),
+            1,
+            "неудачное создание не оставляет пустую запись"
         );
         update_entry(
             &mut db,

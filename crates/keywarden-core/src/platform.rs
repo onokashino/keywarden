@@ -93,18 +93,6 @@ pub fn create_private_dir(dir: &Path) -> io::Result<()> {
     }
 }
 
-/// Новый файл, который может читать только владелец (0600 на UNIX).
-pub fn create_private_file(path: &Path) -> io::Result<std::fs::File> {
-    let mut o = std::fs::OpenOptions::new();
-    o.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        o.mode(0o600);
-    }
-    o.open(path)
-}
-
 /// Права 0600 у уже созданного файла (сокет); на Windows ничего не делает.
 pub fn restrict_to_owner(path: &Path) -> io::Result<()> {
     #[cfg(unix)]
@@ -242,6 +230,15 @@ pub fn same_user_pid(pid: u32) -> bool {
 
 /// Память процесса не уходит в дамп при падении: в окне, kw и мосте браузера бывают
 /// мастер-пароль и открытые поля. Демон защищается строже сам (ещё и от отладчика и свопа).
+/// Закрытый конвейер (`kw search | head`) завершает программу молча, как у обычных
+/// утилит, а не паникой println! с кодом 101.
+pub fn quiet_broken_pipe() {
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+}
+
 pub fn no_core_dumps() {
     #[cfg(unix)]
     unsafe {
@@ -272,95 +269,6 @@ pub fn set_read_timeout(c: &Conn, t: Option<Duration>) -> io::Result<()> {
         let _ = (c, t);
         Ok(())
     }
-}
-
-/// Возможности этой системы для подсказок в окне: (что, как работает или почему нет).
-pub fn capabilities() -> Vec<(&'static str, String)> {
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-    let wayland = std::env::var_os("WAYLAND_DISPLAY").is_some();
-    let niri = std::env::var_os("NIRI_SOCKET").is_some();
-    let gnome = desktop.to_ascii_lowercase().contains("gnome");
-    let mut v = vec![];
-    if cfg!(windows) {
-        v.push((crate::tr!("Система"), "Windows".to_string()));
-        v.push((
-            crate::tr!("Автоввод"),
-            crate::tr!("работает в любом окне (набор через SendInput)").to_string(),
-        ));
-        v.push((
-            crate::tr!("Лаунчер"),
-            crate::tr!("ярлык «keywarden-qt --launcher»: Свойства, поле «Быстрый вызов», например Ctrl+Alt+K")
-                .to_string(),
-        ));
-        v.push((
-            crate::tr!("Буфер обмена"),
-            crate::tr!("пароли не попадают в журнал Win+V и облачный буфер").to_string(),
-        ));
-    } else if cfg!(target_os = "macos") {
-        v.push((crate::tr!("Система"), "macOS".to_string()));
-        v.push((
-            crate::tr!("Автоввод"),
-            crate::tr!(
-                "нужно разрешение «Универсальный доступ», для названия окна ещё «Запись экрана»"
-            )
-            .to_string(),
-        ));
-        v.push((
-            crate::tr!("Лаунчер"),
-            crate::tr!("«Быстрые команды»: команда «Запустить shell-скрипт» keywarden-qt --launcher и сочетание клавиш")
-                .to_string(),
-        ));
-        v.push((
-            crate::tr!("Буфер обмена"),
-            crate::tr!("пароли помечены скрытыми: менеджеры истории их не сохраняют").to_string(),
-        ));
-    } else {
-        let session = if niri {
-            "niri".to_string()
-        } else if !desktop.is_empty() {
-            format!("{desktop}{}", if wayland { ", Wayland" } else { ", X11" })
-        } else if wayland {
-            "Wayland".into()
-        } else {
-            "X11".into()
-        };
-        v.push((crate::tr!("Система"), format!("Linux ({session})")));
-        v.push((
-            crate::tr!("Автоввод"),
-            if niri {
-                crate::tr!("работает (wtype)").to_string()
-            } else if !wayland {
-                crate::tr!("работает через xdotool (установите пакет xdotool)").to_string()
-            } else if gnome {
-                crate::tr!("GNOME под Wayland не даёт печатать в чужие окна; работает в niri, Sway и X11")
-                    .to_string()
-            } else {
-                crate::tr!("печатает через wtype; запись выбирается в лаунчере, потому что активное окно сообщает только niri")
-                    .to_string()
-            },
-        ));
-        v.push((
-            crate::tr!("Лаунчер"),
-            if niri {
-                crate::tr!("горячая клавиша в конфиге niri: spawn \"keywarden-qt\" \"--launcher\"").to_string()
-            } else {
-                crate::tr!("свою горячую клавишу на команду keywarden-qt --launcher задайте в настройках клавиатуры")
-                    .to_string()
-            },
-        ));
-        v.push((
-            crate::tr!("Буфер обмена"),
-            if wayland && gnome {
-                crate::tr!("в GNOME очистка буфера идёт через XWayland").to_string()
-            } else {
-                crate::tr!("пароли помечены скрытыми и очищаются сами").to_string()
-            },
-        ));
-    }
-    if !cfg!(target_os = "linux") {
-        v.push(("YubiKey", crate::tr!("пока только в Linux").to_string()));
-    }
-    v
 }
 
 #[cfg(test)]

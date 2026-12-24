@@ -74,24 +74,6 @@ pub struct SeedCheck {
 
 const BIP39_LENGTHS: [usize; 5] = [12, 15, 18, 21, 24];
 
-fn bip39_list() -> &'static [&'static str; 2048] {
-    bip39::Language::English.word_list()
-}
-
-/// Подсказка по началу слова (до `limit` вариантов), словарь BIP39.
-pub fn suggest(prefix: &str, limit: usize) -> Vec<&'static str> {
-    let p = prefix.trim().to_lowercase();
-    if p.is_empty() {
-        return vec![];
-    }
-    bip39_list()
-        .iter()
-        .copied()
-        .filter(|w| w.starts_with(&p))
-        .take(limit)
-        .collect()
-}
-
 pub fn is_bip39_word(w: &str) -> bool {
     bip39::Language::English
         .find_word(&w.to_lowercase())
@@ -354,15 +336,6 @@ pub fn parse_addresses(text: &str) -> Vec<(String, String)> {
             Some((label, addr.to_string()))
         })
         .collect()
-}
-
-/// Ссылка на обозреватель: шаблон с `{address}`.
-pub fn explorer_url(template: &str, address: &str) -> String {
-    let safe: String = address
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric())
-        .collect();
-    template.replace("{address}", &safe)
 }
 
 // --- SLIP-39 ---
@@ -686,7 +659,6 @@ pub fn slip39_encrypted_master(lines: &[&str]) -> Result<(Vec<u8>, u16, bool, u8
 mod tests {
     use super::{
         address_networks, check_seed, generate_bip39, parse_addresses, private_key_format, seedqr,
-        suggest,
     };
 
     #[test]
@@ -700,7 +672,6 @@ mod tests {
         let c = check_seed(&typo);
         assert_eq!(c.bad_words, vec![11]);
         assert!(c.message.contains("12"));
-        assert_eq!(suggest("abo", 3), vec!["about", "above"]);
     }
 
     #[test]

@@ -158,7 +158,8 @@ pub fn items(db: &Database, group_name: &str) -> Vec<ItemView> {
             attributes: e
                 .fields
                 .iter()
-                .filter(|(k, _)| !RESERVED.contains(&k.as_str()))
+                // защищённые поля (код 2FA, свои секреты) не атрибуты: их видно без подтверждения
+                .filter(|(k, v)| !RESERVED.contains(&k.as_str()) && !v.is_protected())
                 .map(|(k, v)| (k.clone(), v.get().clone()))
                 .collect(),
             created: unix(e.times.creation),
@@ -281,11 +282,13 @@ pub fn set_attributes(
 ) -> model::Result<()> {
     let eid = in_group(db, group_name, id)?;
     let mut e = db.entry_mut(eid).ok_or(ModelError::EntryNotFound)?;
-    // пометку «спрашивать каждый раз» программа снять не может, иначе она снимет её и прочтёт секрет
+    // пометку «спрашивать каждый раз» программа снять не может, иначе она снимет её и прочтёт секрет;
+    // защищённые поля она не видит и потому не трогает
     e.fields
-        .retain(|k, _| RESERVED.contains(&k.as_str()) || k == CONFIRM);
+        .retain(|k, v| RESERVED.contains(&k.as_str()) || k == CONFIRM || v.is_protected());
     for (k, v) in attrs {
-        if !RESERVED.contains(&k.as_str()) {
+        let kept = RESERVED.contains(&k.as_str()) || k == CONFIRM || e.fields.contains_key(k);
+        if !kept {
             e.set_unprotected(k.clone(), v.clone());
         }
     }
@@ -406,6 +409,21 @@ mod tests {
         assert_eq!(search(&db, group, &by_app).len(), 1);
         set_attributes(&mut db, group, &id, &by_app).unwrap();
         assert!(items(&db, group)[0].confirm_each(), "пометку не снять");
+        let unmark = [(CONFIRM.to_string(), String::new())].into();
+        set_attributes(&mut db, group, &id, &unmark).unwrap();
+        assert!(
+            items(&db, group)[0].confirm_each(),
+            "пометку не снять и пустым значением"
+        );
+        // защищённое поле не видно как атрибут и не стирается правкой атрибутов
+        let eid = model::parse_entry_id(&id).unwrap();
+        db.entry_mut(eid).unwrap().set_protected(
+            "otp".to_string(),
+            "otpauth://totp/x?secret=AAAA".to_string(),
+        );
+        assert!(!items(&db, group)[0].attributes.contains_key("otp"));
+        set_attributes(&mut db, group, &id, &by_app).unwrap();
+        assert!(db.entry(eid).unwrap().get("otp").is_some());
         let plain = create(&mut db, group, "Other", &by_app, b"k", "text/plain", false).unwrap();
         let other = items(&db, group)
             .into_iter()

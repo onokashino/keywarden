@@ -25,10 +25,22 @@ pub fn check_text(text: &str) -> Result<(), String> {
     if text.len() > MAX {
         return Err(crate::tr!("сообщение длиннее {n} знаков", n = MAX));
     }
-    if text.chars().any(|c| c.is_control() && c != '\n') {
+    if text
+        .chars()
+        .any(|c| (c.is_control() && c != '\n') || invisible(c))
+    {
         return Err(crate::tr!("в сообщении есть скрытые знаки").into());
     }
     Ok(())
+}
+
+/// Знаки форматирования Unicode (категория Cf): смена направления письма переставляет текст
+/// в окне, а знаки нулевой ширины не видны вовсе, хотя подписываются.
+fn invisible(c: char) -> bool {
+    matches!(c,
+        '\u{00AD}' | '\u{061C}' | '\u{180E}' | '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+        | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{206F}' | '\u{FEFF}' | '\u{FFF9}'..='\u{FFFB}'
+        | '\u{E0001}' | '\u{E0020}'..='\u{E007F}')
 }
 
 /// Число в записи Bitcoin: длина перед строкой.
@@ -262,6 +274,11 @@ mod tests {
         assert!(check_text("").is_err());
         assert!(check_text("a\u{0}b").is_err());
         assert!(check_text("a\u{1b}[2Jb").is_err());
+        assert!(
+            check_text("pay \u{202E}01 ot").is_err(),
+            "смена направления письма"
+        );
+        assert!(check_text("a\u{200B}b").is_err(), "пробел нулевой ширины");
         assert!(check_text(&"x".repeat(MAX + 1)).is_err());
         assert!(check_text("две\nстроки").is_ok());
         assert!(sign(Coin::Sol, Script::Legacy, false, &KEY, "\u{1}\u{0}\u{1}").is_err());

@@ -42,22 +42,32 @@ fn own_unit() -> PathBuf {
 }
 
 /// Своя служба, когда пакет её не поставил (архив с GitHub, сборка из исходников).
+/// Настройки те же, что у dist/systemd/keywardend.service; путь в кавычках: в нём бывают пробелы.
 pub fn unit_text(daemon: &std::path::Path) -> String {
+    let path = daemon
+        .display()
+        .to_string()
+        .replace('\\', "\\\\")
+        .replace('"', "\\\"");
+    // % у systemd начинает подстановку (%h и прочие)
+    let path = path.replace('%', "%%");
     format!(
         "# Keywarden: запуск при входе (выключается в настройках Keywarden)\n\
          [Unit]\nDescription=Keywarden password manager daemon\n\
          PartOf=graphical-session.target\nAfter=graphical-session.target\n\n\
-         [Service]\nExecStart={}\nRestart=on-failure\nLimitCORE=0\nLimitMEMLOCK=infinity\n\
-         MemorySwapMax=0\nNoNewPrivileges=yes\n\n\
-         [Install]\nWantedBy=graphical-session.target\n",
-        daemon.display()
+         [Service]\nExecStart=\"{path}\"\nRestart=on-failure\nRestartSec=2\nLimitCORE=0\n\
+         LimitMEMLOCK=infinity\nMemorySwapMax=0\nNoNewPrivileges=yes\nPrivateTmp=yes\n\n\
+         [Install]\nWantedBy=graphical-session.target\n"
     )
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 pub fn enable() -> std::io::Result<()> {
-    if !ok("systemctl", &["--user", "cat", UNIT]) {
-        let file = own_unit();
+    let file = own_unit();
+    // своя служба переписывается при каждом включении: в старой версии могло не быть
+    // нынешних настроек (пауза между перезапусками). Пакетную не трогаем
+    let ours = std::fs::read_to_string(&file).is_ok_and(|t| t.starts_with("# Keywarden"));
+    if ours || !ok("systemctl", &["--user", "cat", UNIT]) {
         if let Some(dir) = file.parent() {
             std::fs::create_dir_all(dir)?;
         }
@@ -187,7 +197,10 @@ mod tests {
     fn unit_runs_given_daemon() {
         let t = super::unit_text(std::path::Path::new("/opt/kw/keywardend"));
         assert!(t.starts_with("# Keywarden"));
-        assert!(t.contains("\nExecStart=/opt/kw/keywardend\n"));
+        assert!(t.contains("\nExecStart=\"/opt/kw/keywardend\"\n"));
+        assert!(t.contains("\nRestartSec=2\n"));
+        let spaced = super::unit_text(std::path::Path::new("/home/a b/keywardend"));
+        assert!(spaced.contains("\nExecStart=\"/home/a b/keywardend\"\n"));
         assert!(t.contains("WantedBy=graphical-session.target"));
     }
 }

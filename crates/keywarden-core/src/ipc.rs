@@ -120,8 +120,27 @@ pub enum Request {
         #[serde(default)]
         options: Generate,
     },
+    /// Синхронизировать сейчас: файл базы и сервер WebDAV, не дожидаясь обхода
+    SyncNow,
     /// Подписка на события: дальше по этому соединению идут только `Response::Event`
     Subscribe,
+    /// Настройки ключа SSH для агента: прочитать (всё `None`) или поменять. Ответ
+    /// `SshKeyOptions` с тем, что стало
+    SshKeyOptions {
+        id: String,
+        /// предлагать ключ серверам (KeeAgent: разрешён и добавляется при открытии)
+        #[serde(default)]
+        offer: Option<bool>,
+        /// спрашивать перед каждой подписью
+        #[serde(default)]
+        confirm: Option<bool>,
+        /// ключ только для серверов из поля «Хост»: другим он не предлагается и не подписывает
+        #[serde(default)]
+        only_hosts: Option<bool>,
+        /// новое поле «Хост»: серверы через пробел или запятую
+        #[serde(default)]
+        hosts: Option<String>,
+    },
     /// Импорт приватного ключа OpenSSH в новую запись «Ключ SSH» (вложение + KeeAgent.settings)
     SshImport {
         title: String,
@@ -211,6 +230,10 @@ pub enum Request {
     ExportCsv {
         path: String,
     },
+    /// Экспорт в JSON Bitwarden (без шифрования): всё, что Bitwarden умеет принять, файл 0600
+    ExportBitwarden {
+        path: String,
+    },
     /// Импорт файла в новую папку
     ImportFile {
         path: String,
@@ -265,6 +288,9 @@ pub enum Request {
         /// слова из записи, которые делают пароль угадываемым: логин, название
         #[serde(default)]
         hints: Vec<String>,
+        /// правится эта запись: её собственный пароль повтором не считается
+        #[serde(default)]
+        entry: Option<String>,
     },
     /// Кто сейчас ждёт разблокировки базы: причины для окна разблокировки
     UnlockWaiters,
@@ -443,6 +469,9 @@ pub enum Request {
         user: String,
         #[serde(default)]
         password: Option<crate::secret::Secret>,
+        /// отпечаток сертификата сервера, которому человек доверился (с двоеточиями или без)
+        #[serde(default)]
+        cert: Option<String>,
     },
     /// Обмен в сети работает только в доверенных сетях. `network`: id сети из `RemoteInfo`,
     /// `None` значит сеть, в которой компьютер сейчас. `on`: доверять или убрать из списка.
@@ -665,6 +694,18 @@ pub struct SyncRecord {
     /// зашифрованный снимок базы до слияния (имя в каталоге копий): по нему делается отмена
     #[serde(default)]
     pub snapshot: Option<String>,
+    /// что стало с записями (до ста)
+    #[serde(default)]
+    pub changes: Vec<SyncChange>,
+}
+
+/// Запись, которую затронуло слияние.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct SyncChange {
+    pub id: String,
+    pub title: String,
+    /// created, updated, deleted, moved; conflict: правили с двух сторон, другая версия в истории
+    pub change: String,
 }
 
 /// Входящая версия на паузе: она убирает слишком много записей.
@@ -769,6 +810,9 @@ pub struct Prefs {
     pub sync_watch: bool,
     /// входящая версия, которая убирает больше 5 записей или 10% базы, ждёт подтверждения
     pub sync_guard: bool,
+    /// синхронизация на паузе: чужие версии не сливаются, на сервер ничего не уходит
+    #[serde(default)]
+    pub sync_paused: bool,
     /// перед подписью перевода с кошелька просить PIN или мастер-пароль
     #[serde(default = "yes")]
     pub wallet_spend_auth: bool,
@@ -793,6 +837,11 @@ pub struct Prefs {
     pub check_updates: bool,
     /// вышедшая новая версия, если есть (тег vX.Y.Z; при сохранении игнорируется)
     pub update_available: Option<String>,
+    /// расширение браузера: встроенные группы доменов одного владельца (google.com и youtube.com)
+    #[serde(default = "yes")]
+    pub equivalent_builtin: bool,
+    /// свои группы равнозначных доменов: ["example.com", "example.net"]
+    pub equivalent_domains: Vec<Vec<String>>,
 }
 
 impl Default for Prefs {
@@ -811,6 +860,7 @@ impl Default for Prefs {
             explorers: crate::wallet::default_explorers(),
             sync_watch: true,
             sync_guard: true,
+            sync_paused: false,
             wallet_spend_auth: true,
             lan_sync: false,
             kind_order: vec![],
@@ -822,6 +872,8 @@ impl Default for Prefs {
             terminal: vec![],
             check_updates: false,
             update_available: None,
+            equivalent_builtin: true,
+            equivalent_domains: vec![],
         }
     }
 }
@@ -858,6 +910,10 @@ pub enum ImportFormat {
     Bitwarden,
     /// бэкап 2FAS (.2fas) без пароля
     TwoFas,
+    /// экспорт 1Password (.1pux)
+    OnePassword,
+    /// незашифрованный экспорт Proton Pass (ZIP или data.json)
+    ProtonPass,
 }
 
 fn default_limit() -> usize {
@@ -891,9 +947,11 @@ impl Request {
             Self::AttachmentAdd { .. } => "attachment_add",
             Self::AttachmentRemove { .. } => "attachment_remove",
             Self::Generate { .. } => "generate",
+            Self::SyncNow => "sync_now",
             Self::Subscribe => "subscribe",
             Self::Browser { .. } => "browser",
             Self::SshImport { .. } => "ssh_import",
+            Self::SshKeyOptions { .. } => "ssh_key_options",
             Self::SshGenerate { .. } => "ssh_generate",
             Self::SshLocalKeys => "ssh_local_keys",
             Self::SshMigrate { .. } => "ssh_migrate",
@@ -909,6 +967,7 @@ impl Request {
             Self::TuneKdf => "tune_kdf",
             Self::SaveCopy { .. } => "save_copy",
             Self::ExportCsv { .. } => "export_csv",
+            Self::ExportBitwarden { .. } => "export_bitwarden",
             Self::ImportFile { .. } => "import_file",
             Self::MergeFile { .. } => "merge_file",
             Self::Duplicate { .. } => "duplicate",
@@ -995,11 +1054,15 @@ pub enum ErrorCode {
     Internal,
     /// нужно повторное подтверждение (PIN или мастер-пароль): поля криптокошелька, экспорт
     NeedsAuth,
+    /// человек отказал в окне подтверждения
+    Denied,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "event", rename_all = "snake_case")]
 pub enum Event {
+    /// попросили синхронизировать сейчас: будит обход WebDAV
+    SyncRequested,
     Locked,
     Unlocked,
     /// записи изменились (правка, слияние с диска)
@@ -1054,6 +1117,14 @@ pub enum Response {
     Imported {
         report: crate::bitwarden::ImportReport,
     },
+    /// сервер WebDAV показал сертификат, которому система не доверяет: отпечаток для сверки
+    WebdavCertificate {
+        fingerprint: String,
+    },
+    /// выгружено в JSON Bitwarden: сколько и что не переносится (вложения, особые поля)
+    BitwardenExported {
+        report: crate::bitwarden::ExportReport,
+    },
     Settings {
         settings: crate::settings::DbSettings,
     },
@@ -1074,6 +1145,12 @@ pub enum Response {
     },
     Strength {
         score: u8,
+        /// названия других записей с тем же паролем (не больше трёх)
+        #[serde(default)]
+        reused: Vec<String>,
+        /// сколько всего таких записей
+        #[serde(default)]
+        reused_count: usize,
     },
     Capture {
         enabled: bool,
@@ -1120,6 +1197,13 @@ pub enum Response {
     SshImported {
         added: usize,
         skipped: usize,
+    },
+    SshKeyOptions {
+        offer: bool,
+        confirm: bool,
+        only_hosts: bool,
+        /// серверы из поля «Хост»: для них ключ и ограничен
+        hosts: Vec<String>,
     },
     Prefs {
         // в коробке: иначе Response разрастается, а он лежит в каждом Result демона

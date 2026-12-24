@@ -1,19 +1,22 @@
 //! Быстрая разблокировка PIN-кодом.
 //!
-//! Из PIN через Argon2id выводится ключевая пара X25519; на диск (конфиг) попадают только соль
-//! и открытый ключ. При полной разблокировке демон шифрует ключ базы этим открытым ключом
-//! (crypto_box, одноразовая пара отправителя) и держит шифровку только в памяти. Открыть её
-//! можно только PIN-ом. Перебор PIN по конфигу ничего не даёт без памяти живого демона,
-//! а у живого демона число попыток ограничено.
+//! Из PIN через Argon2id выводится ключевая пара X25519. Соль и открытый ключ лежат в самой
+//! базе (custom data, отдельно для каждого компьютера): по ним PIN перебирается офлайн, поэтому
+//! они доступны только тому, кто уже открыл базу. При полной разблокировке демон шифрует ключ
+//! базы этим открытым ключом (crypto_box, одноразовая пара отправителя) и держит шифровку только
+//! в памяти. Открыть её можно только PIN-ом, и у живого демона число попыток ограничено.
 
 use crate::secret::Secret;
 use crypto_box::aead::{Aead, AeadCore, OsRng};
 use crypto_box::{PublicKey, SalsaBox, SecretKey};
 use data_encoding::BASE64;
+use keepass::Database;
+use keepass::db::{CustomDataItem, CustomDataValue, Times};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-/// Что хранится в конфиге.
+/// Соль и открытый ключ PIN; хранятся в базе (см. `load`, `store`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct PinLock {
     pub salt: String,
@@ -35,6 +38,49 @@ pub struct Sealed {
     sender: PublicKey,
     nonce: crypto_box::Nonce,
     ciphertext: Vec<u8>,
+}
+
+const VAULT_KEY: &str = "keywarden:pin:";
+
+/// Метка этого компьютера: PIN у каждого устройства свой. Сам machine-id в базу не пишется.
+pub fn device_tag() -> String {
+    let id = ["/etc/machine-id", "/var/lib/dbus/machine-id"]
+        .iter()
+        .find_map(|p| std::fs::read_to_string(p).ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| crate::platform::home().display().to_string());
+    let hash = Sha256::digest(format!("keywarden-pin\0{id}").as_bytes());
+    data_encoding::HEXLOWER.encode(&hash[..8])
+}
+
+/// PIN этого компьютера из базы, если он задан.
+pub fn load(db: &Database, device: &str) -> Option<PinLock> {
+    match db
+        .meta
+        .custom_data
+        .get(&format!("{VAULT_KEY}{device}"))?
+        .value
+        .as_ref()?
+    {
+        CustomDataValue::String(s) if !s.is_empty() => serde_json::from_str(s).ok(),
+        _ => None,
+    }
+}
+
+/// Записать (или с `None` убрать) PIN этого компьютера в базе.
+pub fn store(db: &mut Database, device: &str, lock: Option<&PinLock>) {
+    // пустое значение, а не удаление ключа: при слиянии копий удалённый ключ вернулся бы
+    let value = lock
+        .map(|l| serde_json::to_string(l).expect("сериализация PIN"))
+        .unwrap_or_default();
+    db.meta.custom_data.insert(
+        format!("{VAULT_KEY}{device}"),
+        CustomDataItem {
+            value: Some(CustomDataValue::String(value)),
+            last_modification_time: Some(Times::now()),
+        },
+    );
 }
 
 /// PIN короче 4 символов перебирается мгновенно даже с Argon2.
@@ -127,6 +173,22 @@ impl PinLock {
 #[cfg(test)]
 mod tests {
     use super::{PinLock, QuickCreds};
+
+    #[test]
+    fn pin_lives_in_the_vault_per_device() {
+        let mut db = keepass::Database::new();
+        let lock = PinLock::new("2468").unwrap();
+        super::store(&mut db, "aa", Some(&lock));
+        assert_eq!(super::load(&db, "aa"), Some(lock));
+        assert_eq!(
+            super::load(&db, "bb"),
+            None,
+            "у другого компьютера свой PIN"
+        );
+        super::store(&mut db, "aa", None);
+        assert_eq!(super::load(&db, "aa"), None);
+        assert_eq!(super::device_tag().len(), 16);
+    }
 
     #[test]
     fn right_pin_opens_wrong_does_not() {

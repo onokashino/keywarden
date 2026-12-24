@@ -527,20 +527,27 @@ impl SaveJob {
         if back != mine {
             return Err(VaultError::VerifyFailed);
         }
-        self.backup()?;
+        // пока шли Argon2 и проверка (около секунды), Syncthing мог привезти правку с телефона:
+        // сверяем ещё раз прямо перед записью, иначе переименование её затрёт
+        let on_disk = fs::read(&self.path)?;
+        if Sha256::digest(&on_disk).as_slice() != self.expected_disk_hash {
+            return Err(VaultError::ChangedOnDisk);
+        }
+        self.backup(&on_disk)?;
         write_atomic(&self.path, &bytes)?;
         Ok(Sha256::digest(&bytes).into())
     }
 
-    fn backup(&self) -> Result<()> {
-        if !self.path.exists() || self.backups.keep == 0 {
+    /// Копия того, что лежит на диске сейчас (`on_disk`), перед записью новой версии.
+    fn backup(&self, on_disk: &[u8]) -> Result<()> {
+        if self.backups.keep == 0 {
             return Ok(());
         }
         crate::platform::create_private_dir(&self.backups.dir)?;
         let stem = self.path.file_stem().unwrap_or_default().to_string_lossy();
         let ts = chrono::Local::now().format("%Y%m%d-%H%M%S%.3f");
         let dst = self.backups.dir.join(format!("{stem}.{ts}.kdbx"));
-        write_atomic(&dst, &fs::read(&self.path)?)?;
+        write_atomic(&dst, on_disk)?;
 
         let all: Vec<PathBuf> = fs::read_dir(&self.backups.dir)?
             .filter_map(|e| e.ok().map(|e| e.path()))
