@@ -6,8 +6,9 @@ use anyhow::Result;
 use keywarden_core::ipc::{self, Request, Response};
 use std::io::{self, Read, Write};
 
-/// Chrome ограничивает сообщение от хоста 1 МБ, входящие до 64 МБ; нам хватит 1 МБ.
-const MAX_MSG: usize = 1 << 20;
+/// Chrome ограничивает сообщение от хоста 1 МБ, входящие до 64 МБ. Самое большое входящее:
+/// снимок вкладки с QR-кодом 2FA (JPEG экрана высокой плотности, дважды в base64).
+const MAX_MSG: usize = 8 << 20;
 
 fn main() -> Result<()> {
     keywarden_core::platform::no_core_dumps();

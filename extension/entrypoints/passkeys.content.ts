@@ -34,17 +34,31 @@ export default defineContentScript({
     };
 
     const pending = new Map<string, (r: any) => void>();
+    // изолированный скрипт расширения грузится только к document_idle (а в чужом фрейме молчит):
+    // до его сигнала запрос не отправляем, иначе он потеряется и сайт будет ждать вечно
+    let bridge: 'waiting' | 'ready' | 'off' = 'waiting';
+    const waiters: (() => void)[] = [];
     window.addEventListener('message', (e) => {
-      if (e.source !== window || e.data?.kw !== 'passkey-result') return;
+      if (e.source !== window) return;
+      if (e.data?.kw === 'passkey-ready' || e.data?.kw === 'passkey-off') {
+        bridge = e.data.kw === 'passkey-ready' ? 'ready' : 'off';
+        waiters.splice(0).forEach((wake) => wake());
+        return;
+      }
+      if (e.data?.kw !== 'passkey-result') return;
       pending.get(e.data.id)?.(e.data);
       pending.delete(e.data.id);
     });
-    const ask = (kind: 'create' | 'get', options: any) =>
-      new Promise<any>((resolve) => {
+    const ask = async (kind: 'create' | 'get', options: any): Promise<any> => {
+      if (bridge === 'waiting') await new Promise<void>((wake) => { waiters.push(wake); setTimeout(wake, 3000); });
+      // Keywarden здесь не работает: сразу обычный WebAuthn браузера
+      if (bridge !== 'ready') return { fallback: true };
+      return new Promise<any>((resolve) => {
         const id = crypto.randomUUID();
         pending.set(id, resolve);
         window.postMessage({ kw: 'passkey-request', id, kind, options }, location.origin);
       });
+    };
 
     const toCredential = (j: any, kind: 'create' | 'get') => {
       const r = j.response;
@@ -86,9 +100,49 @@ export default defineContentScript({
       return toCredential(r.credential, 'create');
     };
 
+    // Условный вход (mediation: 'conditional'): никаких окон, ключи Keywarden появляются в меню под
+    // полем логина. Обещание ждёт, пока человек выберет ключ там или в подсказках самого браузера
+    // (аппаратный ключ, телефон): кто первым, тот и ответ, второй запрос отменяется.
+    let dropConditional: (() => void) | null = null;
+    const conditional = async (options: CredentialRequestOptions): Promise<Credential | null> => {
+      if (bridge === 'waiting') await new Promise<void>((wake) => { waiters.push(wake); setTimeout(wake, 3000); });
+      if (bridge !== 'ready') return origGet(options);
+      const signal = options.signal;
+      if (signal?.aborted) throw signal.reason ?? new DOMException('The operation was aborted.', 'AbortError');
+      const native = new AbortController();
+      const id = crypto.randomUUID();
+      return new Promise<Credential | null>((resolve, reject) => {
+        let done = false;
+        const finish = (settle: () => void) => {
+          if (done) return;
+          done = true;
+          pending.delete(id);
+          native.abort();
+          signal?.removeEventListener('abort', onAbort);
+          if (dropConditional === abort) dropConditional = null;
+          window.postMessage({ kw: 'passkey-cancel', id }, location.origin);
+          settle();
+        };
+        const abort = () => finish(() => reject(new DOMException('The operation was aborted.', 'AbortError')));
+        const onAbort = () => finish(() => reject(signal!.reason ?? new DOMException('The operation was aborted.', 'AbortError')));
+        signal?.addEventListener('abort', onAbort);
+        dropConditional = abort;
+        // Keywarden отвечает только выбранным ключом; отказ в окне подтверждения запрос не завершает
+        pending.set(id, (r) => r.ok && finish(() => resolve(toCredential(r.credential, 'get'))));
+        window.postMessage({ kw: 'passkey-request', id, kind: 'conditional', options: serialize(options.publicKey) }, location.origin);
+        origGet({ ...options, signal: native.signal }).then(
+          (c) => finish(() => resolve(c)),
+          // браузер не умеет условный вход или его отменили мы: ждём выбора в Keywarden
+          () => {},
+        );
+      });
+    };
+
     creds.get = async function (options?: CredentialRequestOptions) {
-      // условный UI (подсказки в поле логина) оставляем браузеру
-      if (!options?.publicKey || options.mediation === 'conditional') return origGet(options);
+      if (!options?.publicKey) return origGet(options);
+      // новый запрос отменяет ждущий условный, как в браузерах
+      dropConditional?.();
+      if (options.mediation === 'conditional') return conditional(options);
       const r = await ask('get', serialize(options.publicKey));
       if (r.fallback) return origGet(options);
       if (!r.ok) throw new DOMException(r.error, r.name ?? 'NotAllowedError');

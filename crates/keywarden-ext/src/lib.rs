@@ -7,14 +7,6 @@ pub mod urls;
 
 use wasm_bindgen::prelude::*;
 
-pub use urls::url_matches;
-
-/// Можно ли заполнять запись с адресом `entry_url` на странице `page_url`.
-#[wasm_bindgen(js_name = urlMatches)]
-pub fn url_matches_js(page_url: &str, entry_url: &str) -> bool {
-    urls::url_matches(page_url, entry_url)
-}
-
 /// Принадлежат ли два хоста одному сайту (одному зарегистрированному домену).
 #[wasm_bindgen(js_name = sameSite)]
 pub fn same_site_js(a: &str, b: &str) -> bool {

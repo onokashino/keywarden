@@ -1,6 +1,6 @@
 // Content script: только работа с DOM. Какие поля логин/пароль/2FA, решает Rust (WASM в
 // background), выдавать ли пароль этому сайту, решает демон. Поля описываются без значений.
-import type { Classified, ContentMsg, DataField, FieldInfo, Login, LoginForm, Msg, Reply } from '../utils/messages';
+import type { Classified, ContentMsg, DataField, DataKind, FieldInfo, FieldRules, Login, LoginForm, Msg, PendingData, Reply, Strength } from '../utils/messages';
 import { DEFAULT_PREFS, listed, loadPrefs } from '../utils/prefs';
 import { t } from '../utils/i18n';
 import { applyTheme, cachedTheme, THEME_RESET, type Theme } from '../utils/theme';
@@ -154,10 +154,29 @@ export default defineContentScript({
       return (el as any).checkVisibility ? (el as any).checkVisibility({ checkOpacity: true, checkVisibilityCSS: true }) : true;
     }
 
+    // поле в окне и сверху: форма за краем экрана или под чужим слоем видна только скрипту
+    function onScreen(el: HTMLElement): boolean {
+      const r = el.getBoundingClientRect();
+      const x = r.left + r.width / 2;
+      const y = r.top + r.height / 2;
+      if (x < 0 || y < 0 || x > innerWidth || y > innerHeight) return false;
+      const top = topAt(x, y);
+      return !!top && (top === el || within(el, top));
+    }
+
     function labelOf(el: HTMLElement): string {
       const byFor = el.id ? (el.getRootNode() as ParentNode).querySelector(`label[for="${CSS.escape(el.id)}"]`)?.textContent : '';
       return [byFor, el.closest('label')?.textContent, el.getAttribute('aria-label')].filter(Boolean).join(' ').slice(0, 80);
     }
+
+    /// требования сайта к новому паролю из атрибутов поля
+    const rulesOf = (el: HTMLInputElement): FieldRules => ({
+      passwordrules: el.getAttribute('passwordrules') ?? '',
+      minlength: el.minLength > 0 ? el.minLength : null,
+      maxlength: el.maxLength > 0 ? el.maxLength : null,
+      pattern: el.pattern ?? '',
+    });
+    const hasRules = (r: FieldRules) => !!(r.passwordrules || r.minlength || r.maxlength || r.pattern);
 
     async function scan() {
       inputs = deep<HTMLInputElement>('input').filter((i) =>
@@ -192,6 +211,13 @@ export default defineContentScript({
         for (const i of [f.username, f.password, ...f.new_passwords, f.otp]) {
           const el = i !== null ? inputs[i] : null;
           if (el) decorate(el, (auto) => openMenu(el, f, auto));
+        }
+      }
+      // условный вход ключом доступа: поле с autocomplete="… webauthn" получает меню, даже вне формы входа
+      if (conditional) {
+        for (const el of inputs) {
+          const f = /\bwebauthn\b/i.test(el.getAttribute('autocomplete') ?? '') && visible(el) ? (formFor(el) ?? adhocForm(el)) : undefined;
+          if (f) decorate(el, (auto) => openMenu(el, f, auto));
         }
       }
       // карты и личные данные: значок только в уверенно распознанных полях ввода (не в списках)
@@ -439,6 +465,8 @@ export default defineContentScript({
       loadFilled = true;
       const pw = inputs[f.password!];
       if (pw.value || (f.username !== null && inputs[f.username].value)) return;
+      // молча пароль получает только форма, которую человек видит
+      if (!onScreen(pw)) return;
       const logins = await siteLogins().catch(() => [] as Login[]);
       if (logins.length !== 1) return;
       const c = await ask<{ username: string; password: string }>({ type: 'fill', id: logins[0].id, quiet: true }).catch(() => null);
@@ -484,8 +512,11 @@ export default defineContentScript({
             : [el]
           : (forms.find((x) => x.new_passwords.length)?.new_passwords.map((i) => inputs[i]) ?? []);
         if (!targets.length) return toast(t('toast_no_new_password_field'));
-        targets.forEach((x) => setValue(x, msg.password));
-        generated = msg.password;
+        // у поля свои требования к паролю: просим пароль под них, иначе берём готовый
+        const rules = rulesOf(targets[0]);
+        const password = hasRules(rules) ? await ask<string>({ type: 'generate', rules }).catch(() => msg.password) : msg.password;
+        targets.forEach((x) => setValue(x, password));
+        generated = password;
         offerGenerated(targets[0]);
         return toast(t('toast_password_inserted'));
       }
@@ -678,7 +709,9 @@ export default defineContentScript({
       const warn = foreign ? t('menu_login_frame', host) : undefined;
       try {
         if (form.new_passwords.includes(idx)) {
-          const pw = await ask<string>({ type: 'generate' });
+          // требования обычно стоят на первом поле пароля, а не на повторе
+          const src = form.new_passwords.map((i) => inputs[i]).find((x) => x.hasAttribute('passwordrules')) ?? el;
+          const pw = await ask<string>({ type: 'generate', rules: rulesOf(src) });
           if (active() !== el && auto) return;
           return showMenu(el, t('menu_new_password', host), [
             {
@@ -712,11 +745,18 @@ export default defineContentScript({
             warn,
           );
         }
-        if (!logins.length && auto) return;
+        // страница ждёт условного входа: ключи доступа сайта в том же меню, первыми
+        const keys = conditional && form.password !== idx ? await passkeys() : [];
+        if (active() !== el && auto) return;
+        const rest = logins.filter((l) => !keys.some((k) => k.id === l.id));
+        if (!rest.length && !keys.length && auto) return;
         showMenu(
           el,
-          t(logins.length > 1 ? 'menu_choose_account' : 'menu_sign_in', host),
-          logins.map((l) => ({ label: l.username || l.title, sub: l.username ? l.title : l.group, pick: () => fillWith(form, l) })),
+          t(rest.length + keys.length > 1 ? 'menu_choose_account' : 'menu_sign_in', host),
+          [
+            ...keys.map((l) => ({ label: l.username || l.title, sub: t('menu_passkey_sub', l.title), avatar: '⌁', pick: () => usePasskey(l) })),
+            ...rest.map((l) => ({ label: l.username || l.title, sub: l.username ? l.title : l.group, pick: () => fillWith(form, l) })),
+          ],
           t('menu_no_logins'),
           warn,
         );
@@ -725,6 +765,38 @@ export default defineContentScript({
         else if (!auto) failed(e);
       }
     }
+
+    // условный вход (navigator.credentials.get с mediation: 'conditional'): страница ждёт, пока
+    // человек выберет ключ в меню под полем. Окон до выбора нет, ответ уходит один раз
+    let conditional: { id: string; options: unknown } | null = null;
+    async function passkeys(): Promise<Login[]> {
+      const c = conditional;
+      return c ? ask<Login[]>({ type: 'passkeyList', options: c.options }).catch(() => [] as Login[]) : [];
+    }
+    function usePasskey(l: Login) {
+      const c = conditional;
+      if (!c) return;
+      // тот же путь, что у обычного входа: Keywarden спрашивает в своём окне
+      ask({ type: 'passkeyGet', options: c.options, id: l.id }).then((credential) => {
+        // страница могла отменить запрос, пока ждали ответа
+        if (conditional !== c) return;
+        conditional = null;
+        window.postMessage({ kw: 'passkey-result', id: c.id, ok: true, credential }, location.origin);
+      }, failed);
+    }
+    window.addEventListener('message', (e) => {
+      if (foreign || e.source !== window) return;
+      if (e.data?.kw === 'passkey-cancel' && conditional?.id === e.data.id) conditional = null;
+      if (e.data?.kw !== 'passkey-request' || e.data.kind !== 'conditional') return;
+      conditional = { id: String(e.data.id), options: e.data.options };
+      cache = null;
+      scan().then(() => {
+        // поле уже в фокусе (autofocus): меню сразу, как при фокусе
+        const a = active();
+        const f = a instanceof HTMLInputElement && decorated.has(a) ? (formFor(a) ?? adhocForm(a)) : undefined;
+        if (a instanceof HTMLInputElement && f && prefs.menuOnFocus && !menu) openMenu(a, f, true);
+      });
+    });
 
     function lockedMenu(el: HTMLElement) {
       showMenu(el, `Keywarden · ${location.hostname}`, [
@@ -835,11 +907,15 @@ export default defineContentScript({
     }
 
     // --- предложение сохранить пароль ---
+    // CVC в форме оплаты часто поле пароля: это не вход, карту предложит сохранить captureData
+    const cardField = (i: number | null) => i !== null && data.some((d) => d.index === i && d.group === 'card');
     function captureSubmit(form?: LoginForm) {
       const f = form ?? formFor();
       if (!f || foreign || off()) return;
-      const pwIdx = f.password ?? f.new_passwords[0] ?? null;
-      const password = pwIdx !== null ? inputs[pwIdx]?.value : '';
+      if (cardField(f.password) || f.new_passwords.some(cardField)) return;
+      // форма смены пароля: «старый, новый, повтор». В базу идёт новый, если он заполнен
+      const fresh = f.new_passwords.map((i) => inputs[i]?.value ?? '').find((v) => v.length > 0);
+      const password = fresh ?? (f.password !== null ? (inputs[f.password]?.value ?? '') : '');
       const username = f.username !== null ? inputs[f.username].value : '';
       if (!password) {
         // вход в два шага: логин уходит первой страницей, запоминаем его к паролю со следующей
@@ -870,8 +946,8 @@ export default defineContentScript({
     }
 
     async function showSave() {
-      const p = await ask<{ site: string; username: string; password: string; state: string } | null>({ type: 'pendingSave' }).catch(() => null);
-      if (!p || document.querySelector('keywarden-save')) return;
+      const p = await ask<{ site: string; username: string; password: string; state: string; strength?: Strength | null } | null>({ type: 'pendingSave' }).catch(() => null);
+      if (!p || document.querySelector('keywarden-save')) return showSaveData();
       const host = document.createElement('keywarden-save');
       const root = host.attachShadow({ mode: 'closed' });
       root.innerHTML = `<style>${CSS_BASE}
@@ -894,16 +970,32 @@ export default defineContentScript({
           height:22px;line-height:20px;padding:0 10px;border-radius:999px;border:1px solid transparent}
         .uin:hover{border-color:var(--kw-input-border, #2c2d33)}
         .uin:focus{border-color:var(--kw-primary, #7c5cff);background:var(--kw-sunken, #141417)}
-        .sp{flex:1}</style>
+        .sp{flex:1}
+        .sv{font-weight:500;font-size:12px}
+        .sv.weak{color:#f59e0b}
+        .sv.good{color:var(--kw-good, #4ade80)}</style>
         <div class="b card anim">
           <div class="h"><div class="logo">${LOGO}</div><div><div class="title"></div><div class="site muted"></div></div></div>
           <div class="who"><span class="muted">${t('username')}</span><b class="user"></b></div>
           <div class="who"><span class="muted">${t('password')}</span>
             <span class="pw"><b class="dots"></b><button class="ghost eye"></button></span></div>
+          <div class="who q"><span class="muted">${t('save_strength')}</span><b class="sv"></b></div>
           <div class="r"><button class="ghost never">${t('never_here')}</button><span class="sp"></span>
             <button class="n">${t('not_now')}</button><button class="p primary"></button></div>
         </div>`;
       themed(root);
+      // надёжность считает демон; строка есть всегда, чтобы размер окна не выдавал страницу ответ
+      const sv = root.querySelector('.sv') as HTMLElement;
+      const st = p.strength;
+      if (st) {
+        const weak = st.score <= 2 || st.reused > 0 || !!st.breached;
+        sv.textContent = [
+          t(st.score <= 2 ? 'strength_weak' : st.score === 3 ? 'strength_fair' : 'strength_strong'),
+          st.reused ? t('save_reused', st.reused) : '',
+          st.breached ? t('save_breached', st.breached) : '',
+        ].filter(Boolean).join(' · ');
+        sv.classList.add(weak ? 'weak' : 'good');
+      } else sv.textContent = '-';
       if (p.state === 'locked') {
         // сохранять некуда, пока база закрыта: одна кнопка, после разблокировки показываем обычное предложение
         root.querySelectorAll('.who,.never').forEach((el) => el.remove());
@@ -976,7 +1068,7 @@ export default defineContentScript({
       const done = (accept: boolean) => (e: Event) => {
         if (!real(e)) return;
         host.remove();
-        ask({ type: 'save', accept, username: userIn?.value }).then(() => accept && toast(t('toast_saved_keywarden'))).catch((err) => toast((err as Error).message));
+        ask({ type: 'save', accept, username: userIn?.value }).then(() => accept && toast(t('toast_saved_keywarden'))).catch((err) => toast((err as Error).message)).finally(showSaveData);
       };
       root.querySelector('.p')!.addEventListener('click', done(true));
       root.querySelector('.n')!.addEventListener('click', done(false));
@@ -988,16 +1080,89 @@ export default defineContentScript({
       document.documentElement.appendChild(host);
     }
 
+    // --- предложение сохранить карту или личные данные после оплаты ---
+    /// Человек отправил форму с картой или анкетой: значения уходят фоновой части, а она
+    /// спрашивает Keywarden, новая ли это запись. Чужой фрейм ничего не сохраняет
+    function captureData(form: number) {
+      if (foreign || off() || form < 0) return;
+      for (const kind of ['card', 'identity'] as DataKind[]) {
+        const fields: Record<string, string> = {};
+        for (const d of data.filter((x) => x.group === kind && x.form === form)) {
+          const el = els[d.index];
+          if (!el || !visible(el) || !el.value.trim()) continue;
+          // страна в списке: подпись понятнее кода
+          fields[d.role] = el instanceof HTMLSelectElement && d.role.startsWith('country') ? (el.selectedOptions[0]?.text ?? el.value) : el.value;
+        }
+        if (kind === 'card' ? !fields['cc-number'] : Object.keys(fields).length < 2) continue;
+        // форма входа или регистрации: это не анкета, там предлагаем сохранить пароль
+        const login = (f: LoginForm) => (f.password !== null && !cardField(f.password)) || f.new_passwords.some((i) => !cardField(i));
+        if (kind === 'identity' && forms.some((f) => f.form === form && login(f))) continue;
+        ask({ type: 'submittedData', kind, fields })
+          .then((r) => r && !framed && showSaveData())
+          .catch(() => {});
+      }
+    }
+
+    async function showSaveData() {
+      const p = await ask<PendingData | null>({ type: 'pendingData' }).catch(() => null);
+      if (!p || document.querySelector('keywarden-save')) return;
+      const card = p.kind === 'card';
+      const changed = p.state === 'changed';
+      const host = document.createElement('keywarden-save');
+      const root = host.attachShadow({ mode: 'closed' });
+      root.innerHTML = `<style>${CSS_BASE}
+        .b{position:fixed;top:16px;right:16px;z-index:2147483647;width:340px;overflow:hidden}
+        .h{display:flex;gap:10px;align-items:center;padding:12px 14px;border-bottom:1px solid var(--kw-line, #26262b)}
+        .logo{flex:none;width:28px;height:28px}
+        .logo svg{display:block;width:28px;height:28px}
+        .title{font-weight:600}
+        .site{font-size:12px}
+        .who{padding:10px 14px;display:flex;flex-direction:column;gap:2px;min-height:40px;box-sizing:border-box}
+        .who b{font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .who small{font-size:12px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .r{display:flex;gap:6px;align-items:center;padding:10px 14px;border-top:1px solid var(--kw-line, #26262b);background:var(--kw-sunken, #141417)}
+        .sp{flex:1}</style>
+        <div class="b card anim">
+          <div class="h"><div class="logo">${LOGO}</div><div><div class="title"></div><div class="site muted"></div></div></div>
+          <div class="who"><b></b><small class="muted"></small></div>
+          <div class="r"><span class="sp"></span><button class="n">${t('not_now')}</button><button class="p primary">${t(changed ? 'update' : 'save')}</button></div>
+        </div>`;
+      themed(root);
+      root.querySelector('.title')!.textContent = t(card ? (changed ? 'prompt_update_card' : 'prompt_save_card') : changed ? 'prompt_update_identity' : 'prompt_save_identity');
+      root.querySelector('.site')!.textContent = p.site;
+      root.querySelector('.who b')!.textContent = p.title;
+      root.querySelector('.who small')!.textContent = p.sub;
+      const done = (accept: boolean) => (e: Event) => {
+        if (!real(e)) return;
+        host.remove();
+        ask({ type: 'saveData', accept, kind: p.kind })
+          .then(() => accept && toast(t('toast_saved_keywarden')))
+          .catch((err) => toast((err as Error).message))
+          // в той же форме могла быть и карта, и адрес: следующее предложение
+          .finally(showSaveData);
+      };
+      root.querySelector('.p')!.addEventListener('click', done(true));
+      root.querySelector('.n')!.addEventListener('click', done(false));
+      document.documentElement.appendChild(host);
+    }
+
+    // отправку считаем только от человека: иначе скрипт страницы подставлял бы пароли-кандидаты
+    // и по появлению окна сохранения узнавал, какой из них записан в Keywarden
+    const byHuman = (e: Event) => e.isTrusted && (navigator.userActivation?.isActive ?? true);
     document.addEventListener('submit', (e) => {
+      if (!byHuman(e)) return;
       const idx = formList.indexOf(origin(e) as HTMLFormElement);
       captureSubmit(forms.find((f) => f.form === idx));
+      captureData(idx);
     }, true);
     // SPA без <form>: Enter в поле пароля или клик по кнопке рядом
     document.addEventListener('keydown', (e) => {
       const el = origin(e);
+      if (!byHuman(e)) return;
       if (e.key === 'Enter' && el instanceof HTMLInputElement && formFor(el)) captureSubmit(formFor(el));
     }, true);
     document.addEventListener('click', (e) => {
+      if (!byHuman(e)) return;
       const b = (origin(e) as Element)?.closest?.('button,[type=submit],[role=button]');
       if (b && forms.length) captureSubmit();
     }, true);
@@ -1058,7 +1223,10 @@ export default defineContentScript({
         // из окна расширения сообщение приходит во все фреймы: отвечает свой фрейм сайта, где есть куда вставить
         if (foreign) return;
         const now = active();
-        const target = msg.type === 'fillOtp' ? forms.find((x) => x.otp !== null) : formFor(now instanceof HTMLInputElement ? now : undefined);
+        // фокус в поле вне формы входа (поиск на странице): заполняем форму входа страницы
+        const target = msg.type === 'fillOtp'
+          ? forms.find((x) => x.otp !== null)
+          : (formFor(now instanceof HTMLInputElement ? now : undefined) ?? formFor());
         if (!target) return;
         if (msg.type === 'fillOtp') setValue(inputs[target.otp!], msg.code);
         else fill(target, msg.username, msg.password);
@@ -1066,12 +1234,16 @@ export default defineContentScript({
       }
       const act = active();
       const focused = act instanceof HTMLInputElement ? act : undefined;
-      const f = formFor(focused);
+      const f = formFor(focused) ?? formFor();
       if (msg.type === 'triggerFill' && f) {
         const el = inputs[f.otp ?? f.password ?? f.username ?? f.new_passwords[0]];
         if (el) quickFill(el, f);
       }
       if (msg.type === 'togglePanel') togglePanel(msg.token);
+      if (msg.type === 'panelHide' && panel) {
+        panel.host.style.visibility = msg.hidden ? 'hidden' : '';
+        return Promise.resolve(true);
+      }
       if (msg.type === 'showSave') showSave();
       if (msg.type === 'fillNew') {
         // поля нового пароля формы, иначе поле пароля в фокусе
@@ -1089,12 +1261,14 @@ export default defineContentScript({
     // --- ключи доступа: запросы из мира страницы (passkeys.content.ts) ---
     // отказ пользователя, нет Keywarden или неподдерживаемый алгоритм → обычный WebAuthn браузера
     const fallbackCodes = ['locked', 'not_associated', 'crypto', 'error'];
+    // ошибка без кода не от службы: например, «Extension context invalidated» после обновления расширения
     const isFallback = (e: any) =>
-      fallbackCodes.includes(e.code) || /NotAllowedError|SecurityError|NotSupportedError|keywarden-host|Specified native/.test(e.message ?? '');
+      !e.code || fallbackCodes.includes(e.code) || /NotAllowedError|SecurityError|NotSupportedError|keywarden-host|Specified native/.test(e.message ?? '');
     const reply = (id: string, data: Record<string, unknown>) => window.postMessage({ kw: 'passkey-result', id, ...data }, location.origin);
     window.addEventListener('message', async (e) => {
       if (foreign || e.source !== window || e.data?.kw !== 'passkey-request') return;
       const { id, kind, options } = e.data;
+      if (kind === 'conditional') return;
       const DEVICE = Symbol('device');
       const run = async () => {
         if (kind === 'create') {
@@ -1127,6 +1301,8 @@ export default defineContentScript({
         reply(id, { ok: false, error: er.message, name: er.message.startsWith('InvalidStateError') ? 'InvalidStateError' : 'NotAllowedError' });
       }
     });
+    // мост готов: запросы, сделанные страницей до загрузки этого скрипта, теперь уходят сюда
+    window.postMessage({ kw: foreign ? 'passkey-off' : 'passkey-ready' }, location.origin);
 
     loadPrefs()
       .then((p) => (prefs = p))

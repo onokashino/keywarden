@@ -7,6 +7,8 @@ export type Prefs = {
   menuOnFocus: boolean;
   /// после входа предлагать сохранить или обновить пароль
   offerSave: boolean;
+  /// после оплаты предлагать сохранить карту, после анкеты личные данные
+  offerSaveData: boolean;
   /// после заполнения логина Keywarden сам вставит код 2FA на следующем шаге того же сайта
   autoOtp: boolean;
   /// после автоматической вставки кода 2FA сразу отправить форму
@@ -21,7 +23,7 @@ export type Prefs = {
   offSites: string[];
 };
 
-export const DEFAULT_PREFS: Prefs = { icons: true, menuOnFocus: true, offerSave: true, autoOtp: true, otpSubmit: false, otpClipboard: true, fillOnLoad: false, neverSites: [], offSites: [] };
+export const DEFAULT_PREFS: Prefs = { icons: true, menuOnFocus: true, offerSave: true, offerSaveData: true, autoOtp: true, otpSubmit: false, otpClipboard: true, fillOnLoad: false, neverSites: [], offSites: [] };
 
 export async function loadPrefs(): Promise<Prefs> {
   const { prefs } = await browser.storage.local.get('prefs');

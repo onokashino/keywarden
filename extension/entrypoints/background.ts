@@ -2,7 +2,7 @@
 // (crates/keywarden-ext), решения о выдаче паролей принимает демон.
 // WASM загружается только здесь, не в content script, и не выставляется сайтам.
 import initWasm, { classifyData, classifyFields, generateKeypair, open, sameSite, seal } from '../wasm/keywarden_ext';
-import type { ContentMsg, FieldInfo, Login, Msg, PendingSave, Reply, Status } from '../utils/messages';
+import type { ContentMsg, DataKind, FieldInfo, FieldRules, Login, Msg, OtpResult, PendingData, PendingSave, Reply, Status, Strength } from '../utils/messages';
 import { loadPrefs, neverSave, savePrefs } from '../utils/prefs';
 import { t } from '../utils/i18n';
 import { cachedTheme, type Theme } from '../utils/theme';
@@ -25,30 +25,35 @@ export default defineBackground(() => {
     return k;
   }
 
-  // --- порт к keywarden-host: ответы приходят строго по порядку ---
-  let port: Browser.runtime.Port | null = null;
-  let queue: { resolve: (v: any) => void; reject: (e: Error) => void }[] = [];
+  // --- порты к keywarden-host: в каждом ответы приходят строго по порядку ---
+  // Запрос, который ждёт ответа человека в окне Keywarden (до минуты), идёт своим портом:
+  // иначе всё это время во всех вкладках молчали бы значок, меню под полями и popup
+  type Lane = { port: Browser.runtime.Port | null; queue: { resolve: (v: any) => void; reject: (e: Error) => void }[] };
+  const quick: Lane = { port: null, queue: [] };
+  const asking: Lane = { port: null, queue: [] };
+  // туда же долгие: оценка пароля ходит в Have I Been Pwned, QR-код 2FA спрашивает в окне
+  const ASKS = new Set(['fill', 'totp', 'data_fill', 'reveal', 'passkey_create', 'passkey_get', 'strength', 'otp_from_image']);
 
-  function connect(): Browser.runtime.Port {
-    if (port) return port;
+  function connect(lane: Lane): Browser.runtime.Port {
+    if (lane.port) return lane.port;
     const p = browser.runtime.connectNative(HOST);
-    p.onMessage.addListener((m) => queue.shift()?.resolve(m));
+    p.onMessage.addListener((m) => lane.queue.shift()?.resolve(m));
     p.onDisconnect.addListener(() => {
       const err = new Error(browser.runtime.lastError?.message ?? t('err_host_disconnected'));
-      queue.splice(0).forEach((q) => q.reject(err));
-      port = null;
+      lane.queue.splice(0).forEach((q) => q.reject(err));
+      lane.port = null;
     });
-    port = p;
+    lane.port = p;
     return p;
   }
 
-  function send(message: unknown): Promise<any> {
+  function send(message: unknown, lane: Lane = quick): Promise<any> {
     return new Promise((resolve, reject) => {
-      queue.push({ resolve, reject });
+      lane.queue.push({ resolve, reject });
       try {
-        connect().postMessage(message);
+        connect(lane).postMessage(message);
       } catch (e) {
-        queue.pop();
+        lane.queue.pop();
         reject(e as Error);
       }
     });
@@ -62,7 +67,7 @@ export default defineBackground(() => {
 
   async function associate(): Promise<void> {
     const k = await keys();
-    const r = await send({ type: 'associate', client_id: k.clientId, client_public: k.public, name: t('client_name', import.meta.env.BROWSER) });
+    const r = await send({ type: 'associate', client_id: k.clientId, client_public: k.public, name: t('client_name', import.meta.env.BROWSER) }, asking);
     if (r.type !== 'associated') throw new DaemonError(r.code ?? 'error', r.message ?? t('err_connect_failed'));
     await browser.storage.local.set({ keywarden: { ...k, serverPublic: r.server_public } });
   }
@@ -74,7 +79,8 @@ export default defineBackground(() => {
     if (!k.serverPublic) throw new DaemonError('not_associated', t('err_not_associated'));
     const sealed = JSON.parse(seal(JSON.stringify(action), k.serverPublic, k.secret));
     if (sealed.error) throw new DaemonError('crypto', sealed.error);
-    const r = await send({ type: 'encrypted', client_id: k.clientId, nonce: sealed.nonce, message: sealed.message });
+    const lane = ASKS.has(String(action.action)) && action.quiet !== true ? asking : quick;
+    const r = await send({ type: 'encrypted', client_id: k.clientId, nonce: sealed.nonce, message: sealed.message }, lane);
     if (r.type === 'error') throw new DaemonError(r.code, r.message);
     const opened = JSON.parse(open(r.nonce, r.message, k.serverPublic, k.secret));
     if (opened.error) throw new DaemonError('crypto', opened.error);
@@ -118,7 +124,12 @@ export default defineBackground(() => {
     if (panels.delete(tabId)) keepPanels();
     // перехваченный пароль и прочее по вкладке не живут дольше самой вкладки
     pending.delete(tabId);
+    for (const kind of ['card', 'identity']) {
+      pendingData.delete(`${tabId}:${kind}`);
+      lastData.delete(`${tabId}:${kind}`);
+    }
     stepUser.delete(tabId);
+    lastCheck.delete(tabId);
     lastFill.delete(tabId);
   });
   const fromExtension = (sender: Browser.runtime.MessageSender) =>
@@ -245,9 +256,51 @@ export default defineBackground(() => {
   });
 
   // предложение сохранить пароль переживает переход на следующую страницу
-  const pending = new Map<number, PendingSave & { url: string; at: number }>();
+  const pending = new Map<number, PendingSave & { url: string; at: number; check?: Promise<Strength | null> }>();
+  // то же для карты и личных данных после оплаты: номер карты живёт здесь не дольше 5 минут
+  // ключ: вкладка и тип; в одной форме оплаты бывают и карта, и адрес
+  const pendingData = new Map<string, { url: string; site: string; kind: DataKind; fields: Record<string, string>; state: 'new' | 'changed'; id?: string; at: number }>();
+  const lastData = new Map<string, number>();
+
+  // оценку считает демон: пароль уходит только ему, тем же каналом, что и для сохранения
+  const strengthOf = (password: string, hints: string[]): Promise<Strength | null> =>
+    call({ action: 'strength', password, hints: hints.filter(Boolean) }).then(
+      (r) => ({ score: r.score, reused: r.reused, breached: r.breached ?? null }),
+      () => null,
+    );
+
+  /// требования поля со страницы: только строки и разумные числа
+  function fieldRules(r: unknown): FieldRules | null {
+    if (!r || typeof r !== 'object') return null;
+    const x = r as Record<string, unknown>;
+    const text = (v: unknown) => (typeof v === 'string' ? v.slice(0, 1000) : '');
+    const num = (v: unknown) => (Number.isInteger(v) && (v as number) > 0 && (v as number) <= 1000 ? (v as number) : null);
+    return { passwordrules: text(x.passwordrules), minlength: num(x.minlength), maxlength: num(x.maxlength), pattern: text(x.pattern) };
+  }
+
+  /// поля карты или анкеты со страницы: только известные роли и строки
+  const DATA_ROLES = ['cc-name', 'cc-number', 'cc-exp', 'cc-exp-month', 'cc-exp-year', 'cc-csc', 'name', 'given-name', 'additional-name', 'family-name', 'email', 'tel', 'organization', 'street-address', 'address-line1', 'address-level2', 'postal-code', 'country', 'country-name'];
+  function dataFields(f: unknown): Record<string, string> {
+    const out: Record<string, string> = {};
+    if (!f || typeof f !== 'object') return out;
+    for (const [k, v] of Object.entries(f)) if (DATA_ROLES.includes(k) && typeof v === 'string' && v.trim()) out[k] = v.trim().slice(0, 200);
+    return out;
+  }
+
+  /// что показать в окне «сохранить карту»: хвост номера и срок, без самого номера и кода
+  function describeData(p: { site: string; kind: DataKind; fields: Record<string, string>; state: 'new' | 'changed' }): PendingData {
+    const f = p.fields;
+    if (p.kind === 'card') {
+      const exp = f['cc-exp'] || [f['cc-exp-month'], f['cc-exp-year']?.slice(-2)].filter(Boolean).join('/');
+      return { site: p.site, kind: p.kind, state: p.state, title: `•• ${(f['cc-number'] ?? '').replace(/\D/g, '').slice(-4)}`, sub: [f['cc-name'], exp].filter(Boolean).join(' · ') };
+    }
+    const name = [f['given-name'], f['family-name']].filter(Boolean).join(' ') || f['name'] || f['email'] || p.site;
+    return { site: p.site, kind: p.kind, state: p.state, title: name, sub: [f['email'], f['street-address'] ?? f['address-line1'], f['address-level2']].filter((x) => x && x !== name).join(' · ') };
+  }
   // логин с первой страницы входа в два шага, ждёт пароль со второй
   const stepUser = new Map<number, { site: string; username: string; at: number }>();
+  // когда вкладка последний раз спрашивала «сохранить пароль?»
+  const lastCheck = new Map<number, number>();
 
   let wasLocked = false;
   /// Заполнение из окна расширения: отвечает тот фрейм сайта, где нашлась форма входа.
@@ -333,9 +386,10 @@ export default defineBackground(() => {
         return r.code as string;
       }
       case 'generate': {
-        // поле нового пароля на сайте: те же настройки, что выбраны в генераторе popup
+        // поле нового пароля на сайте: те же настройки, что выбраны в генераторе popup, с поправкой
+        // на требования поля (passwordrules, minlength, maxlength, pattern)
         const { genOptions } = await browser.storage.local.get('genOptions');
-        return (await call({ action: 'generate', options: genOptions ?? null })).password as string;
+        return (await call({ action: 'generate', options: genOptions ?? null, rules: fieldRules(msg.rules) })).password as string;
       }
       case 'generateWith': {
         if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
@@ -408,7 +462,9 @@ export default defineBackground(() => {
         pending.delete(tab);
         if (!p) return null;
         const prefs = await loadPrefs();
-        if (!prefs.neverSites.includes(p.site)) await savePrefs({ ...prefs, neverSites: [...prefs.neverSites, p.site] });
+        // с портом, если он не обычный: «никогда» для localhost:3000 не глушит соседнюю службу
+        const site = new URL(p.url).host;
+        if (!prefs.neverSites.includes(site)) await savePrefs({ ...prefs, neverSites: [...prefs.neverSites, site] });
         return true;
       }
       case 'submitted': {
@@ -422,8 +478,20 @@ export default defineBackground(() => {
         }
         // пароль пришёл со второй страницы входа: логин берём с первой (та же вкладка и сайт, не старше 5 минут)
         if (!msg.username && step && step.site === hostOf(url) && Date.now() - step.at < 5 * 60_000) msg.username = step.username;
+        // не чаще раза в 2 секунды на вкладку: одна отправка приходит дважды (Enter и submit),
+        // а частые проверки разных паролей это перебор со стороны страницы
+        const last = lastCheck.get(from);
+        lastCheck.set(from, Date.now());
+        if (last !== undefined && Date.now() - last < 2000) return null;
         const prefs = await loadPrefs();
         if (!prefs.offerSave || neverSave(prefs, url)) return null;
+        // в форме смены пароля поля логина обычно нет: это учётка, которой здесь входили последней
+        if (!msg.username) {
+          const logins = await call({ action: 'get_logins', url })
+            .then(async (r) => withLastFirst(url, r.logins as Login[]))
+            .catch(() => [] as Login[]);
+          if (logins.length > 0) msg.username = logins[0].username;
+        }
         // база заблокирована: предложение не теряем, страница покажет «Разблокировать»
         const r = await call({ action: 'check_save', url, username: msg.username, password: msg.password }).catch((e) => {
           if ((e as DaemonError).code !== 'locked') throw e;
@@ -431,7 +499,13 @@ export default defineBackground(() => {
         });
         if (r.state === 'same') return null;
         const site = new URL(url).hostname;
-        pending.set(from, { site, url, username: msg.username, password: msg.password, state: r.state, id: r.id, at: Date.now() });
+        const check = r.state === 'locked' ? undefined : strengthOf(msg.password, [msg.username, site]);
+        const offer = { site, url, username: msg.username, password: msg.password, state: r.state, id: r.id, at: Date.now(), check };
+        pending.set(from, offer);
+        // пароль в памяти не дольше, чем живёт предложение (5 минут), даже если вкладку не закрыли
+        setTimeout(() => {
+          if (pending.get(from) === offer) pending.delete(from);
+        }, 5 * 60_000);
         // форма была во фрейме: окно сохранения показывает сама вкладка
         if (frameOf(sender) !== 0) browser.tabs.sendMessage(from, { type: 'showSave' }, { frameId: 0 }).catch(() => {});
         return true;
@@ -450,11 +524,88 @@ export default defineBackground(() => {
             pending.delete(tab);
             return null;
           }
-          if (r) Object.assign(p, { state: r.state, id: r.id });
+          if (r) Object.assign(p, { state: r.state, id: r.id, check: strengthOf(p.password, [p.username, p.site]) });
           else return { site: p.site, username: p.username, password: '', state: 'locked' };
         }
+        // проверка утечек может задержаться: окно без оценки лучше, чем окно через полминуты
+        const strength = await Promise.race([p.check ?? null, new Promise<null>((r) => setTimeout(() => r(null), 3000))]);
         // пароль отдаём только той же вкладке того же сайта, где его только что ввели: показать по глазу
-        return { site: p.site, username: p.username, password: p.password, state: p.state };
+        return { site: p.site, username: p.username, password: p.password, state: p.state, strength };
+      }
+      case 'submittedData': {
+        // только страница сама, без чужих фреймов: окно сохранения рисует она
+        if (fromExtension(sender)) return null;
+        const url = await pageUrl(sender);
+        const from = await tabOf(sender);
+        const kind: DataKind | null = msg.kind === 'card' || msg.kind === 'identity' ? msg.kind : null;
+        const prefs = await loadPrefs();
+        if (!kind || !prefs.offerSaveData || neverSave(prefs, url)) return null;
+        // как с паролями: одна отправка приходит дважды, частые проверки похожи на перебор
+        const key = `${from}:${kind}`;
+        const last = lastData.get(key);
+        lastData.set(key, Date.now());
+        if (last !== undefined && Date.now() - last < 2000) return null;
+        const fields = dataFields(msg.fields);
+        // база закрыта или это не карта и не анкета: молчим
+        const r = await call({ action: 'check_data', url, kind, fields }).catch(() => null);
+        if (!r || r.state === 'same') return null;
+        const offer = { url, site: new URL(url).hostname, kind, fields, state: r.state as 'new' | 'changed', id: r.id ?? undefined, at: Date.now() };
+        pendingData.set(key, offer);
+        setTimeout(() => {
+          if (pendingData.get(key) === offer) pendingData.delete(key);
+        }, 5 * 60_000);
+        if (frameOf(sender) !== 0) browser.tabs.sendMessage(from, { type: 'showSave' }, { frameId: 0 }).catch(() => {});
+        return true;
+      }
+      case 'pendingData': {
+        if (fromExtension(sender)) return null;
+        const tab = await tabOf(sender);
+        const host = new URL(await pageUrl(sender)).hostname;
+        await ready;
+        // сначала карта, потом адрес: окно на странице одно
+        for (const kind of ['card', 'identity']) {
+          const p = pendingData.get(`${tab}:${kind}`);
+          if (p && Date.now() - p.at < 5 * 60_000 && sameSite(host, p.site)) return describeData(p);
+        }
+        return null;
+      }
+      case 'saveData': {
+        if (fromExtension(sender)) return null;
+        const key = `${await tabOf(sender)}:${msg.kind}`;
+        const p = pendingData.get(key);
+        pendingData.delete(key);
+        if (!p || !msg.accept) return null;
+        await call({ action: 'save_data', url: p.url, kind: p.kind, fields: p.fields, update_id: p.state === 'changed' ? p.id : null });
+        changed();
+        return true;
+      }
+      case 'otpFromPage': {
+        // только из окна расширения: снимок вкладки по просьбе человека, не страницы
+        if (!fromExtension(sender)) throw new DaemonError('denied', t('err_extension_only'));
+        const tabId = await tabOf(sender, msg.tabId);
+        const tab = await browser.tabs.get(tabId);
+        // снимок берётся с видимой вкладки окна: это должна быть та, чей сайт получит код
+        if (!tab.active || !tab.url?.startsWith('http')) throw new DaemonError('no_tab', t('err_no_tab'));
+        // панель Keywarden на странице закрыла бы часть снимка: на мгновение прячем её
+        const panel = sender.tab?.id === tabId;
+        if (panel) await browser.tabs.sendMessage(tabId, { type: 'panelHide', hidden: true }, { frameId: 0 }).catch(() => {});
+        let shot: string;
+        try {
+          await new Promise((r) => setTimeout(r, 150));
+          // JPEG: снимок экрана с высокой плотностью в PNG не влезает в сообщение к keywarden-host
+          shot = await browser.tabs.captureVisibleTab(tab.windowId, { format: 'jpeg', quality: 92 });
+        } finally {
+          if (panel) browser.tabs.sendMessage(tabId, { type: 'panelHide', hidden: false }, { frameId: 0 }).catch(() => {});
+        }
+        // за время снимка вкладку переключили или увели на другой адрес: код чужой страницы не берём
+        const after = await browser.tabs.get(tabId);
+        if (!after.active || after.url !== tab.url) throw new DaemonError('no_tab', t('err_no_tab'));
+        const r = await call({ action: 'otp_from_image', url: tab.url, image: shot.slice(shot.indexOf(',') + 1), id: msg.id ?? null });
+        if (r.result === 'otp_added') {
+          changed();
+          return { added: true, title: r.title, label: r.label } satisfies OtpResult;
+        }
+        return { added: false, label: r.label, candidates: r.candidates } satisfies OtpResult;
       }
       case 'save': {
         const tab = await tabOf(sender, msg.tabId);

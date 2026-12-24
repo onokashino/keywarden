@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { Edit, FieldRef, Filter, Folder, GenOptions, Item, Login, Msg, Reply, Status, Template } from '../../utils/messages';
+  import type { Edit, FieldRef, Filter, Folder, GenOptions, Item, Login, Msg, OtpResult, Reply, Status, Template } from '../../utils/messages';
   import { AUTH_PERMS, DEFAULT_PREFS, loadPrefs, savePrefs, siteKey, type Prefs } from '../../utils/prefs';
   import Select from './Select.svelte';
   import { t } from '../../utils/i18n';
@@ -265,6 +265,24 @@
   }
 
   const openSite = (url: string) => browser.tabs.create({ url: url.includes('://') ? url : `https://${url}` });
+
+  // --- 2FA с QR-кода на странице: снимок вкладки разбирает Keywarden, секрет сюда не приходит ---
+  let otpPick = $state<{ label: string; candidates: Login[] } | null>(null);
+  async function otpFromPage(id?: string) {
+    busy = true;
+    try {
+      const r = await ask<OtpResult>({ type: 'otpFromPage', id });
+      if (r.added) {
+        otpPick = null;
+        say(t('otp_added', r.label || '2FA', r.title));
+        refresh();
+      } else otpPick = { label: r.label, candidates: r.candidates };
+    } catch (e) {
+      say((e as Error).message);
+    } finally {
+      busy = false;
+    }
+  }
 
   // --- форма записи: новая или правка ---
   type Draft = { id?: string; kind: string; title: string; notes: string; group: string; tags: string; values: Record<string, string>; show: Record<string, boolean> };
@@ -883,7 +901,22 @@
             </section>
           {/if}
           {#if !query && !filtered && host}
-            <h2>{t('for_this_page')}<span class="count">{site.length || ''}</span></h2>
+            <h2>
+              {t('for_this_page')}<span class="count">{site.length || ''}</span>
+              <button class="ghost small h2act" disabled={busy} title={t('otp_from_page_hint')} onclick={() => otpFromPage()}>{@render svg('timer')}{t('otp_from_page')}</button>
+            </h2>
+            {#if otpPick}
+              <section class="card offer">
+                <div class="who pad"><b>{t('otp_pick', otpPick.label || '2FA')}</b><small>{t('otp_pick_hint')}</small></div>
+                {#each otpPick.candidates as l (l.id)}
+                  <div class="item" role="button" tabindex="0" onclick={() => otpFromPage(l.id)} onkeydown={(e) => e.key === 'Enter' && otpFromPage(l.id)}>
+                    {@render avatar(l)}
+                    <span class="who"><b>{l.title || t('untitled')}</b><small>{l.username || l.group || ' '}</small></span>
+                  </div>
+                {/each}
+                <div class="foot"><span class="sp"></span><button disabled={busy} onclick={() => (otpPick = null)}>{t('cancel')}</button></div>
+              </section>
+            {/if}
             {#if loading}
               {@render skeleton(1)}
             {:else if site.length}
@@ -981,6 +1014,7 @@
           <label class="field toggle"><span><b>{t('pref_icons')}</b><small>{t('pref_icons_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.icons} onchange={(e) => setPref('icons', e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_menu')}</b><small>{t('pref_menu_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.menuOnFocus} onchange={(e) => setPref('menuOnFocus', e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_offer')}</b><small>{t('pref_offer_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.offerSave} onchange={(e) => setPref('offerSave', e.currentTarget.checked)} /></label>
+          <label class="field toggle"><span><b>{t('pref_offer_data')}</b><small>{t('pref_offer_data_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.offerSaveData} onchange={(e) => setPref('offerSaveData', e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_otp')}</b><small>{t('pref_otp_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.autoOtp} onchange={(e) => setPref('autoOtp', e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_otp_submit')}</b><small>{t('pref_otp_submit_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.otpSubmit} onchange={(e) => setPref('otpSubmit', e.currentTarget.checked)} /></label>
           <label class="field toggle"><span><b>{t('pref_otp_clip')}</b><small>{t('pref_otp_clip_hint')}</small></span><input type="checkbox" class="switch" checked={prefs.otpClipboard} onchange={(e) => setPref('otpClipboard', e.currentTarget.checked)} /></label>
@@ -1189,6 +1223,9 @@
     border: 1px solid var(--kw-border, #28292e);
     border-radius: 18px;
     background: color-mix(in srgb, var(--kw-fg, #ececef) 4%, transparent);
+  }
+  .h2act {
+    margin-left: auto;
   }
   .emptycard {
     display: flex;

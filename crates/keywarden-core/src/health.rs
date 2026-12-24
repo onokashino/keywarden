@@ -387,13 +387,19 @@ fn wallet_issues(db: &Database, r: &mut Report) {
 pub fn hibp_queries(db: &Database) -> HashMap<String, Vec<(String, String)>> {
     let mut q: HashMap<String, Vec<(String, String)>> = HashMap::new();
     for (e, p) in checked_entries(db) {
-        let hex = data_encoding::HEXUPPER.encode(&Sha1::digest(p.as_bytes()));
-        let (prefix, suffix) = hex.split_at(5);
-        q.entry(prefix.to_string())
+        let (prefix, suffix) = hibp_split(&p);
+        q.entry(prefix)
             .or_default()
-            .push((suffix.to_string(), e.id().uuid().to_string()));
+            .push((suffix, e.id().uuid().to_string()));
     }
     q
+}
+
+/// SHA-1 пароля для HIBP: (первые 5 символов, которые уходят в запрос; хвост, который остаётся здесь).
+pub fn hibp_split(password: &str) -> (String, String) {
+    let mut hex = data_encoding::HEXUPPER.encode(&Sha1::digest(password.as_bytes()));
+    let suffix = hex.split_off(5);
+    (hex, suffix)
 }
 
 /// Ответ `range/{prefix}`: строки "ХВОСТ:число"; дополняющие строки с нулём пропускаются.

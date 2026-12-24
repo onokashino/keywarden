@@ -702,5 +702,78 @@
   },
   "change": {
     "message": "Change"
+  },
+  "save_strength": {
+    "message": "Strength"
+  },
+  "save_reused": {
+    "message": "reused: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "save_breached": {
+    "message": "in breaches: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prompt_save_card": {
+    "message": "Save the card to Keywarden?"
+  },
+  "prompt_update_card": {
+    "message": "Update the card in Keywarden?"
+  },
+  "prompt_save_identity": {
+    "message": "Save your details to Keywarden?"
+  },
+  "prompt_update_identity": {
+    "message": "Update your details in Keywarden?"
+  },
+  "pref_offer_data": {
+    "message": "Offer to save cards and addresses"
+  },
+  "pref_offer_data_hint": {
+    "message": "After a checkout or a form with your details"
+  },
+  "menu_passkey_sub": {
+    "message": "Passkey · $TITLE$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "otp_from_page": {
+    "message": "2FA from page"
+  },
+  "otp_from_page_hint": {
+    "message": "Add a 2FA code from the QR code on this page"
+  },
+  "otp_added": {
+    "message": "2FA “$LABEL$” added to “$TITLE$”",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      },
+      "title": {
+        "content": "$2"
+      }
+    }
+  },
+  "otp_pick": {
+    "message": "Where to add “$LABEL$”?",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "otp_pick_hint": {
+    "message": "This site has several logins: pick one"
   }
 }

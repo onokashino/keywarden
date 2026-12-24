@@ -11,6 +11,8 @@ export default defineConfig({
     action: { default_icon: { 16: 'icon/16.png', 32: 'icon/32.png', 48: 'icon/48.png', 96: 'icon/96.png' } },
     // favicon: иконки сайтов в списке popup (только Chromium, в Firefox буква)
     // scripting: открыть панель на вкладке, открытой до установки или обновления расширения
+    // activeTab: ещё и снимок вкладки для QR-кода 2FA (captureVisibleTab) после щелчка по значку,
+    // поэтому отдельного доступа ко всем сайтам не нужно
     permissions: ['nativeMessaging', 'activeTab', 'storage', 'tabs', 'contextMenus', ...(browser === 'firefox' ? [] : ['favicon', 'scripting'])],
     // вход в окне браузера (HTTP Basic): спрашиваем только у тех, кто включил это в настройках
     optional_permissions: browser === 'firefox' ? ['webRequest', 'webRequestBlocking'] : ['webRequest', 'webRequestAuthProvider'],

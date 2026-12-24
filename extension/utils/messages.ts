@@ -59,7 +59,21 @@ export type Edit = { id?: string; kind?: string; title?: string; notes?: string;
 
 export type Status = { connected: boolean; associated: boolean; locked: boolean; error?: string; reason?: 'host' | 'daemon' };
 
-export type PendingSave = { site: string; username: string; password: string; state: 'new' | 'changed' | 'locked'; id?: string };
+/// надёжность пароля из предложения сохранить: оценка zxcvbn 0..4, в скольких записях он уже есть,
+/// сколько раз в утечках (null: проверка утечек выключена)
+export type Strength = { score: number; reused: number; breached: number | null };
+export type PendingSave = { site: string; username: string; password: string; state: 'new' | 'changed' | 'locked'; id?: string; strength?: Strength | null };
+
+/// требования поля пароля на странице: генератор подстраивается под них
+export type FieldRules = { passwordrules: string; minlength: number | null; maxlength: number | null; pattern: string };
+
+/// карта или личные данные с отправленной формы; ключи как токены autocomplete
+export type DataKind = 'card' | 'identity';
+/// что показать в предложении сохранить карту или анкету: без номера и кода целиком
+export type PendingData = { site: string; kind: DataKind; state: 'new' | 'changed'; title: string; sub: string };
+
+/// результат «2FA с этой страницы»: код добавлен или нужно выбрать запись (секрет сюда не приходит)
+export type OtpResult = { added: true; title: string; label: string } | { added: false; label: string; candidates: Login[] };
 
 export type Msg =
   | { type: 'status' }
@@ -73,13 +87,17 @@ export type Msg =
   | { type: 'dataFill'; id: string }
   | { type: 'copyOtp'; id: string }
   | { type: 'totp'; id: string; tabId?: number }
-  | { type: 'generate' }
+  | { type: 'generate'; rules?: FieldRules }
   | { type: 'generateWith'; options: GenOptions }
   | { type: 'fillNew'; password: string; tabId?: number }
   | { type: 'submitted'; username: string; password: string }
   | { type: 'pendingSave'; tabId?: number }
   | { type: 'save'; accept: boolean; tabId?: number; username?: string }
   | { type: 'neverSave'; tabId?: number }
+  | { type: 'submittedData'; kind: DataKind; fields: Record<string, string> }
+  | { type: 'pendingData' }
+  | { type: 'saveData'; accept: boolean; kind: DataKind }
+  | { type: 'otpFromPage'; tabId?: number; id?: string }
   | { type: 'autoOtp' }
   | { type: 'search'; query: string; filter?: Filter }
   | { type: 'facets' }
@@ -110,7 +128,9 @@ export type ContentMsg =
   /// выбрать аккаунт для копирования; ответ: id или null
   | { type: 'choose'; logins: Login[]; title: string }
   | { type: 'notify'; text: string }
-  | { type: 'showSave' };
+  | { type: 'showSave' }
+  /// снимок вкладки для QR-кода 2FA: панель Keywarden на это время прячется
+  | { type: 'panelHide'; hidden: boolean };
 
 /// Параметры генератора как в keywarden-core::generator (mode: password | passphrase)
 export type GenOptions =

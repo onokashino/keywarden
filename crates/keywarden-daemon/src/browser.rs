@@ -7,7 +7,7 @@
 //!   после разрешения сайта: «всегда» запоминается в записи (`keywarden.browser.allow`).
 
 use crate::confirm::{Decision, Prompt};
-use crate::state::{Daemon, Reply, model_err};
+use crate::state::{Daemon, Reply, blocking, model_err};
 use keepass::Database;
 use keepass::db::{CustomDataItem, CustomDataValue, EntryRef, Times, fields};
 use keywarden_core::generator;
@@ -19,7 +19,7 @@ use keywarden_ext::protocol::{
     self, BrowserReply, BrowserRequest, Folder, ItemField, ItemView, Keypair, Login, Outer,
     OuterReply, Template, TemplateField,
 };
-use keywarden_ext::urls::{MATCH_FIELD, Match, site_of, url_matches_with};
+use keywarden_ext::urls::{Equivalents, MATCH_FIELD, Match, site_of, url_matches_with};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::{Arc, Mutex};
 
@@ -209,17 +209,39 @@ impl Daemon {
     }
 
     async fn browser_request(&self, req: BrowserRequest) -> BrowserReply {
+        // значок, меню под полями и проверка сохранения опрашивают базу сами
+        if matches!(
+            req,
+            BrowserRequest::Fill { quiet: false, .. }
+                | BrowserRequest::DataFill { .. }
+                | BrowserRequest::Save { .. }
+                | BrowserRequest::Generate { .. }
+                | BrowserRequest::PasskeyCreate { .. }
+                | BrowserRequest::PasskeyGet { .. }
+                | BrowserRequest::Search { .. }
+                | BrowserRequest::Item { .. }
+                | BrowserRequest::Copy { .. }
+                | BrowserRequest::CopyText { .. }
+                | BrowserRequest::Reveal { .. }
+                | BrowserRequest::Edit { .. }
+                | BrowserRequest::Delete { .. }
+        ) {
+            self.touch_activity();
+        }
         let res: Reply<BrowserReply> = async {
             Ok(match req {
                 BrowserRequest::Status => BrowserReply::Status {
                     locked: !self.is_unlocked(),
                 },
-                BrowserRequest::Generate { options } => {
-                    let o: generator::Generate = match options {
+                BrowserRequest::Generate { options, rules } => {
+                    let mut o: generator::Generate = match options {
                         Some(v) => serde_json::from_value(v)
                             .map_err(|e| Response::error(ErrorCode::Invalid, e.to_string()))?,
                         None => Default::default(),
                     };
+                    if let Some(r) = rules {
+                        o = site_rules(o, &r);
+                    }
                     let g = generator::generate(&o);
                     BrowserReply::Generated {
                         password: g.value.expose().to_string(),
@@ -483,9 +505,13 @@ impl Daemon {
                     };
                     BrowserReply::Saved { id }
                 }
-                BrowserRequest::GetLogins { url } => BrowserReply::Logins {
-                    logins: self.read(|db| Ok(logins_for(db, &url)))?,
-                },
+                BrowserRequest::GetLogins { url } => {
+                    // настройки берутся до чтения базы: оба под одной блокировкой демона
+                    let eq = self.equivalents();
+                    BrowserReply::Logins {
+                        logins: self.read(|db| Ok(logins_for(db, &url, &eq)))?,
+                    }
+                }
                 BrowserRequest::DataList { kind } => BrowserReply::Logins {
                     logins: self.read(|db| Ok(data_list(db, &kind)))?,
                 },
@@ -536,32 +562,38 @@ impl Daemon {
                     url,
                     username,
                     password,
-                } => self.read(|db| {
-                    let same_user: Vec<_> = matching(db, &url)
-                        .into_iter()
-                        .filter(|e| {
-                            e.get(fields::USERNAME)
-                                .unwrap_or_default()
-                                .eq_ignore_ascii_case(&username)
-                        })
-                        .collect();
-                    Ok(match same_user.first() {
-                        None => BrowserReply::SaveCheck {
-                            state: "new".into(),
-                            id: None,
-                        },
-                        Some(e) if e.get(fields::PASSWORD) == Some(password.as_str()) => {
-                            BrowserReply::SaveCheck {
-                                state: "same".into(),
+                } => {
+                    let eq = self.equivalents();
+                    self.read(|db| {
+                        // как при заполнении: только логины и значения со ссылками {REF:...}
+                        // подставленными, иначе пароль-ссылка вечно «изменился», а пароль
+                        // мог бы записаться в запись ключа доступа
+                        let get = |e: &EntryRef<'_>, name: &str| {
+                            model::resolve(db, e, e.get(name).unwrap_or_default())
+                        };
+                        let same_user: Vec<_> = matching(db, &url, &eq)
+                            .into_iter()
+                            .filter(|e| model::kind_of(e) == EntryKind::Login)
+                            .filter(|e| get(e, fields::USERNAME).eq_ignore_ascii_case(&username))
+                            .collect();
+                        Ok(match same_user.first() {
+                            None => BrowserReply::SaveCheck {
+                                state: "new".into(),
                                 id: None,
+                            },
+                            Some(e) if get(e, fields::PASSWORD) == password => {
+                                BrowserReply::SaveCheck {
+                                    state: "same".into(),
+                                    id: None,
+                                }
                             }
-                        }
-                        Some(e) => BrowserReply::SaveCheck {
-                            state: "changed".into(),
-                            id: Some(e.id().uuid().to_string()),
-                        },
-                    })
-                })?,
+                            Some(e) => BrowserReply::SaveCheck {
+                                state: "changed".into(),
+                                id: Some(e.id().uuid().to_string()),
+                            },
+                        })
+                    })?
+                }
                 BrowserRequest::PasskeyCreate { url, options } => {
                     self.passkey_create(&url, &options).await?
                 }
@@ -605,6 +637,104 @@ impl Daemon {
                         credential: passkey::assert(&stored, &options, &url).map_err(pk_err)?,
                     }
                 }
+                BrowserRequest::Strength { password, hints } => {
+                    // zxcvbn на очень длинной строке медленный, а длиннее уже не слабее
+                    let short: String = password.chars().take(256).collect();
+                    let hints: Vec<String> = hints
+                        .iter()
+                        .take(5)
+                        .map(|h| h.chars().take(100).collect())
+                        .collect();
+                    let hints: Vec<&str> = hints.iter().map(String::as_str).collect();
+                    let reused =
+                        self.read(|db| Ok(model::same_password(db, &password, None).len()))?;
+                    // утечки только с разрешения пользователя: наружу уходят 5 символов SHA-1
+                    let breached = if self.config().notify_breaches {
+                        crate::health::breach_count(&password).await.ok()
+                    } else {
+                        None
+                    };
+                    BrowserReply::Strength {
+                        score: keywarden_core::health::strength(&short, &hints),
+                        reused,
+                        breached,
+                    }
+                }
+                BrowserRequest::CheckData { url, kind, fields } => {
+                    let kind = data_kind(&kind)?;
+                    secure_page(&url)?;
+                    let set = data_fields(kind, &fields)?;
+                    self.read(|db| {
+                        Ok(match same_data(db, kind, &set) {
+                            None => BrowserReply::SaveCheck {
+                                state: "new".into(),
+                                id: None,
+                            },
+                            Some((id, true)) => BrowserReply::SaveCheck {
+                                state: "same".into(),
+                                id: Some(id),
+                            },
+                            Some((id, false)) => BrowserReply::SaveCheck {
+                                state: "changed".into(),
+                                id: Some(id),
+                            },
+                        })
+                    })?
+                }
+                BrowserRequest::SaveData {
+                    url,
+                    kind,
+                    fields,
+                    update_id,
+                } => {
+                    let kind = data_kind(&kind)?;
+                    let page = secure_page(&url)?;
+                    let set = data_fields(kind, &fields)?;
+                    let site = site_of(page.as_str()).unwrap_or_default();
+                    let mut patch = EntryPatch {
+                        set: set
+                            .iter()
+                            .map(|(n, v)| FieldSet::new(*n, v.clone()))
+                            .collect(),
+                        ..Default::default()
+                    };
+                    let id = match update_id {
+                        Some(id) => {
+                            // дописывать можно только запись того же типа
+                            self.read(|db| {
+                                if model::kind_of(&entry(db, &id)?) == kind {
+                                    Ok(())
+                                } else {
+                                    Err(Response::error(
+                                        ErrorCode::Invalid,
+                                        tr!("эта запись не карта и не личные данные"),
+                                    ))
+                                }
+                            })?;
+                            self.mutate(|db| model::update_entry(db, &id, &patch))
+                                .await?;
+                            id
+                        }
+                        None => {
+                            patch.kind = Some(kind);
+                            patch
+                                .set
+                                .push(FieldSet::new(fields::TITLE, data_title(kind, &set, &site)));
+                            self.mutate(move |db| {
+                                patch.group = Some(browser_group(db)?);
+                                let id = model::create_entry(db, &patch)?;
+                                // человек только что ввёл эти данные на этом сайте
+                                allow_site(db, &id, &site);
+                                Ok(id)
+                            })
+                            .await?
+                        }
+                    };
+                    BrowserReply::Saved { id }
+                }
+                BrowserRequest::OtpFromImage { url, image, id } => {
+                    self.otp_from_image(&url, &image, id).await?
+                }
                 BrowserRequest::Save {
                     url,
                     username,
@@ -618,8 +748,9 @@ impl Daemon {
                     let id = match update_id {
                         Some(id) => {
                             // обновлять можно только запись этого же сайта
+                            let eq = self.equivalents();
                             self.read(|db| {
-                                if entry_matches(&entry(db, &id)?, &url) {
+                                if entry_matches(&entry(db, &id)?, &url, &eq) {
                                     Ok(())
                                 } else {
                                     Err(Response::error(
@@ -689,9 +820,10 @@ impl Daemon {
     async fn allowed_entry(&self, id: &str, url: &str, quiet: bool) -> Reply<(String, String)> {
         let site = site_of(url)
             .ok_or_else(|| Response::error(ErrorCode::Invalid, tr!("неверный адрес страницы")))?;
+        let eq = self.equivalents();
         let (title, username, password, allowed) = self.read(|db| {
             let e = entry(db, id)?;
-            if !entry_matches(&e, url) {
+            if !entry_matches(&e, url, &eq) {
                 return Err(Response::error(
                     ErrorCode::Invalid,
                     tr!("запись не для сайта {site}", site = site),
@@ -754,16 +886,9 @@ impl Daemon {
     /// Карта или личные данные для страницы: только https (или этот же компьютер) и только
     /// после согласия пользователя для этого сайта.
     async fn allowed_data(&self, id: &str, url: &str) -> Reply<BTreeMap<String, String>> {
-        let page = url::Url::parse(url)
-            .ok()
-            .filter(|u| u.scheme() == "https" || is_loopback(u))
-            .ok_or_else(|| {
-                Response::error(
-                    ErrorCode::Invalid,
-                    tr!("карты и личные данные заполняются только на страницах https"),
-                )
-            })?;
-        let site = page.host_str().unwrap_or_default().to_string();
+        let page = secure_page(url)?;
+        // с портом, как у логинов: разрешение для localhost:3000 не отдаёт карту службе на :8080
+        let site = site_of(page.as_str()).unwrap_or_default();
         let (kind, title, data, allowed) = self.read(|db| {
             let e = entry(db, id)?;
             let kind = model::kind_of(&e);
@@ -913,6 +1038,111 @@ impl Daemon {
     async fn ask(&self, prompt: Prompt) -> Decision {
         let cmd = self.config().confirm_command;
         self.gate.ask(cmd, prompt, true).await
+    }
+
+    /// QR-код 2FA со снимка вкладки: в единственную запись входа сайта или в выбранную.
+    /// Секрет остаётся в демоне: расширение узнаёт только подпись кода и запись.
+    async fn otp_from_image(
+        &self,
+        url: &str,
+        image: &str,
+        id: Option<String>,
+    ) -> Reply<BrowserReply> {
+        let invalid = |m: &str| Response::error(ErrorCode::Invalid, m);
+        let site = site_of(url).ok_or_else(|| invalid(tr!("неверный адрес страницы")))?;
+        let bytes = data_encoding::BASE64
+            .decode(image.as_bytes())
+            .map_err(|_| invalid(tr!("снимок вкладки повреждён")))?;
+        let text = blocking(move || crate::otp::scan_qr(&bytes)).await?;
+        if Totp::parse(&text).is_err() || !text.trim().starts_with("otpauth://") {
+            return Err(invalid(tr!("QR-код на странице не код 2FA")));
+        }
+        let label = otp_label(&text);
+        let eq = self.equivalents();
+        let candidates: Vec<Login> = self.read(|db| {
+            Ok(logins_for(db, url, &eq)
+                .into_iter()
+                .filter(|l| l.kind == kind_name(EntryKind::Login))
+                .collect())
+        })?;
+        let target = match id {
+            // выбор из окна расширения: только из входов этого же сайта
+            Some(id) => candidates
+                .iter()
+                .find(|l| l.id == id)
+                .cloned()
+                .ok_or_else(|| invalid(tr!("запись от другого сайта")))?,
+            None => match candidates.as_slice() {
+                [] => {
+                    return Err(invalid(tr!(
+                        "для этого сайта нет входа: сначала сохраните логин и пароль"
+                    )));
+                }
+                [one] => one.clone(),
+                _ => return Ok(BrowserReply::OtpChoose { label, candidates }),
+            },
+        };
+        // чужой код молча не затираем: страница могла подсунуть свой QR-код
+        let has = self.read(|db| Ok(Totp::from_entry(&entry(db, &target.id)?).is_ok()))?;
+        if has {
+            return Err(invalid(tr!(
+                "у записи уже есть 2FA: заменить её можно только в приложении"
+            )));
+        }
+        let prompt = Prompt {
+            title: tr!("Добавить 2FA с сайта {site}?", site = site),
+            text: tr!(
+                "Код «{label}» с этой страницы попадёт в запись «{title}».",
+                label = label,
+                title = target.title
+            ),
+            reason: None,
+            allow_always: false,
+            always_minutes: None,
+            queued: 0,
+        };
+        if self.ask(prompt).await == Decision::Deny {
+            return Err(invalid(tr!("пользователь отказал")));
+        }
+        self.set_otp(target.id.clone(), keywarden_core::secret::Secret::new(text))
+            .await?;
+        Ok(BrowserReply::OtpAdded {
+            id: target.id,
+            title: target.title,
+            label,
+        })
+    }
+
+    /// Равнозначные домены из настроек этого компьютера. Не звать внутри `self.read`:
+    /// настройки и база под одной блокировкой, второй захват повесит демон.
+    fn equivalents(&self) -> Equivalents {
+        let c = self.config();
+        Equivalents::new(c.equivalent_builtin, &c.equivalent_domains)
+    }
+}
+
+/// Настройки генератора под требования поля. Фраза остаётся фразой, если сайт просит только
+/// минимальную длину; при любых других требованиях генерируется пароль.
+fn site_rules(o: generator::Generate, r: &protocol::FieldRules) -> generator::Generate {
+    use generator::Generate;
+    // страница сама пишет атрибуты: длинное и бессмысленное не разбираем
+    let text = |s: &str| s.chars().take(1000).collect::<String>();
+    let (rules, pattern) = (text(&r.passwordrules), text(&r.pattern));
+    let len = |n: Option<usize>| n.filter(|n| (1..=1000).contains(n));
+    let apply = |base: &generator::PasswordOptions| {
+        generator::with_rules(base, &rules, len(r.minlength), len(r.maxlength), &pattern)
+    };
+    match o {
+        Generate::Password(p) => Generate::Password(apply(&p).unwrap_or(p)),
+        Generate::Passphrase(ph)
+            if rules.trim().is_empty() && pattern.trim().is_empty() && r.maxlength.is_none() =>
+        {
+            Generate::Passphrase(ph)
+        }
+        Generate::Passphrase(ph) => match apply(&Default::default()) {
+            Some(p) => Generate::Password(p),
+            None => Generate::Passphrase(ph),
+        },
     }
 }
 
@@ -1106,21 +1336,21 @@ fn pick_extra(own: &[(String, String)], wanted: &[String]) -> Vec<(String, Strin
 }
 
 /// Адрес записи и дополнительные адреса (KP2A_URL*, как у KeePassDX и KeePassXC).
-fn entry_matches(e: &EntryRef<'_>, page: &str) -> bool {
+fn entry_matches(e: &EntryRef<'_>, page: &str, eq: &Equivalents) -> bool {
     let rule = Match::parse(e.get(MATCH_FIELD).unwrap_or_default());
     e.fields.iter().any(|(k, v)| {
-        (k == fields::URL || k.starts_with("KP2A_URL")) && url_matches_with(page, v.get(), rule)
+        (k == fields::URL || k.starts_with("KP2A_URL")) && url_matches_with(page, v.get(), rule, eq)
     })
 }
 
-fn matching<'a>(db: &'a Database, page: &str) -> Vec<EntryRef<'a>> {
+fn matching<'a>(db: &'a Database, page: &str, eq: &Equivalents) -> Vec<EntryRef<'a>> {
     db.iter_all_entries()
-        .filter(|e| !model::in_recycle_bin(db, e.parent().id()) && entry_matches(e, page))
+        .filter(|e| !model::in_recycle_bin(db, e.parent().id()) && entry_matches(e, page, eq))
         .collect()
 }
 
-fn logins_for(db: &Database, page: &str) -> Vec<Login> {
-    let mut v: Vec<Login> = matching(db, page)
+fn logins_for(db: &Database, page: &str, eq: &Equivalents) -> Vec<Login> {
+    let mut v: Vec<Login> = matching(db, page, eq)
         .iter()
         .filter(|e| matches!(model::kind_of(e), EntryKind::Login | EntryKind::Passkey))
         .map(|e| {
@@ -1138,6 +1368,215 @@ fn logins_for(db: &Database, page: &str) -> Vec<Login> {
         .collect();
     v.sort_by_key(|a| a.title.to_lowercase());
     v
+}
+
+/// Карты и личные данные ходят только через https (или на этом же компьютере).
+fn secure_page(url: &str) -> Reply<url::Url> {
+    url::Url::parse(url)
+        .ok()
+        .filter(|u| u.scheme() == "https" || is_loopback(u))
+        .ok_or_else(|| {
+            Response::error(
+                ErrorCode::Invalid,
+                tr!("карты и личные данные заполняются только на страницах https"),
+            )
+        })
+}
+
+fn data_kind(kind: &str) -> Reply<EntryKind> {
+    match kind {
+        "card" => Ok(EntryKind::Card),
+        "identity" => Ok(EntryKind::Identity),
+        _ => Err(Response::error(
+            ErrorCode::Invalid,
+            tr!("эта запись не карта и не личные данные"),
+        )),
+    }
+}
+
+/// Поля шаблона карты или личных данных из отправленной формы (ключи как токены autocomplete,
+/// обратное к [`card_data`] и [`identity_data`]). CVV сохраняется, потому что он есть в шаблоне
+/// карты и там скрыт, как и номер.
+fn data_fields(
+    kind: EntryKind,
+    form: &BTreeMap<String, String>,
+) -> Reply<Vec<(&'static str, String)>> {
+    let get = |k: &str| {
+        form.get(k)
+            .map(|v| v.trim().chars().take(200).collect::<String>())
+            .filter(|v| !v.is_empty())
+    };
+    let mut out = vec![];
+    if kind == EntryKind::Card {
+        let number: String = get("cc-number")
+            .unwrap_or_default()
+            .chars()
+            .filter(char::is_ascii_digit)
+            .collect();
+        if !keywarden_core::card::valid_number(&number) {
+            return Err(Response::error(
+                ErrorCode::Invalid,
+                tr!("это не номер карты"),
+            ));
+        }
+        if let Some(name) = get("cc-name") {
+            out.push(("Cardholder", name));
+        }
+        let expiry = get("cc-exp")
+            .or_else(|| Some(format!("{}/{}", get("cc-exp-month")?, get("cc-exp-year")?)));
+        if let Some((m, y)) = expiry
+            .as_deref()
+            .and_then(keywarden_core::card::parse_expiry)
+        {
+            out.push(("Expiry", format!("{m:02}/{:02}", y % 100)));
+        }
+        if let Some(cvv) = get("cc-csc")
+            .filter(|c| (3..=4).contains(&c.len()) && c.chars().all(|x| x.is_ascii_digit()))
+        {
+            out.push(("CVV", cvv));
+        }
+        if let Some(brand) = keywarden_core::card::brand(&number) {
+            out.push(("Brand", brand.to_string()));
+        }
+        out.push(("Card Number", number));
+        return Ok(out);
+    }
+    for (role, name) in [
+        ("given-name", "First Name"),
+        ("additional-name", "Middle Name"),
+        ("family-name", "Last Name"),
+        ("email", "Email"),
+        ("tel", "Phone"),
+        ("organization", "Company"),
+        ("street-address", "Address"),
+        ("address-line1", "Address"),
+        ("address-level2", "City"),
+        ("postal-code", "Postal Code"),
+        ("country", "Country"),
+        ("country-name", "Country"),
+    ] {
+        if let Some(v) = get(role)
+            && !out.iter().any(|(n, _)| *n == name)
+        {
+            out.push((name, v));
+        }
+    }
+    // одно поле «Имя и фамилия»: первое слово в имя, остальное в фамилию
+    if let Some(full) = get("name")
+        && !out
+            .iter()
+            .any(|(n, _)| matches!(*n, "First Name" | "Last Name"))
+    {
+        let (first, last) = full.split_once(' ').unwrap_or((full.as_str(), ""));
+        out.push(("First Name", first.to_string()));
+        if !last.trim().is_empty() {
+            out.push(("Last Name", last.trim().to_string()));
+        }
+    }
+    // одна почта или один телефон это скорее вход или рассылка, чем анкета
+    if out.len() < 2 {
+        return Err(Response::error(
+            ErrorCode::Invalid,
+            tr!("в форме слишком мало личных данных"),
+        ));
+    }
+    Ok(out)
+}
+
+/// Такая карта (тот же номер; у записи только с последними цифрами ещё и тот же срок) или
+/// анкета (та же почта, без почты то же имя) уже есть: (id, все введённые поля совпадают).
+fn same_data(db: &Database, kind: EntryKind, set: &[(&str, String)]) -> Option<(String, bool)> {
+    let norm = |s: &str| s.trim().to_lowercase();
+    let digits = |s: &str| s.chars().filter(char::is_ascii_digit).collect::<String>();
+    let want = |name: &str| {
+        set.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.as_str())
+    };
+    let expiry = |s: &str| keywarden_core::card::parse_expiry(s);
+    db.iter_all_entries()
+        .filter(|e| !model::in_recycle_bin(db, e.parent().id()) && model::kind_of(e) == kind)
+        .find_map(|e| {
+            let has = |name: &str| model::resolve(db, &e, e.get(name).unwrap_or_default());
+            let same = |name: &str, v: &str| match name {
+                "Card Number" => digits(&has(name)) == digits(v),
+                "Expiry" => expiry(&has(name)) == expiry(v),
+                _ => norm(&has(name)) == norm(v),
+            };
+            let found = if kind == EntryKind::Card {
+                let (old, new) = (digits(&has("Card Number")), digits(want("Card Number")?));
+                old == new
+                    || (old.len() == 4
+                        && new.ends_with(&old)
+                        && want("Expiry").is_some_and(|x| same("Expiry", x)))
+            } else if let Some(mail) = want("Email") {
+                same("Email", mail)
+            } else {
+                let names = ["First Name", "Last Name"];
+                names.iter().any(|n| want(n).is_some())
+                    && names.iter().all(|n| same(n, want(n).unwrap_or_default()))
+            };
+            found.then(|| {
+                // тип карты Keywarden выводит из номера сам: человек его не вводил
+                let all = set
+                    .iter()
+                    .filter(|(n, _)| *n != "Brand")
+                    .all(|(n, v)| same(n, v));
+                (e.id().uuid().to_string(), all)
+            })
+        })
+}
+
+/// Название новой записи: «Visa •• 1234», для анкеты имя или почта.
+fn data_title(kind: EntryKind, set: &[(&str, String)], site: &str) -> String {
+    let get = |name: &str| {
+        set.iter()
+            .find(|(n, _)| *n == name)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_default()
+    };
+    if kind == EntryKind::Card {
+        let number = get("Card Number");
+        let last: String = number
+            .chars()
+            .skip(number.len().saturating_sub(4))
+            .collect();
+        let brand = get("Brand");
+        let brand = if brand.is_empty() {
+            tr!("Карта").to_string()
+        } else {
+            brand
+        };
+        return format!("{brand} •• {last}");
+    }
+    let name = format!("{} {}", get("First Name"), get("Last Name"));
+    [name.trim().to_string(), get("Email"), site.to_string()]
+        .into_iter()
+        .find(|s| !s.is_empty())
+        .unwrap_or_default()
+}
+
+/// Подпись кода из otpauth://totp/Издатель:аккаунт?issuer=… без секрета.
+fn otp_label(uri: &str) -> String {
+    let Ok(u) = url::Url::parse(uri.trim()) else {
+        return String::new();
+    };
+    let path: String = url::form_urlencoded::parse(
+        format!("l={}", u.path().trim_start_matches('/').replace('&', "%26")).as_bytes(),
+    )
+    .map(|(_, v)| v.into_owned())
+    .collect();
+    let issuer = u
+        .query_pairs()
+        .find(|(k, _)| k == "issuer")
+        .map(|(_, v)| v.into_owned())
+        .unwrap_or_default();
+    let label = match (path.is_empty(), issuer.is_empty()) {
+        (true, _) => issuer,
+        (false, false) if !path.contains(':') => format!("{issuer}:{path}"),
+        _ => path,
+    };
+    label.chars().take(100).collect()
 }
 
 fn is_loopback(u: &url::Url) -> bool {
@@ -1499,6 +1938,38 @@ mod tests {
             )
             .await;
         assert!(matches!(r, BrowserReply::SaveCheck { ref state, .. } if state == "changed"));
+        // пароль-ссылка сверяется подставленным, как при заполнении
+        let reference = format!("{{REF:P@I:{id}}}");
+        d.mutate(move |db| {
+            model::create_entry(
+                db,
+                &EntryPatch {
+                    set: vec![
+                        FieldSet::new("Title", "Mirror"),
+                        FieldSet::new("UserName", "mirror"),
+                        FieldSet::new("Password", reference),
+                        FieldSet::new("URL", "https://mirror.example"),
+                    ],
+                    ..Default::default()
+                },
+            )
+        })
+        .await
+        .unwrap();
+        let r = ext
+            .call(
+                &d,
+                BrowserRequest::CheckSave {
+                    url: "https://mirror.example".into(),
+                    username: "mirror".into(),
+                    password: "s3cret".into(),
+                },
+            )
+            .await;
+        assert!(
+            matches!(r, BrowserReply::SaveCheck { ref state, .. } if state == "same"),
+            "{r:?}"
+        );
         let r = ext
             .call(
                 &d,
@@ -1860,6 +2331,391 @@ mod tests {
         assert_eq!(count("https://github.com/login").await, 1);
         rule("never").await;
         assert_eq!(count("https://github.com/login").await, 0);
+    }
+
+    #[tokio::test]
+    async fn equivalent_domains_from_prefs() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), 11).await;
+        let mut ext = Ext::new();
+        associate(&d, &mut ext).await;
+        for (title, url) in [
+            ("Google", "https://google.com"),
+            ("Shop", "https://shop.example"),
+        ] {
+            d.mutate(move |db| {
+                model::create_entry(
+                    db,
+                    &EntryPatch {
+                        set: vec![
+                            FieldSet::new("Title", title),
+                            FieldSet::new("UserName", "me"),
+                            FieldSet::new("Password", "pw-1"),
+                            FieldSet::new("URL", url),
+                        ],
+                        ..Default::default()
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        }
+        let count = |url: &'static str| {
+            let (d, ext) = (&d, &ext);
+            async move {
+                match ext
+                    .call(d, BrowserRequest::GetLogins { url: url.into() })
+                    .await
+                {
+                    BrowserReply::Logins { logins } => logins.len(),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        assert_eq!(
+            count("https://www.youtube.com/").await,
+            1,
+            "встроенная группа"
+        );
+        assert_eq!(count("https://youtube.com.evil.io/").await, 0);
+        assert_eq!(
+            count("https://example.net/").await,
+            0,
+            "своей группы ещё нет"
+        );
+        let Response::Prefs { prefs } = d.handle(Request::Prefs { set: None }).await else {
+            panic!()
+        };
+        let set = keywarden_core::ipc::Prefs {
+            equivalent_builtin: false,
+            equivalent_domains: vec![vec![
+                "https://www.shop.example/".into(),
+                "example.net".into(),
+                "co.uk".into(),
+            ]],
+            ..*prefs
+        };
+        let Response::Prefs { prefs } = d.handle(Request::Prefs { set: Some(set) }).await else {
+            panic!()
+        };
+        assert_eq!(
+            prefs.equivalent_domains,
+            vec![vec!["shop.example".to_string(), "example.net".to_string()]],
+            "в настройках остаются только зарегистрированные домены"
+        );
+        assert_eq!(count("https://example.net/login").await, 1, "своя группа");
+        assert_eq!(
+            count("https://www.youtube.com/").await,
+            0,
+            "встроенные выключены"
+        );
+        assert_eq!(count("https://google.com/").await, 1);
+    }
+
+    #[tokio::test]
+    async fn generator_follows_site_rules_and_strength_is_scored() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), 11).await;
+        let mut ext = Ext::new();
+        associate(&d, &mut ext).await;
+        let generate = |options: Option<serde_json::Value>, rules: protocol::FieldRules| {
+            let (d, ext) = (&d, &ext);
+            async move {
+                match ext
+                    .call(
+                        d,
+                        BrowserRequest::Generate {
+                            options,
+                            rules: Some(rules),
+                        },
+                    )
+                    .await
+                {
+                    BrowserReply::Generated { password, .. } => password,
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let p = generate(
+            None,
+            protocol::FieldRules {
+                passwordrules: "required: digit; allowed: lower; maxlength: 10".into(),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert!(
+            p.len() == 10
+                && p.chars()
+                    .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+                && p.chars().any(|c| c.is_ascii_digit()),
+            "{p}"
+        );
+        let phrase = Some(serde_json::json!({"mode": "passphrase", "words": 4, "separator": "-"}));
+        let only_min = protocol::FieldRules {
+            minlength: Some(8),
+            ..Default::default()
+        };
+        assert_eq!(
+            generate(phrase.clone(), only_min).await.split('-').count(),
+            4,
+            "фраза остаётся фразой, если сайт просит только длину"
+        );
+        let short = protocol::FieldRules {
+            maxlength: Some(12),
+            ..Default::default()
+        };
+        assert_eq!(generate(phrase, short).await.chars().count(), 12);
+
+        let strength = |password: &str| {
+            let (d, ext) = (&d, &ext);
+            let password = password.to_string();
+            async move {
+                match ext
+                    .call(
+                        d,
+                        BrowserRequest::Strength {
+                            password,
+                            hints: vec!["octo".into()],
+                        },
+                    )
+                    .await
+                {
+                    BrowserReply::Strength {
+                        score,
+                        reused,
+                        breached,
+                    } => (score, reused, breached),
+                    other => panic!("{other:?}"),
+                }
+            }
+        };
+        let (score, reused, breached) = strength("s3cret").await;
+        assert!(
+            score <= 2 && reused == 1,
+            "пароль GitHub: слабый и уже есть в базе"
+        );
+        assert_eq!(
+            breached, None,
+            "без включённой проверки утечек в сеть не ходим"
+        );
+        let (score, reused, _) = strength("Vq8#tL2!pX9@wZ4$mK7%").await;
+        assert!(score >= 3 && reused == 0);
+    }
+
+    #[tokio::test]
+    async fn cards_and_identities_are_saved_from_checkout() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), 11).await;
+        let mut ext = Ext::new();
+        associate(&d, &mut ext).await;
+        let form = |pairs: &[(&str, &str)]| -> BTreeMap<String, String> {
+            pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect()
+        };
+        let check = |kind: &str, url: &str, fields: BTreeMap<String, String>| {
+            ext.call(
+                &d,
+                BrowserRequest::CheckData {
+                    url: url.into(),
+                    kind: kind.into(),
+                    fields,
+                },
+            )
+        };
+        let save = |kind: &str, fields: BTreeMap<String, String>, update_id: Option<String>| {
+            ext.call(
+                &d,
+                BrowserRequest::SaveData {
+                    url: "https://shop.example/pay".into(),
+                    kind: kind.into(),
+                    fields,
+                    update_id,
+                },
+            )
+        };
+        let state = |r: BrowserReply| match r {
+            BrowserReply::SaveCheck { state, id } => (state, id),
+            other => panic!("{other:?}"),
+        };
+        let card = form(&[
+            ("cc-number", "4111 1111 1111 1111"),
+            ("cc-exp-month", "12"),
+            ("cc-exp-year", "2029"),
+            ("cc-name", "IVAN PETROV"),
+            ("cc-csc", "123"),
+        ]);
+        let url = "https://shop.example/pay";
+        assert_eq!(state(check("card", url, card.clone()).await).0, "new");
+        let BrowserReply::Saved { id } = save("card", card.clone(), None).await else {
+            panic!()
+        };
+        d.read(|db| {
+            let e = entry(db, &id)?;
+            assert_eq!(model::kind_of(&e), EntryKind::Card);
+            let get = |n: &str| e.get(n).unwrap_or_default().to_string();
+            assert_eq!(get("Title"), "Visa •• 1111");
+            assert_eq!(get("Card Number"), "4111111111111111");
+            assert_eq!((get("Expiry"), get("CVV")), ("12/29".into(), "123".into()));
+            assert_eq!(get("Cardholder"), "IVAN PETROV");
+            assert!(e.fields["Card Number"].is_protected() && e.fields["CVV"].is_protected());
+            assert_eq!(e.parent().name, BROWSER_GROUP);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(state(check("card", url, card.clone()).await).0, "same");
+        let renewed = form(&[("cc-number", "4111111111111111"), ("cc-exp", "01/31")]);
+        let (st, found) = state(check("card", url, renewed.clone()).await);
+        assert_eq!(
+            (st.as_str(), found.as_deref()),
+            ("changed", Some(id.as_str()))
+        );
+        assert!(matches!(
+            save("card", renewed, found).await,
+            BrowserReply::Saved { .. }
+        ));
+        let BrowserReply::Logins { logins } = ext
+            .call(
+                &d,
+                BrowserRequest::DataList {
+                    kind: "card".into(),
+                },
+            )
+            .await
+        else {
+            panic!()
+        };
+        assert_eq!(logins.len(), 1, "обновлена та же карта, без дубля");
+        assert_eq!(logins[0].username, "•• 1111 · 01/31");
+        let bad = form(&[("cc-number", "4111 1111 1111 1112")]);
+        assert!(
+            matches!(check("card", url, bad).await, BrowserReply::Error { .. }),
+            "номер не сходится"
+        );
+        assert!(
+            matches!(
+                check("card", "http://shop.example/pay", card).await,
+                BrowserReply::Error { .. }
+            ),
+            "карта со страницы без https не сохраняется"
+        );
+
+        let me = form(&[
+            ("given-name", "Ivan"),
+            ("family-name", "Petrov"),
+            ("email", "Ivan@Example.com"),
+            ("address-level2", "Kazan"),
+        ]);
+        assert_eq!(state(check("identity", url, me.clone()).await).0, "new");
+        let BrowserReply::Saved { id } = save("identity", me.clone(), None).await else {
+            panic!()
+        };
+        let moved = form(&[("email", "ivan@example.com"), ("address-level2", "Moscow")]);
+        let (st, found) = state(check("identity", url, moved).await);
+        assert_eq!(
+            (st.as_str(), found.as_deref()),
+            ("changed", Some(id.as_str()))
+        );
+        assert_eq!(state(check("identity", url, me).await).0, "same");
+        assert!(
+            matches!(
+                check("identity", url, form(&[("email", "x@example.com")])).await,
+                BrowserReply::Error { .. }
+            ),
+            "одна почта это не анкета"
+        );
+        assert!(matches!(
+            check("login", url, BTreeMap::new()).await,
+            BrowserReply::Error { .. }
+        ));
+    }
+
+    #[tokio::test]
+    async fn two_factor_from_a_qr_on_the_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = daemon(dir.path(), 11).await;
+        let mut ext = Ext::new();
+        associate(&d, &mut ext).await;
+        let secret = "JBSWY3DPEHPK3PXP";
+        let qr = |text: &str| data_encoding::BASE64.encode(&crate::otp::test_qr_png(text));
+        let shot = qr(&format!(
+            "otpauth://totp/GitHub:octo?secret={secret}&issuer=GitHub"
+        ));
+        let from_page = |url: &str, image: &str, id: Option<String>| {
+            ext.call(
+                &d,
+                BrowserRequest::OtpFromImage {
+                    url: url.into(),
+                    image: image.into(),
+                    id,
+                },
+            )
+        };
+        let r = from_page("https://github.com/settings/2fa", &shot, None).await;
+        assert!(
+            !format!("{r:?}").contains(secret),
+            "секрет не уходит в расширение"
+        );
+        let BrowserReply::OtpAdded { id, title, label } = r else {
+            panic!("{r:?}")
+        };
+        assert_eq!((title.as_str(), label.as_str()), ("GitHub", "GitHub:octo"));
+        let has = d.read(|db| Ok(Totp::from_entry(&entry(db, &id)?).is_ok()));
+        assert!(has.unwrap(), "код записан в запись");
+        assert!(
+            matches!(
+                from_page("https://github.com/", &shot, None).await,
+                BrowserReply::Error { .. }
+            ),
+            "чужой код поверх своего не пишется"
+        );
+        assert!(matches!(
+            from_page("https://github.com/", &qr("https://example.com/"), None).await,
+            BrowserReply::Error { .. }
+        ));
+        assert!(
+            matches!(
+                from_page("https://nobody.example/", &shot, None).await,
+                BrowserReply::Error { .. }
+            ),
+            "у сайта нет входа"
+        );
+        for user in ["a", "b"] {
+            d.mutate(move |db| {
+                model::create_entry(
+                    db,
+                    &EntryPatch {
+                        set: vec![
+                            FieldSet::new("Title", format!("GitLab {user}")),
+                            FieldSet::new("UserName", user),
+                            FieldSet::new("URL", "https://gitlab.com"),
+                        ],
+                        ..Default::default()
+                    },
+                )
+            })
+            .await
+            .unwrap();
+        }
+        let BrowserReply::OtpChoose { candidates, .. } =
+            from_page("https://gitlab.com/", &shot, None).await
+        else {
+            panic!()
+        };
+        assert_eq!(candidates.len(), 2);
+        assert!(
+            matches!(
+                from_page("https://gitlab.com/", &shot, Some(id)).await,
+                BrowserReply::Error { .. }
+            ),
+            "запись другого сайта не выбрать"
+        );
+        assert!(matches!(
+            from_page("https://gitlab.com/", &shot, Some(candidates[1].id.clone())).await,
+            BrowserReply::OtpAdded { .. }
+        ));
     }
 
     #[tokio::test]

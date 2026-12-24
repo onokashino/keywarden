@@ -104,10 +104,44 @@ pub enum BrowserRequest {
         #[serde(default)]
         update_id: Option<String>,
     },
+    /// надёжность пароля из предложения сохранить: оценка, сколько записей с ним уже есть и,
+    /// если пользователь включил проверку утечек, сколько раз он в них встречался
+    Strength {
+        password: String,
+        /// слова, которые делают пароль угадываемым: логин, сайт
+        #[serde(default)]
+        hints: Vec<String>,
+    },
+    /// карта (`card`) или личные данные (`identity`) с отправленной формы: есть ли уже такая
+    /// запись. Ключи `fields` как токены autocomplete (`cc-number`, `given-name`…)
+    CheckData {
+        url: String,
+        kind: String,
+        fields: std::collections::BTreeMap<String, String>,
+    },
+    SaveData {
+        url: String,
+        kind: String,
+        fields: std::collections::BTreeMap<String, String>,
+        /// дописать в эту запись вместо создания новой
+        #[serde(default)]
+        update_id: Option<String>,
+    },
+    /// QR-код 2FA со снимка вкладки (`image`: PNG или JPEG в base64) в запись входа этого сайта.
+    /// Без `id` берётся единственная такая запись, иначе ответ `OtpChoose`
+    OtpFromImage {
+        url: String,
+        image: String,
+        #[serde(default)]
+        id: Option<String>,
+    },
     /// `options`: keywarden_core::generator::Generate в JSON ({"mode":"password",...}); нет: по умолчанию
     Generate {
         #[serde(default)]
         options: Option<serde_json::Value>,
+        /// требования поля нового пароля на странице: пароль подстраивается под них
+        #[serde(default)]
+        rules: Option<FieldRules>,
     },
     /// navigator.credentials.create: publicKey-опции с буферами в base64url
     PasskeyCreate {
@@ -180,6 +214,17 @@ pub enum BrowserRequest {
         #[serde(default)]
         set: Vec<(String, String)>,
     },
+}
+
+/// Атрибуты поля пароля на странице, как их задал сайт.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default)]
+pub struct FieldRules {
+    /// `passwordrules` в формате Apple: "required: upper; allowed: [-_]; maxlength: 16"
+    pub passwordrules: String,
+    pub minlength: Option<usize>,
+    pub maxlength: Option<usize>,
+    pub pattern: String,
 }
 
 /// Поле записи в карточке расширения, кроме логина, пароля, адреса и кода 2FA.
@@ -294,6 +339,25 @@ pub enum BrowserReply {
     },
     Saved {
         id: String,
+    },
+    /// `score` от 0 до 4 (zxcvbn), `reused`: сколько записей уже с этим паролем,
+    /// `breached`: сколько раз пароль в утечках (нет: проверка утечек выключена или не удалась)
+    Strength {
+        score: u8,
+        reused: usize,
+        #[serde(default)]
+        breached: Option<u64>,
+    },
+    /// 2FA добавлена в запись `id`; `label`: издатель и аккаунт из QR-кода, без секрета
+    OtpAdded {
+        id: String,
+        title: String,
+        label: String,
+    },
+    /// входов для сайта несколько: выбрать, куда положить код
+    OtpChoose {
+        label: String,
+        candidates: Vec<Login>,
     },
     Generated {
         password: String,

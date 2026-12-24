@@ -119,6 +119,23 @@ const pages = {
       <input id="b" name="field_b" type="password" placeholder="Секрет">
     </div>`,
   '/welcome': `<!doctype html><meta charset=utf-8><title>Добро пожаловать</title><p>ok</p>`,
+  '/rules': `<!doctype html><meta charset=utf-8><title>Правила пароля</title>
+    <form action="/welcome" method="get" style="margin:40px;display:grid;gap:8px;width:300px">
+      <input id="user" name="login" autocomplete="username" placeholder="Логин">
+      <input id="p1" name="password" type="password" autocomplete="new-password" passwordrules="required: digit; allowed: lower; maxlength: 10" placeholder="Пароль">
+      <input id="p2" name="password2" type="password" autocomplete="new-password" placeholder="Ещё раз">
+      <button type="submit">Создать</button>
+    </form>`,
+  '/qr': `<!doctype html><meta charset=utf-8><title>Включите 2FA</title><body style="margin:0;background:#fff">
+    <p style="margin:20px 40px">Отсканируйте код в приложении</p><img src="/qr.png" width="264" height="264" style="image-rendering:pixelated;margin:0 40px">`,
+  '/passkey-cond': `<!doctype html><meta charset=utf-8><title>Вход ключом</title>
+    <form style="margin:40px;display:grid;gap:8px;width:300px" onsubmit="return false">
+      <input id="user" name="username" autocomplete="username webauthn" placeholder="Логин или ключ доступа">
+    </form><script>
+      const enc = (s) => new TextEncoder().encode(s);
+      window.cond = (signal) => navigator.credentials.get({ mediation: 'conditional', signal, publicKey: { rpId: 'localhost', challenge: enc('cond-challenge') } })
+        .then((a) => new TextDecoder().decode(a.response.userHandle), (e) => 'error: ' + e.name);
+    </script>`,
   '/passkey': `<!doctype html><meta charset=utf-8><title>Passkey</title><script>
     const enc = (s) => new TextEncoder().encode(s);
     // DER (SEQUENCE{INTEGER r, INTEGER s}) → r||s по 32 байта для WebCrypto
@@ -144,7 +161,11 @@ const pages = {
     };
   </script><p>passkey</p>`,
 };
+// QR-код 2FA рисует qrencode из образа: своих библиотек QR в тесте нет
+const QR_URI = 'otpauth://totp/Test:tester?secret=JBSWY3DPEHPK3PXP&issuer=Test';
+const QR_PNG = execFileSync('qrencode', ['-o', '-', '-t', 'PNG', '-s', '8', QR_URI]);
 const server = http.createServer((req, res) => {
+  if (req.url === '/qr.png') return res.writeHead(200, { 'content-type': 'image/png' }).end(QR_PNG);
   // страница за HTTP Basic: пускает только с учёткой из базы
   if (req.url.startsWith('/basic')) {
     const ok = req.headers.authorization === 'Basic ' + Buffer.from('tester:S3cret-from-db').toString('base64');
@@ -185,6 +206,21 @@ for (const nmDir of [path.join(profile, 'NativeMessagingHosts'), path.join(os.ho
 const popup = await ctx.newPage();
 await popup.goto(`chrome-extension://${extId}/popup.html`);
 const send = (msg) => popup.evaluate((m) => chrome.runtime.sendMessage(m), msg);
+// кнопка в закрытом дереве окна Keywarden на странице: координаты через отладчик, щелчок настоящей мышью
+async function clickInShadow(page, hostName, cls) {
+  const cdp = await ctx.newCDPSession(page);
+  await cdp.send('DOM.enable');
+  const find = (n, hit) => (hit(n) ? n : [...(n.children ?? []), ...(n.shadowRoots ?? [])].map((c) => find(c, hit)).find(Boolean));
+  const tree = (await cdp.send('DOM.getDocument', { depth: -1, pierce: true })).root;
+  const host = find(tree, (n) => n.localName === hostName);
+  const btn = host && find(host, (n) => n.localName === 'button' && (n.attributes ?? []).includes(cls));
+  if (!btn) return false;
+  const { model } = await cdp.send('DOM.getBoxModel', { nodeId: btn.nodeId });
+  const [x1, y1, , , x3, y3] = model.content;
+  await page.mouse.click((x1 + x3) / 2, (y1 + y3) / 2);
+  await cdp.detach();
+  return true;
+}
 
 // 1. подключение
 await popup.waitForTimeout(1500);
@@ -246,6 +282,7 @@ if (SHOTS) {
 }
 const offer = await send({ type: 'pendingSave', tabId });
 assert(offer.ok && offer.value?.username === 'newuser' && offer.value.state === 'new', `предложено сохранить: ${JSON.stringify(offer)}`);
+assert(typeof offer.value.strength?.score === 'number' && offer.value.strength.reused === 0 && offer.value.strength.breached === null, `в предложении оценка пароля, без повтора и без проверки утечек: ${JSON.stringify(offer.value.strength)}`);
 const saved = await send({ type: 'save', accept: true, tabId });
 assert(saved.ok, 'сохранено');
 await site.goto('http://127.0.0.1:8765/login');
@@ -404,6 +441,31 @@ assert(res.instance && res.sameId, 'объекты PublicKeyCredential, id со�
 assert(res.type === 'webauthn.get' && res.origin === 'http://localhost:8765', 'clientData: тип и origin страницы');
 assert(res.user === 'user-1', 'userHandle возвращён');
 
+// 7a. условный вход (mediation: 'conditional'): окон нет, ключ Keywarden в меню под полем логина,
+// выбор завершает ожидание страницы; отмена страницей отклоняет обещание
+const cond = await ctx.newPage();
+await cond.goto('http://localhost:8765/passkey-cond');
+await cond.waitForTimeout(1200);
+await cond.evaluate(() => void (window.condResult = window.cond()));
+await cond.waitForTimeout(800);
+const waiting = await cond.evaluate(() => Promise.race([window.condResult, new Promise((r) => setTimeout(() => r('pending'), 300))]));
+assert(waiting === 'pending' && (await cond.locator('keywarden-menu').count()) === 0, `условный вход ждёт выбора без окон: ${waiting}`);
+await cond.click('#user');
+await cond.waitForTimeout(900);
+assert((await cond.locator('keywarden-menu').count()) === 1, 'ключ доступа в меню под полем логина');
+if (SHOTS) await cond.screenshot({ path: `${SHOTS}/ext-passkey-conditional.png`, clip: { x: 0, y: 0, width: 520, height: 320 } });
+await cond.keyboard.press('ArrowDown');
+await cond.keyboard.press('Enter');
+const condUser = await cond.evaluate(() => Promise.race([window.condResult, new Promise((r) => setTimeout(() => r('timeout'), 8000))]));
+assert(condUser === 'user-1', `условный вход ключом из меню: ${condUser}`);
+const condAborted = await cond.evaluate(() => {
+  const ac = new AbortController();
+  setTimeout(() => ac.abort(), 500);
+  return window.cond(ac.signal);
+});
+assert(condAborted === 'error: AbortError', `страница отменила условный вход: ${condAborted}`);
+await cond.close();
+
 // 8. кошелёк: в расширении только адреса, фраза не уходит ни в карточке, ни в буфер
 const w = await send({ type: 'search', query: 'Cold' });
 assert(w.ok && w.value.length === 1 && w.value[0].kind === 'crypto_wallet', `кошелёк находится поиском: ${JSON.stringify(w.value)}`);
@@ -436,8 +498,8 @@ await up.waitForTimeout(1500);
 assert((await up.locator('keywarden-save').count()) === 1, 'окно «Обновить пароль» на странице');
 await up.mouse.click(1238, 136); // глаз в строке пароля
 await up.waitForTimeout(300);
-if (SHOTS) await up.screenshot({ path: `${SHOTS}/ext-update.png`, clip: { x: 880, y: 0, width: 400, height: 240 } });
-await up.mouse.click(1220, 182); // «Обновить»
+if (SHOTS) await up.screenshot({ path: `${SHOTS}/ext-update.png`, clip: { x: 880, y: 0, width: 400, height: 280 } });
+await up.mouse.click(1220, 222); // «Обновить»
 await up.waitForTimeout(1000);
 assert((await up.locator('keywarden-save').count()) === 0, 'окно закрылось после «Обновить»');
 await up.goto('http://127.0.0.2:8765/login-otp');
@@ -605,6 +667,30 @@ assert(
   `личные данные заполнены, страна выбрана в списке: ${JSON.stringify(idVals)}`,
 );
 
+// после оплаты: карта и анкета, которые уже есть в базе, не предлагаются; новая карта сохраняется
+await Promise.all([pay.waitForURL('**/welcome**'), pay.click('button[type=submit]')]);
+await pay.waitForTimeout(1500);
+assert((await pay.locator('keywarden-save').count()) === 0, 'карта и анкета из базы второй раз не предлагаются, CVC не принят за пароль');
+await pay.goto('http://localhost:8765/pay');
+await pay.waitForTimeout(1500);
+await pay.fill('#ccname', 'PETR PETROV');
+await pay.fill('#ccnum', '5555 5555 5555 4444');
+await pay.fill('#exp', '03/30');
+await pay.fill('#cvc', '321');
+await Promise.all([pay.waitForURL('**/welcome**'), pay.click('button[type=submit]')]);
+await pay.waitForTimeout(1500);
+assert((await pay.locator('keywarden-save').count()) === 1, 'после оплаты новой картой окно «Сохранить карту»');
+if (SHOTS) await pay.screenshot({ path: `${SHOTS}/ext-save-card.png`, clip: { x: 880, y: 0, width: 400, height: 200 } });
+await pay.waitForTimeout(300);
+assert(await clickInShadow(pay, 'keywarden-save', 'p primary'), 'кнопка «Сохранить» в окне карты');
+await pay.waitForTimeout(1200);
+const cardsNow = await send({ type: 'dataList', kind: 'card' });
+const newCard = cardsNow.ok && cardsNow.value.find((l) => l.title === 'Mastercard •• 4444' && l.username === '•• 4444 · 03/30');
+assert(newCard, `новая карта в базе: ${JSON.stringify(cardsNow.value)}`);
+// дальше проверки ждут в списке одну карту из базы
+await send({ type: 'delete', id: newCard.id });
+await pay.close();
+
 // платёжная форма в чужом фрейме: карта заполняется (с предупреждением в меню), личные данные нет
 const shop = await ctx.newPage();
 await shop.setViewportSize({ width: 1280, height: 900 });
@@ -679,8 +765,8 @@ assert(regOffer.ok && regOffer.value?.state === 'new' && regOffer.value.password
 await reg.mouse.click(1200, 93); // поле логина в окне: дописываем
 await reg.keyboard.press('End');
 await reg.keyboard.type('@mail');
-if (SHOTS) await reg.screenshot({ path: `${SHOTS}/ext-save-edit.png`, clip: { x: 880, y: 0, width: 400, height: 240 } });
-await reg.mouse.click(1220, 182); // «Сохранить»
+if (SHOTS) await reg.screenshot({ path: `${SHOTS}/ext-save-edit.png`, clip: { x: 880, y: 0, width: 400, height: 280 } });
+await reg.mouse.click(1220, 222); // «Сохранить»
 await reg.waitForTimeout(1200);
 const regLogins = await send({ type: 'logins', tabId: regTab });
 assert(regLogins.ok && regLogins.value.some((l) => l.username === 'newbie@mail'), `сохранено с исправленным логином: ${JSON.stringify(regLogins)}`);
@@ -701,7 +787,8 @@ await spa.click('button[type=submit]');
 await spa.waitForTimeout(1200);
 const spaTab = await popup.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url.includes('spa-signup')).id);
 const spaPending = async () => (await send({ type: 'pendingSave', tabId: spaTab })).value;
-assert((await spaPending())?.password === 'weak', 'сайт отклонил пароль: предложение пока с ним');
+const weakOffer = await spaPending();
+assert(weakOffer?.password === 'weak' && weakOffer.strength?.score <= 2, `сайт отклонил пароль: предложение пока с ним, оценка «слабый»: ${JSON.stringify(weakOffer?.strength)}`);
 await spa.fill('#signup-password', '');
 await spa.click('#signup-password');
 await spa.waitForTimeout(900);
@@ -711,13 +798,26 @@ await spa.waitForTimeout(900);
 const spaPw = await spa.inputValue('#signup-password');
 const spaOffer = await spaPending();
 assert(spaPw.length >= 12 && spaOffer?.password === spaPw && (await spa.locator('keywarden-save').count()) === 1, `сгенерированный пароль сразу предложен к сохранению вместо отклонённого: ${JSON.stringify(spaOffer)}`);
-await spa.mouse.click(1220, 182); // «Сохранить»
+await spa.mouse.click(1220, 222); // «Сохранить»
 await spa.waitForTimeout(1200);
 await spa.click('button[type=submit]');
 await spa.waitForSelector('#done');
 await spa.waitForTimeout(1500);
 assert((await spaPending()) === null && (await spa.locator('keywarden-save').count()) === 0, 'после регистрации тем же паролем лишнего окна нет');
 await spa.close();
+
+// 10f. требования сайта к паролю (passwordrules): пароль под них, хотя в генераторе выбрана фраза
+const rp = await ctx.newPage();
+await rp.goto('http://localhost:8765/rules');
+await rp.waitForTimeout(1500);
+await rp.click('#p1');
+await rp.waitForTimeout(900);
+await rp.keyboard.press('ArrowDown');
+await rp.keyboard.press('Enter');
+await rp.waitForTimeout(500);
+const rulesPw = await rp.inputValue('#p1');
+assert(/^[a-z0-9]{10}$/.test(rulesPw) && /\d/.test(rulesPw) && (await rp.inputValue('#p2')) === rulesPw, `пароль по правилам сайта: ${rulesPw}`);
+await rp.close();
 
 // 10a. вход в два шага: логин на первой странице, пароль на второй, сохранить предлагают оба
 const two = await ctx.newPage();
@@ -734,6 +834,19 @@ const twoOffer = await send({ type: 'pendingSave', tabId: twoTab });
 assert(twoOffer.ok && twoOffer.value?.username === 'two-step' && twoOffer.value.password === 'Second-page-1', `вход в два шага: логин с первой страницы в предложении сохранить: ${JSON.stringify(twoOffer)}`);
 await send({ type: 'save', accept: false, tabId: twoTab });
 await two.close();
+// пароль, который уже есть в базе у другой записи: в предложении видно повтор
+const reuse = await ctx.newPage();
+await reuse.goto('http://127.0.0.3:8765/login');
+await reuse.waitForTimeout(1500);
+await reuse.fill('#user', 'copycat');
+await reuse.fill('#pass', 'S3cret-from-db');
+await Promise.all([reuse.waitForURL('**/welcome**'), reuse.press('#pass', 'Enter')]);
+await reuse.waitForTimeout(1500);
+const reuseTab = await popup.evaluate(async () => (await chrome.tabs.query({})).find((t) => t.url.includes('copycat')).id);
+const reuseOffer = await send({ type: 'pendingSave', tabId: reuseTab });
+assert(reuseOffer.ok && reuseOffer.value?.strength?.reused === 1, `повтор пароля в предложении сохранить: ${JSON.stringify(reuseOffer.value?.strength)}`);
+await send({ type: 'save', accept: false, tabId: reuseTab });
+await reuse.close();
 
 // 10b. сайт с портом добавлен в «никогда не предлагать» руками: на нём окна сохранения больше нет
 await popup.getByRole('button', { name: 'Настройки' }).click();
@@ -756,6 +869,25 @@ await quiet.waitForTimeout(1500);
 assert((await quiet.locator('keywarden-save').count()) === 0, 'на сайте из списка сохранить не предлагают');
 await quiet.close();
 await popup.evaluate(() => chrome.storage.local.remove('prefs'));
+
+// 10g. 2FA с QR-кода на странице: снимок вкладки, у сайта два входа, выбор записи; секрет в расширение не приходит
+const qrPage = await ctx.newPage();
+await qrPage.goto('http://127.0.0.1:8765/qr');
+await qrPage.waitForTimeout(800);
+await qrPage.bringToFront();
+const qrTab = await popup.evaluate(async () => (await chrome.tabs.query({ url: 'http://127.0.0.1:8765/qr' }))[0].id);
+const qrPick = await send({ type: 'otpFromPage', tabId: qrTab });
+assert(
+  qrPick.ok && !qrPick.value.added && qrPick.value.candidates.length === 2 && qrPick.value.label === 'Test:tester' && !JSON.stringify(qrPick).includes('JBSWY3DPEHPK3PXP'),
+  `QR-код распознан, входов у сайта два: ${JSON.stringify(qrPick)}`,
+);
+const qrTarget = qrPick.value.candidates.find((l) => l.username === 'tester');
+const qrAdded = await send({ type: 'otpFromPage', tabId: qrTab, id: qrTarget.id });
+assert(qrAdded.ok && qrAdded.value.added && qrAdded.value.title === 'Test site' && !JSON.stringify(qrAdded).includes('JBSWY3DPEHPK3PXP'), `2FA в выбранной записи: ${JSON.stringify(qrAdded)}`);
+const qrItem = await send({ type: 'item', id: qrTarget.id });
+assert(qrItem.ok && /^\d{6}$/.test(qrItem.value.totp?.[0] ?? ''), 'у записи теперь есть код 2FA');
+assert(!(await send({ type: 'otpFromPage', tabId: qrTab, id: qrTarget.id })).ok, 'поверх своей 2FA чужой код не пишется');
+await qrPage.close();
 
 // 11. блокировка из popup: дальше ни учёток, ни заполнения
 assert((await send({ type: 'lock' })).ok, 'заблокировано из popup');

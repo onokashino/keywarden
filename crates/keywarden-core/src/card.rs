@@ -40,12 +40,9 @@ pub fn brand(number: &str) -> Option<&'static str> {
     })
 }
 
-/// Контрольная цифра номера (алгоритм Луна). Короткие и пустые номера не проходят.
-pub fn luhn(number: &str) -> bool {
+/// Похоже ли на номер карты: 12-19 цифр и сходится контрольная цифра (алгоритм Луна).
+pub fn valid_number(number: &str) -> bool {
     let d = digits(number);
-    if !(12..=19).contains(&d.len()) {
-        return false;
-    }
     let sum: u32 = d
         .bytes()
         .rev()
@@ -59,7 +56,7 @@ pub fn luhn(number: &str) -> bool {
             }
         })
         .sum();
-    sum.is_multiple_of(10)
+    (12..=19).contains(&d.len()) && sum.is_multiple_of(10)
 }
 
 /// Срок карты «ММ/ГГ», «ММ/ГГГГ», «ММ-ГГ», «ММГГ», «М/ГГ» → (месяц, год четырьмя цифрами).
@@ -73,11 +70,6 @@ pub fn parse_expiry(s: &str) -> Option<(u32, u32)> {
     let month: u32 = m.parse().ok().filter(|m| (1..=12).contains(m))?;
     let year: u32 = y.parse().ok()?;
     Some((month, if y.len() == 2 { 2000 + year } else { year }))
-}
-
-/// Срок в общепринятом виде «ММ/ГГ».
-pub fn format_expiry(month: u32, year: u32) -> String {
-    format!("{month:02}/{:02}", year % 100)
 }
 
 #[cfg(test)]
@@ -107,15 +99,6 @@ mod tests {
     }
 
     #[test]
-    fn luhn_check() {
-        assert!(luhn("4111 1111 1111 1111"));
-        assert!(luhn("3782 822463 10005"));
-        assert!(!luhn("4111 1111 1111 1112"));
-        assert!(!luhn("4111"));
-        assert!(!luhn(""));
-    }
-
-    #[test]
     fn expiry() {
         assert_eq!(parse_expiry("04/29"), Some((4, 2029)));
         assert_eq!(parse_expiry("7/27"), Some((7, 2027)));
@@ -123,6 +106,25 @@ mod tests {
         assert_eq!(parse_expiry("0128"), Some((1, 2028)));
         assert_eq!(parse_expiry("13/27"), None);
         assert_eq!(parse_expiry("апрель"), None);
-        assert_eq!(format_expiry(4, 2029), "04/29");
+    }
+
+    #[test]
+    fn number_check_digit() {
+        for n in [
+            "4111 1111 1111 1111",
+            "5555555555554444",
+            "3782 822463 10005",
+            "2200 0000 0000 0004",
+        ] {
+            assert!(valid_number(n), "{n}");
+        }
+        for n in [
+            "4111 1111 1111 1112",
+            "1234",
+            "",
+            "0000 0000 0000 0000 0000",
+        ] {
+            assert!(!valid_number(n), "{n}");
+        }
     }
 }

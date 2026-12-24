@@ -277,6 +277,28 @@ impl Daemon {
     }
 }
 
+/// PNG с QR-кодом, нарисованным нашим же qr_matrix: для тестов распознавания.
+#[cfg(test)]
+pub(crate) fn test_qr_png(text: &str) -> Vec<u8> {
+    let (w, cells) = totp::qr_matrix(text).unwrap();
+    let scale = 8u32;
+    let border = 4u32;
+    let side = (w as u32 + border * 2) * scale;
+    let img = image::GrayImage::from_fn(side, side, |x, y| {
+        let (cx, cy) = (x / scale, y / scale);
+        let dark = cx >= border
+            && cy >= border
+            && cx < border + w as u32
+            && cy < border + w as u32
+            && cells[((cy - border) as usize) * w + (cx - border) as usize];
+        image::Luma([if dark { 0 } else { 255 }])
+    });
+    let mut png = vec![];
+    img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+        .unwrap();
+    png
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -285,23 +307,7 @@ mod tests {
     fn decodes_generated_qr() {
         // QR, нарисованный нашим же qr_matrix, распознаётся обратно
         let text = "otpauth://totp/GitHub:octo?secret=JBSWY3DPEHPK3PXP&issuer=GitHub";
-        let (w, cells) = totp::qr_matrix(text).unwrap();
-        let scale = 8u32;
-        let border = 4u32;
-        let side = (w as u32 + border * 2) * scale;
-        let img = image::GrayImage::from_fn(side, side, |x, y| {
-            let (cx, cy) = (x / scale, y / scale);
-            let dark = cx >= border
-                && cy >= border
-                && cx < border + w as u32
-                && cy < border + w as u32
-                && cells[((cy - border) as usize) * w + (cx - border) as usize];
-            image::Luma([if dark { 0 } else { 255 }])
-        });
-        let mut png = vec![];
-        img.write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
-            .unwrap();
-        assert_eq!(scan_qr(&png).unwrap(), text);
+        assert_eq!(scan_qr(&test_qr_png(text)).unwrap(), text);
         assert!(scan_qr(b"not an image").is_err());
     }
 

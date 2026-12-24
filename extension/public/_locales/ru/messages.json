@@ -702,5 +702,78 @@
   },
   "change": {
     "message": "Изменить"
+  },
+  "save_strength": {
+    "message": "Надёжность"
+  },
+  "save_reused": {
+    "message": "повтор: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "save_breached": {
+    "message": "в утечках: $COUNT$",
+    "placeholders": {
+      "count": {
+        "content": "$1"
+      }
+    }
+  },
+  "prompt_save_card": {
+    "message": "Сохранить карту в Keywarden?"
+  },
+  "prompt_update_card": {
+    "message": "Обновить карту в Keywarden?"
+  },
+  "prompt_save_identity": {
+    "message": "Сохранить личные данные в Keywarden?"
+  },
+  "prompt_update_identity": {
+    "message": "Обновить личные данные в Keywarden?"
+  },
+  "pref_offer_data": {
+    "message": "Предлагать сохранить карту и адрес"
+  },
+  "pref_offer_data_hint": {
+    "message": "После оплаты или анкеты на сайте"
+  },
+  "menu_passkey_sub": {
+    "message": "Ключ доступа · $TITLE$",
+    "placeholders": {
+      "title": {
+        "content": "$1"
+      }
+    }
+  },
+  "otp_from_page": {
+    "message": "2FA со страницы"
+  },
+  "otp_from_page_hint": {
+    "message": "Добавить код 2FA из QR-кода на этой странице"
+  },
+  "otp_added": {
+    "message": "2FA «$LABEL$» добавлена в «$TITLE$»",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      },
+      "title": {
+        "content": "$2"
+      }
+    }
+  },
+  "otp_pick": {
+    "message": "Куда добавить «$LABEL$»?",
+    "placeholders": {
+      "label": {
+        "content": "$1"
+      }
+    }
+  },
+  "otp_pick_hint": {
+    "message": "У сайта несколько входов: выберите запись"
   }
 }

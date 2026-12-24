@@ -55,6 +55,14 @@ fn fetch_directory() -> Option<health::Directory> {
     }
 }
 
+/// Сколько раз один пароль встречался в утечках (тот же k-анонимный запрос, что и в отчёте).
+pub(crate) async fn breach_count(password: &str) -> Reply<u64> {
+    let (prefix, suffix) = health::hibp_split(password);
+    let found =
+        blocking(move || fetch(HashMap::from([(prefix, vec![(suffix, String::new())])]))).await?;
+    Ok(found.get("").copied().unwrap_or(0))
+}
+
 impl Daemon {
     pub(crate) async fn health(&self, breaches: bool) -> Reply<Response> {
         if !breaches {

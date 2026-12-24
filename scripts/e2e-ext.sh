@@ -26,4 +26,4 @@ echo "--- KeePassXC видит ключ доступа в своём форма�
 echo t | keepassxc-cli show -q -s -a KPEX_PASSKEY_RELYING_PARTY $W/db.kdbx "/Из браузера/Local Test"
 echo t | keepassxc-cli show -q -s -a KPEX_PASSKEY_PRIVATE_KEY_PEM $W/db.kdbx "/Из браузера/Local Test" | head -1
 echo "--- daemon.log без секретов:"
-! grep -E "S3cret|Brand-new|PRIVATE KEY" $W/daemon.log
+! grep -E "S3cret|Brand-new|PRIVATE KEY|JBSWY3DPEHPK3PXP|5555555555554444" $W/daemon.log
