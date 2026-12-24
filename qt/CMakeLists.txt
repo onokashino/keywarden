@@ -15,12 +15,13 @@ add_library(keywarden-client STATIC
   src/vault.cpp src/vault.h
   src/appearance.cpp src/appearance.h
   src/brands.cpp src/brands.h
-  src/wallet.cpp src/wallet.h)
+  src/wallet.cpp src/wallet.h
+  src/emergencykit.cpp src/emergencykit.h)
 target_link_libraries(keywarden-client PUBLIC Qt6::Core Qt6::Gui Qt6::Network Qt6::Qml)
 target_include_directories(keywarden-client PUBLIC src)
 
 set(QML_FILES Main.qml Theme.qml Icon.qml Badge.qml EntryTile.qml EntryRow.qml SidebarItem.qml
-    Rail.qml TreePanel.qml IconBtn.qml Pills.qml Tip.qml QrPopup.qml QrView.qml Toast.qml WalletMain.qml WalletSend.qml WalletStake.qml WalletSwap.qml WalletSign.qml WalletRequest.qml WalletLinks.qml WalletJournal.qml WalletAdvice.qml WalletGuide.qml WalletSearch.qml WalletReceive.qml WalletFrom.qml WalletCreate.qml WalletSettings.qml WalletSeed.qml WideButton.qml FieldRow.qml DetailPane.qml LockScreen.qml Input.qml Btn.qml Toggle.qml
+    Rail.qml TreePanel.qml IconBtn.qml Pills.qml Tip.qml QrPopup.qml QrView.qml Toast.qml WalletMain.qml WalletOverview.qml WalletCoin.qml WalletSend.qml WalletStake.qml WalletSwap.qml WalletSign.qml WalletRequest.qml WalletLinks.qml WalletApprovals.qml WalletJournal.qml WalletAdvice.qml WalletGuide.qml WalletSearch.qml WalletReceive.qml WalletFrom.qml WalletCreate.qml WalletSettings.qml WalletSeed.qml WideButton.qml FieldRow.qml DetailPane.qml LockScreen.qml Input.qml Btn.qml Toggle.qml
     GeneratorPopup.qml EditorPane.qml SettingRow.qml Card.qml Entrance.qml Rise.qml Sheet.qml FocusRing.qml RowFill.qml FilePicker.qml FolderPicker.qml Select.qml DatePopup.qml CodesPage.qml SettingsPage.qml Confirm.qml Unlock.qml Launcher.qml HealthPage.qml NamePopup.qml PopMenu.qml PopItem.qml OtpPopup.qml SshPopup.qml PickPopup.qml)
 list(TRANSFORM QML_FILES PREPEND qml/)
 set_source_files_properties(qml/Theme.qml PROPERTIES QT_QML_SINGLETON_TYPE TRUE)
@@ -59,6 +60,7 @@ enable_testing()
 qt_add_executable(entrymodel-test tests/entrymodel_test.cpp)
 target_link_libraries(entrymodel-test PRIVATE keywarden-client Qt6::Test)
 add_test(NAME entrymodel COMMAND entrymodel-test)
+set_tests_properties(entrymodel PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 # против настоящей службы: запускается скриптом scripts/e2e-qt.sh, в ctest не входит
 qt_add_executable(vault-e2e tests/vault_e2e.cpp)
 target_link_libraries(vault-e2e PRIVATE keywarden-client Qt6::Test)

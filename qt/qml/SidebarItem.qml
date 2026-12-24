@@ -125,6 +125,7 @@ Rectangle {
         anchors.rightMargin: 8
         anchors.verticalCenter: parent.verticalCenter
         text: item.label
+        textFormat: Text.PlainText
         color: Theme.text
         font.pixelSize: Theme.fontBody
         font.weight: item.current ? Font.Medium : Font.Normal

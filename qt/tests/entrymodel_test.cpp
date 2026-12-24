@@ -1,6 +1,7 @@
 #include "appearance.h"
 #include "brands.h"
 #include "codemodel.h"
+#include "emergencykit.h"
 #include "entrymodel.h"
 #include "vault.h"
 #include "wallet.h"
@@ -14,6 +15,24 @@
 class EntryModelTest : public QObject {
     Q_OBJECT
 private slots:
+    void emergencyKitIsAPdfWithTheVaultPath()
+    {
+        QTemporaryDir dir;
+        const QString file = dir.filePath("kit.pdf");
+        EmergencyKit kit;
+        kit.database = "/home/u/Keywarden.kdbx";
+        kit.keyfile = "/media/usb/key.keyx";
+        kit.profile = "default";
+        QCOMPARE(writeEmergencyKit(file, kit), QString());
+        QFile pdf(file);
+        QVERIFY(pdf.open(QIODevice::ReadOnly));
+        const QByteArray head = pdf.read(5);
+        QCOMPARE(head, QByteArray("%PDF-"));
+        QVERIFY(pdf.size() > 2000);
+        // каталог, куда не записать: ошибка словами, а не пустой файл
+        QVERIFY(!writeEmergencyKit("/nonexistent-dir/kit.pdf", kit).isEmpty());
+    }
+
     void fillsFromDaemonReply()
     {
         const QJsonArray entries{
@@ -260,10 +279,10 @@ private slots:
         QVariantMap url = fields[2].toMap();
         url["value"] = "https://x";
         draft["fields"] = QVariantList{user, fields[1], url};
-        draft["tags"] = "#a, b  a";
+        draft["tags"] = "#a, b c ;a";
         const QJsonObject patch = Vault::patch(draft);
         QCOMPARE(patch["remove"].toArray(), (QJsonArray{"UserName", "PIN code"}));
-        QCOMPARE(patch["tags"].toArray(), (QJsonArray{"a", "b"}));
+        QCOMPARE(patch["tags"].toArray(), (QJsonArray{"a", "b c"}));
         QCOMPARE(patch["group"].toString(), "g1");
         QVERIFY(patch.contains("expires") && patch["expires"].isNull());
         QCOMPARE(patch["autotype"]["enabled"].toBool(), true);
@@ -288,5 +307,6 @@ private slots:
     }
 };
 
-QTEST_GUILESS_MAIN(EntryModelTest)
+// аварийному листу нужны шрифты, а они есть только у приложения с графикой
+QTEST_MAIN(EntryModelTest)
 #include "entrymodel_test.moc"

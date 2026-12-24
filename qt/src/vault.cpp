@@ -2,6 +2,7 @@
 
 #include "appearance.h"
 #include "brands.h"
+#include "emergencykit.h"
 
 #include <QFile>
 #include <QCoreApplication>
@@ -28,7 +29,7 @@ bool hiddenField(const QString &name)
     // сид-фраза, ключ и адреса кошелька: их показывает приложение кошелька после подтверждения
     static const QStringList wallet{"Seed", "Passphrase", "Private Key", "Addresses", "xpub"};
     return wallet.contains(name) || name == "URL Match" || name == "otp" || name == "TOTP Seed" || name == "TOTP Settings"
-        || name.startsWith("KeePassXC-") || name.startsWith("_");
+        || name.startsWith("KeePassXC-") || name.startsWith("_") || name.startsWith("keywarden:ssh-");
 }
 } // namespace
 
@@ -43,9 +44,13 @@ Vault::Vault(QObject *parent) : QObject(parent)
         entries_.reset({});
         say(reason);
     });
+    // правка из службы приходит пачкой событий (тег на 200 записей): список перечитывается один раз
+    refreshTimer_.setSingleShot(true);
+    refreshTimer_.setInterval(100);
+    connect(&refreshTimer_, &QTimer::timeout, this, &Vault::refresh);
     connect(&daemon_, &Daemon::event, this, [this](const QString &name) {
         if (name == "locked" || name == "unlocked" || name == "changed" || name == "merged")
-            refresh();
+            refreshTimer_.start();
     });
     totpTimer_.setInterval(1000);
     // секунды считаем сами, у службы спрашиваем только новый код
@@ -116,6 +121,10 @@ void Vault::refresh()
         if (locked_) {
             entries_.reset({});
             codes_.reset({});
+            if (!health_.isEmpty()) {
+                health_.clear();
+                emit healthChanged();
+            }
             emit codesChanged();
             groups_.clear();
             tags_.clear();
@@ -155,10 +164,13 @@ void Vault::loadSidebar()
         groups_.clear();
         groupChoices_.clear();
         groupIds_.clear();
+        binPath_.clear();
         for (const QJsonValue &value : reply["groups"].toArray()) {
             const QJsonObject group = value.toObject();
             const bool root = group["parent"].isNull();
             groupIds_.insert(root ? QString() : group["path"].toString(), group["id"].toString());
+            if (group["is_recycle_bin"].toBool())
+                binPath_ = group["path"].toString();
             if (!group["is_recycle_bin"].toBool())
                 groupChoices_.append(QVariantMap{
                     {"id", group["id"].toString()},
@@ -316,11 +328,14 @@ void Vault::search(const QString &query)
     }
     filter["manual"] = sort_ == "manual";
     const quint64 mine = ++searches_;
+    emit searchingChanged();
     daemon_.call({{"cmd", "search"}, {"query", text}, {"limit", kEverything}, {"filter", filter}},
                  [this, mine](const QJsonObject &reply) {
                      if (mine != searches_)
                          return;
                      entries_.reset(sorted(reply["entries"].toArray(), sort_));
+                     answered_ = mine;
+                     emit searchingChanged();
                      say(errorOf(reply));
                      for (const QString &uuid : entries_.missingIcons()) {
                          // отметка «запрошена», чтобы следующий поиск не спрашивал её снова
@@ -511,14 +526,19 @@ void Vault::compose(const QString &kind)
     emit editorReady(draft({}, templateOf(kind), kind, group));
 }
 
-void Vault::rate(const QString &password, const QStringList &hints)
+void Vault::rate(const QString &password, const QStringList &hints, const QString &entry)
 {
-    daemon_.callSecret({{"cmd", "strength"}, {"password", password},
-                        {"hints", QJsonArray::fromStringList(hints)}},
-                       [this](const QJsonObject &reply) {
-                           if (reply["kind"] == "strength")
-                               emit rated(reply["score"].toInt());
-                       });
+    QJsonObject request{{"cmd", "strength"}, {"password", password}, {"hints", QJsonArray::fromStringList(hints)}};
+    if (!entry.isEmpty())
+        request["entry"] = entry;
+    daemon_.callSecret(request, [this](const QJsonObject &reply) {
+        if (reply["kind"] != "strength")
+            return;
+        QStringList reused;
+        for (const QJsonValue &title : reply["reused"].toArray())
+            reused.append(title.toString());
+        emit rated(reply["score"].toInt(), reused, reply["reused_count"].toInt());
+    });
 }
 
 void Vault::edit(const QString &wanted)
@@ -565,30 +585,106 @@ void Vault::remove(const QString &id)
 
 void Vault::removeMany(const QStringList &ids)
 {
-    removed_.clear();
+    if (ids.isEmpty())
+        return;
+    // сначала узнаём папки: из корзины и в базе без корзины удаление окончательное, о нём спрашиваем
+    auto groups = std::make_shared<QHash<QString, QString>>();
     auto left = std::make_shared<int>(ids.size());
     for (const QString &id : ids) {
-        // сначала узнаём папку: без неё удаление не отменить
-        daemon_.call({{"cmd", "get"}, {"id", id}}, [this, id, left, total = ids.size()](const QJsonObject &got) {
-            const QString group = groupIds_.value(got["entry"]["summary"]["group"].toString());
-            daemon_.call({{"cmd", "delete"}, {"id", id}}, [this, id, group, left, total](const QJsonObject &reply) {
-                const QString error = errorOf(reply);
-                if (!error.isEmpty())
-                    say(error);
-                else
-                    removed_.append({id, group});
-                if (id == openId_ && error.isEmpty()) {
-                    openId_.clear();
-                    entry_.clear();
-                    emit entryChanged();
-                }
-                if (--*left == 0 && !removed_.isEmpty())
-                    emit notice(removed_.size() == 1 ? tr("Запись в корзине")
-                                                     : tr("В корзине записей: %1").arg(removed_.size()),
-                                false, true);
-            });
+        daemon_.call({{"cmd", "get"}, {"id", id}}, [this, id, groups, left](const QJsonObject &got) {
+            if (errorOf(got).isEmpty())
+                groups->insert(id, got["entry"]["summary"]["group"].toString());
+            if (--*left > 0 || groups->isEmpty())
+                return;
+            pendingRemove_ = *groups;
+            int permanent = 0;
+            for (const QString &path : std::as_const(*groups))
+                permanent += removesForever(path) ? 1 : 0;
+            if (permanent > 0)
+                emit confirmForever(permanent);
+            else
+                confirmRemove();
         });
     }
+}
+
+void Vault::saveEmergencyKit(const QUrl &file)
+{
+    daemon_.call({{"cmd", "status"}}, [this, file](const QJsonObject &status) {
+        daemon_.call({{"cmd", "sync_journal"}}, [this, file, status](const QJsonObject &sync) {
+            EmergencyKit kit;
+            kit.database = status["path"].toString();
+            if (kit.database.isEmpty())
+                kit.database = status["default_path"].toString();
+            kit.keyfile = status["keyfile"].toString();
+            kit.yubikey = status["yubikey"].toString();
+            kit.webdav = sync["remote"]["webdav_url"].toString();
+            kit.profile = profile_;
+            const QString error = writeEmergencyKit(file.toLocalFile(), kit);
+            say(error.isEmpty() ? tr("Аварийный лист сохранён: распечатайте его и удалите файл") : error);
+        });
+    });
+}
+
+void Vault::emptyBin(const QString &binId)
+{
+    daemon_.call({{"cmd", "search"}, {"query", ""}, {"limit", kEverything}, {"filter", QJsonObject{{"group", binId}}}},
+                 [this](const QJsonObject &reply) {
+                     QStringList ids;
+                     for (const QJsonValue &entry : reply["entries"].toArray())
+                         ids.append(entry["id"].toString());
+                     if (ids.isEmpty())
+                         return say(errorOf(reply).isEmpty() ? tr("Корзина уже пуста") : errorOf(reply));
+                     removeMany(ids);
+                 });
+}
+
+bool Vault::removesForever(const QString &groupPath) const
+{
+    if (!database_.value("recycle_bin").toBool(true))
+        return true;
+    return !binPath_.isEmpty() && (groupPath == binPath_ || groupPath.startsWith(binPath_ + '/'));
+}
+
+void Vault::confirmRemove()
+{
+    const QHash<QString, QString> groups = std::exchange(pendingRemove_, {});
+    removed_.clear();
+    auto left = std::make_shared<int>(groups.size());
+    auto gone = std::make_shared<int>(0);
+    for (auto it = groups.cbegin(); it != groups.cend(); ++it) {
+        const QString id = it.key();
+        const bool permanent = removesForever(it.value());
+        const QString group = groupIds_.value(it.value());
+        daemon_.call({{"cmd", "delete"}, {"id", id}}, [this, id, group, permanent, left, gone](const QJsonObject &reply) {
+            const QString error = errorOf(reply);
+            if (!error.isEmpty())
+                say(error);
+            else if (permanent)
+                ++*gone;
+            else
+                removed_.append({id, group});
+            if (id == openId_ && error.isEmpty()) {
+                openId_.clear();
+                entry_.clear();
+                emit entryChanged();
+            }
+            if (--*left > 0)
+                return;
+            // «Отменить» только для того, что лежит в корзине: удалённое насовсем не вернуть
+            if (!removed_.isEmpty())
+                emit notice(removed_.size() == 1 ? tr("Запись в корзине")
+                                                 : tr("В корзине записей: %1").arg(removed_.size()),
+                            false, true);
+            else if (*gone > 0)
+                say(*gone == 1 ? tr("Запись удалена насовсем") : tr("Удалено насовсем записей: %1").arg(*gone));
+        });
+    }
+}
+
+void Vault::cancelRemove()
+{
+    pendingRemove_.clear();
 }
 
 void Vault::undoRemove()
@@ -607,7 +703,8 @@ void Vault::moveMany(const QStringList &ids, const QString &groupId)
 void Vault::tagMany(const QStringList &ids, const QString &tag)
 {
     for (const QString &id : ids)
-        tagEntry(id, tag);
+        addTag(id, tag);
+    say(tr("Тег добавлен записям: %1").arg(ids.size()));
 }
 
 
@@ -667,13 +764,18 @@ void Vault::reorderEntry(const QString &id, const QString &targetId, bool after)
 
 void Vault::tagEntry(const QString &id, const QString &tag)
 {
+    addTag(id, tag);
+    say(tr("Тег добавлен"));
+}
+
+void Vault::addTag(const QString &id, const QString &tag)
+{
     daemon_.call({{"cmd", "get"}, {"id", id}}, [this, id, tag](const QJsonObject &reply) {
         QJsonArray tags = reply["entry"]["summary"]["tags"].toArray();
         if (reply["kind"] != "entry" || tags.contains(tag))
             return;
         tags.append(tag);
-        perform({{"cmd", "update"}, {"id", id}, {"patch", QJsonObject{{"tags", tags}}}},
-                tr("Тег добавлен"));
+        change({{"cmd", "update"}, {"id", id}, {"patch", QJsonObject{{"tags", tags}}}});
     });
 }
 
@@ -822,6 +924,9 @@ void Vault::switchProfile(const QString &name)
     entry_.clear();
     entries_.reset({});
     emit entryChanged();
+    // отчёт о паролях прежней базы к новой не относится; без него проверка запустится сама
+    health_.clear();
+    emit healthChanged();
     daemon_.open(profile_);
     // оборванные запросы к прежней базе оставили «служба отключилась»: к новой это не относится
     message_.clear();
@@ -1093,6 +1198,14 @@ void Vault::revertSync(qulonglong id)
     perform({{"cmd", "sync_revert"}, {"id", qint64(id)}}, tr("Слияние отменено"));
 }
 
+void Vault::syncNow()
+{
+    callLong({{"cmd", "sync_now"}}, [this](const QJsonObject &reply) {
+        say(reply["kind"] == "merged" ? reply["summary"].toString() : errorOf(reply));
+        loadSync();
+    });
+}
+
 void Vault::trustNetwork(bool on)
 {
     perform({{"cmd", "lan_trust"}, {"on", on}}, tr("Настройки сохранены"));
@@ -1179,8 +1292,40 @@ void Vault::setWebdav(const QString &url, const QString &user, const QString &pa
     QJsonObject request{{"cmd", "webdav_set"}, {"url", url.trimmed()}, {"user", user.trimmed()}};
     if (!password.isEmpty())
         request["password"] = password;
-    perform(request, url.trimmed().isEmpty() ? tr("Сервер отключён")
-                                             : tr("Сервер подключён: база синхронизируется с ним"));
+    sendWebdav(request);
+}
+
+void Vault::sendWebdav(const QJsonObject &request)
+{
+    const bool off = request["url"].toString().isEmpty();
+    callLong(request, [this, request, off](const QJsonObject &reply) {
+        // свой сертификат сервера: запрос ждёт, пока человек сверит отпечаток
+        if (reply["kind"] == "webdav_certificate") {
+            pendingWebdav_ = request;
+            webdavCertificate_ = reply["fingerprint"].toString();
+            emit webdavCertificateChanged();
+            return;
+        }
+        pendingWebdav_ = {};
+        webdavCertificate_.clear();
+        emit webdavCertificateChanged();
+        const QString error = errorOf(reply);
+        say(!error.isEmpty() ? error : off ? tr("Сервер отключён") : tr("Сервер подключён: база синхронизируется с ним"));
+        loadSync();
+    });
+}
+
+void Vault::answerWebdavCertificate(bool trust)
+{
+    QJsonObject request = pendingWebdav_;
+    const QString fingerprint = webdavCertificate_;
+    pendingWebdav_ = {};
+    webdavCertificate_.clear();
+    emit webdavCertificateChanged();
+    if (!trust || request.isEmpty())
+        return;
+    request["cert"] = fingerprint;
+    sendWebdav(request);
 }
 
 void Vault::created(const QJsonObject &request, const QString &done)
@@ -1243,6 +1388,10 @@ QString Vault::importFormat(const QString &fileName)
         return "bitwarden";
     if (suffix == "2fas")
         return "two_fas";
+    if (suffix == "1pux")
+        return "one_password";
+    if (suffix == "zip")
+        return "proton_pass";
     return "csv";
 }
 
@@ -1254,7 +1403,22 @@ void Vault::importFile(const QUrl &file, const QString &password)
         request["key"] = QJsonObject{{"password", password}};
     callLong(request, [this](const QJsonObject &reply) {
         const QString error = errorOf(reply);
-        say(error.isEmpty() ? tr("Импорт завершён") : error);
+        const int same = reply["report"]["skipped_duplicates"].toInt();
+        if (!error.isEmpty())
+            return say(error);
+        say(same > 0 ? tr("Импорт завершён, уже бывших в базе пропущено: %1").arg(same) : tr("Импорт завершён"));
+    });
+}
+
+void Vault::exportBitwarden(const QUrl &file)
+{
+    callLong({{"cmd", "export_bitwarden"}, {"path", file.toLocalFile()}}, [this](const QJsonObject &reply) {
+        const QString error = errorOf(reply);
+        if (!error.isEmpty())
+            return say(error);
+        const int lost = reply["report"]["review"].toArray().size();
+        say(lost > 0 ? tr("Выгружено. Не перенесётся в %1 записях: вложения и особые поля").arg(lost)
+                     : tr("Выгружено. В файле пароли открытым текстом: удалите его после переноса"));
     });
 }
 
@@ -1356,6 +1520,34 @@ void Vault::setPref(const QString &key, const QVariant &value)
             prefs_ = reply["prefs"].toObject();
         emit settingsChanged();
         say(reply["kind"] == "prefs" ? tr("Настройки сохранены") : errorOf(reply));
+    });
+}
+
+void Vault::loadSshOptions(const QString &id)
+{
+    sshOptionsCall({{"cmd", "ssh_key_options"}, {"id", id}}, id);
+}
+
+void Vault::setSshOption(const QString &id, const QString &name, bool on)
+{
+    sshOptionsCall({{"cmd", "ssh_key_options"}, {"id", id}, {name, on}}, id);
+}
+
+void Vault::setSshHosts(const QString &id, const QString &hosts)
+{
+    sshOptionsCall({{"cmd", "ssh_key_options"}, {"id", id}, {"hosts", hosts}}, id);
+}
+
+void Vault::sshOptionsCall(const QJsonObject &request, const QString &id)
+{
+    daemon_.call(request, [this, id](const QJsonObject &reply) {
+        if (reply["kind"] != "ssh_key_options") {
+            say(errorOf(reply));
+            return;
+        }
+        sshOptions_ = reply.toVariantMap();
+        sshOptions_["id"] = id;
+        emit sshOptionsChanged();
     });
 }
 
@@ -1556,10 +1748,12 @@ QJsonObject Vault::patch(const QVariantMap &draft)
         set.append(one);
     }
     QJsonArray tags;
-    static const QRegularExpression separators("[,\\s]+");
+    // тег бывает из нескольких слов («Work Projects»): делим только по запятой и точке с запятой
+    static const QRegularExpression separators("[,;]");
     for (QString tag : draft["tags"].toString().split(separators, Qt::SkipEmptyParts)) {
+        tag = tag.trimmed();
         if (tag.startsWith('#'))
-            tag.removeFirst();
+            tag = tag.mid(1).trimmed();
         if (!tag.isEmpty() && !tags.contains(tag))
             tags.append(tag);
     }

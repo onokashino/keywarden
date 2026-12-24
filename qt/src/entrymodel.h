@@ -24,6 +24,8 @@ public:
     QString favicon(const QString &uuid) const;
     /// Строка записи с таким id или -1.
     Q_INVOKABLE int rowOf(const QString &id) const;
+    /// id всех записей списка по порядку: для «выбрать все».
+    Q_INVOKABLE QStringList ids() const;
 
     // то же для QML, где записи приходят не из этой модели (отчёт о паролях)
     Q_INVOKABLE QString letterOf(const QString &title) const { return letter(title); }

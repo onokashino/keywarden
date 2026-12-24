@@ -14,7 +14,16 @@ Daemon::Daemon(QObject *parent) : QObject(parent)
 {
     connect(&requests_, &QLocalSocket::readyRead, this, &Daemon::readReplies);
     connect(&events_, &QLocalSocket::readyRead, this, &Daemon::readEvents);
-    connect(&requests_, &QLocalSocket::connected, this, &Daemon::opened);
+    connect(&requests_, &QLocalSocket::connected, this, [this] {
+        down_ = false;
+        emit opened();
+    });
+    retry_.setSingleShot(true);
+    retry_.setInterval(2000);
+    connect(&retry_, &QTimer::timeout, this, [this] {
+        if (!isOpen())
+            open(profile_);
+    });
     connect(&events_, &QLocalSocket::connected, this,
             [this] { events_.write(line({{"cmd", "subscribe"}})); });
     connect(&requests_, &QLocalSocket::disconnected, this, [this] {
@@ -22,12 +31,21 @@ Daemon::Daemon(QObject *parent) : QObject(parent)
         const QJsonObject lost{{"kind", "error"}, {"message", tr("служба Keywarden отключилась")}};
         while (!waiting_.isEmpty())
             waiting_.dequeue()(lost);
-        emit closed(lost["message"].toString());
+        this->lost(lost["message"].toString());
     });
     connect(&requests_, &QLocalSocket::errorOccurred, this, [this] {
         if (requests_.state() == QLocalSocket::UnconnectedState)
-            emit closed(requests_.errorString());
+            lost(requests_.errorString());
     });
+}
+
+void Daemon::lost(const QString &reason)
+{
+    retry_.start();
+    if (down_)
+        return;
+    down_ = true;
+    emit closed(reason);
 }
 
 Daemon::~Daemon()
@@ -47,6 +65,7 @@ QString Daemon::socketPath(const QString &profile)
 
 void Daemon::open(const QString &profile)
 {
+    profile_ = profile;
     requests_.abort();
     events_.abort();
     requests_.connectToServer(socketPath(profile));

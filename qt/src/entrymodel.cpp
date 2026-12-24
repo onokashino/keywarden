@@ -110,6 +110,15 @@ int EntryModel::rowOf(const QString &id) const
     return -1;
 }
 
+QStringList EntryModel::ids() const
+{
+    QStringList out;
+    out.reserve(entries_.size());
+    for (const auto &entry : entries_)
+        out.append(entry.id);
+    return out;
+}
+
 QString EntryModel::letter(const QString &title)
 {
     for (const QChar c : title)

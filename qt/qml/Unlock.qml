@@ -62,18 +62,50 @@ Window {
             Column {
                 width: parent.width
                 visible: vault.waiters.length > 0
-                spacing: 4
+                spacing: 6
                 Text { text: qsTr("Пароль ждут:"); color: Theme.muted; font.pixelSize: Theme.fontSmall }
                 Repeater {
                     model: vault.waiters.slice(0, 5)
-                    Text {
+                    // «кто просит: подробности»: кто просит строкой, команда целиком моноширинным ниже
+                    Rectangle {
+                        id: waiter
                         required property string modelData
+                        readonly property int cut: modelData.indexOf(": ")
+                        readonly property string who: cut > 0 ? modelData.slice(0, cut) : modelData
+                        readonly property string detail: cut > 0 ? modelData.slice(cut + 2) : ""
                         width: parent.width
-                        textFormat: Text.PlainText
-                        text: "·  " + modelData
-                        color: Theme.text
-                        font.pixelSize: Theme.fontLabel
-                        elide: Text.ElideRight
+                        height: waiterText.height + 16
+                        radius: Theme.radiusRow
+                        color: Theme.surface
+                        border.color: Theme.border
+                        Column {
+                            id: waiterText
+                            x: 12
+                            y: 8
+                            width: parent.width - 24
+                            spacing: 4
+                            Text {
+                                width: parent.width
+                                textFormat: Text.PlainText
+                                text: waiter.who
+                                color: Theme.text
+                                font.pixelSize: Theme.fontLabel
+                                font.weight: Font.Medium
+                                wrapMode: Text.Wrap
+                            }
+                            Text {
+                                visible: waiter.detail.length > 0
+                                width: parent.width
+                                textFormat: Text.PlainText
+                                text: waiter.detail
+                                color: Theme.muted
+                                font.family: Theme.mono
+                                font.pixelSize: Theme.fontSmall
+                                lineHeight: 1.2
+                                // команда без пробелов (длинный путь) тоже переносится, а не уходит за край
+                                wrapMode: Text.WrapAnywhere
+                            }
+                        }
                     }
                 }
                 Text {

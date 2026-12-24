@@ -124,11 +124,18 @@ Rectangle {
                     onDragStarted: panel.groupDragStarted(group.id, group.name)
                     onDragMoved: position => panel.groupDragMoved(position)
                     onDragEnded: panel.groupDragEnded()
-                    // корзину базы не переименовать и не удалить
+                    // корзину базы не переименовать и не удалить, её можно только очистить
                     TapHandler {
                         acceptedButtons: Qt.RightButton
-                        enabled: !group.bin
-                        onTapped: { groupMenu.group = group; groupMenu.popup() }
+                        onTapped: {
+                            if (group.bin) {
+                                binMenu.group = group
+                                binMenu.popup()
+                            } else {
+                                groupMenu.group = group
+                                groupMenu.popup()
+                            }
+                        }
                     }
                 }
             }
@@ -240,5 +247,11 @@ Rectangle {
         PopItem { text: qsTr("Новая папка внутри"); onTriggered: panel.askName(qsTr("Новая папка"), "", "", groupMenu.group.id) }
         PopItem { text: qsTr("Переименовать"); onTriggered: panel.askName(qsTr("Переименовать папку"), groupMenu.group.name, groupMenu.group.id, "") }
         PopItem { text: qsTr("Удалить в корзину"); onTriggered: vault.removeGroup(groupMenu.group.id) }
+    }
+    PopMenu {
+        id: binMenu
+        property var group: ({})
+        // спросит подтверждение: из корзины записи удаляются навсегда
+        PopItem { text: qsTr("Очистить корзину"); enabled: (binMenu.group.entries || 0) > 0; onTriggered: vault.emptyBin(binMenu.group.id) }
     }
 }

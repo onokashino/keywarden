@@ -37,6 +37,15 @@ Flickable {
         rateNow()
     }
 
+    // правка закрыта или база заблокирована: пароли черновика не остаются в памяти окна
+    function wipe() {
+        draft = ({})
+        fields.clear()
+        for (const input of [title, tags, notes, expires, sequence, windows])
+            input.clear()
+        opened = ""
+    }
+
     // всё, что введено, одной строкой: по ней видно, менялось ли что-то с открытия
     property string opened
     function snapshot() {
@@ -76,21 +85,29 @@ Flickable {
     DatePopup { id: calendar; onPicked: date => expires.text = date }
     // оценка пароля приходит от службы: тот же счёт, что в проверке паролей
     property int strength: -1
+    // тот же пароль в других записях: утечка одного сайта открывает и их
+    property var reused: []
+    property int reusedCount: 0
     Timer { id: rateLater; interval: 250; onTriggered: pane.rateNow() }
     function rateNow() {
         for (let i = 0; i < fields.count; i++)
             if (fields.get(i).name === "Password") {
                 const value = fields.get(i).value
-                if (value.length === 0) { strength = -1; return }
+                if (value.length === 0) { strength = -1; reusedCount = 0; return }
                 const login = [...Array(fields.count).keys()].map(k => fields.get(k)).find(f => f.name === "UserName")
-                return vault.rate(value, [title.text, login ? login.value : ""].filter(w => w.length > 0))
+                return vault.rate(value, [title.text, login ? login.value : ""].filter(w => w.length > 0), draft.id || "")
             }
         strength = -1
+        reusedCount = 0
     }
     Connections {
         target: vault
         enabled: pane.visible
-        function onRated(score) { pane.strength = score }
+        function onRated(score, reused, count) {
+            pane.strength = score
+            pane.reused = reused
+            pane.reusedCount = count
+        }
     }
     GeneratorPopup {
         id: generator
@@ -164,7 +181,7 @@ Flickable {
                     width: parent.width
                     spacing: 6
                     Repeater {
-                        model: vault.tags.map(t => t.name).filter(t => !tags.text.split(/[,\s]+/).includes(t)).slice(0, 8)
+                        model: vault.tags.map(t => t.name).filter(t => !tags.text.split(/[,;]/).map(x => x.trim().replace(/^#/, "")).includes(t)).slice(0, 8)
                         Badge {
                             required property string modelData
                             text: "#" + modelData
@@ -212,6 +229,19 @@ Flickable {
                         }
                     }
                     Text { text: parent.words[Math.max(pane.strength, 0)]; color: parent.tones[Math.max(pane.strength, 0)]; font.pixelSize: Theme.fontSmall }
+                }
+                Text {
+                    visible: fieldBlock.name === "Password" && pane.reusedCount > 0
+                    width: parent.width
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    text: pane.reusedCount === 1
+                          ? qsTr("Этот пароль уже стоит в записи «%1». Утечка одного сайта откроет оба").arg(pane.reused[0])
+                          : pane.reusedCount > pane.reused.length
+                          ? qsTr("Этот пароль уже стоит в %1 записях, среди них %2. Утечка одного сайта откроет все").arg(pane.reusedCount).arg(pane.reused.join(", "))
+                          : qsTr("Этот пароль уже стоит в записях %1. Утечка одного сайта откроет все").arg(pane.reused.join(", "))
+                    color: Theme.warn
+                    font.pixelSize: Theme.fontSmall
                 }
                 Row {
                     width: parent.width

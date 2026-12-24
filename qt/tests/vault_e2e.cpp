@@ -326,6 +326,14 @@ private slots:
         csv.close();
         vault.importFile(QUrl::fromLocalFile(csv.fileName()), {});
         QTRY_COMPARE(vault.total(), before + 2);
+        // тот же файл второй раз: записи уже есть, новых не появляется
+        QSignalSpy notices(&vault, &Vault::notice);
+        vault.importFile(QUrl::fromLocalFile(csv.fileName()), {});
+        QTRY_VERIFY(!notices.isEmpty());
+        QCOMPARE(vault.total(), before + 2);
+        // всё в JSON для Bitwarden
+        vault.exportBitwarden(QUrl::fromLocalFile(dir.filePath("out.json")));
+        QTRY_VERIFY(QFile(dir.filePath("out.json")).size() > 0);
     }
 
     void t11_sshKey()
@@ -333,6 +341,17 @@ private slots:
         vault.generateSshKey("E2E key", "ed25519", false);
         QTRY_COMPARE(vault.entry()["kind"].toString(), "ssh_key");
         QCOMPARE(vault.entry()["title"].toString(), "E2E key");
+        // настройки ключа для агента: серверы, только для них, спрашивать перед подписью
+        const QString id = vault.entry()["id"].toString();
+        vault.loadSshOptions(id);
+        QTRY_COMPARE(vault.sshOptions()["id"].toString(), id);
+        QCOMPARE(vault.sshOptions()["offer"].toBool(), true);
+        vault.setSshHosts(id, "git.example.org *.corp.example");
+        QTRY_COMPARE(vault.sshOptions()["hosts"].toList().size(), 2);
+        vault.setSshOption(id, "only_hosts", true);
+        QTRY_COMPARE(vault.sshOptions()["only_hosts"].toBool(), true);
+        vault.setSshOption(id, "confirm", true);
+        QTRY_COMPARE(vault.sshOptions()["confirm"].toBool(), true);
     }
 
     void t11b_markedEntryAsksEveryTime()

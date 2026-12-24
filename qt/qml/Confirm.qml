@@ -22,11 +22,16 @@ Window {
     // колонки раскладываются перед первым кадром, а высота окна нужна до показа
     Component.onCompleted: { reason.forceLayout(); content.forceLayout() }
 
-    Shortcut { sequence: "Escape"; onActivated: Qt.exit(1) }
-    Shortcut { sequences: ["Return", "Enter"]; onActivated: Qt.exit(10) }
-    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: window.always; onActivated: Qt.exit(11) }
+    // окно забирает клавиатуру: Enter, нажатый для терминала в момент появления, не должен
+    // ничего разрешить. Отказ доступен сразу
+    property bool armed: false
+    Timer { id: arming; interval: 800; onTriggered: window.armed = true }
 
-    onVisibleChanged: if (visible) entrance.play()
+    Shortcut { sequence: "Escape"; onActivated: Qt.exit(1) }
+    Shortcut { sequences: ["Return", "Enter"]; enabled: window.armed; onActivated: Qt.exit(10) }
+    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: window.armed && window.always; onActivated: Qt.exit(11) }
+
+    onVisibleChanged: if (visible) { entrance.play(); arming.restart() }
     Entrance { id: entrance; target: card }
     Rectangle {
         id: card
@@ -61,6 +66,7 @@ Window {
                     Text {
                         width: content.width - 48
                         text: prompt.title
+                        textFormat: Text.PlainText
                         color: Theme.text
                         font.pixelSize: Theme.fontTitle
                         font.weight: Font.DemiBold
@@ -135,8 +141,8 @@ Window {
                     // «разрешить всем» нет нарочно: в очереди запросы, которых человек не видел
                     Btn { visible: window.queued > 0; danger: true; text: qsTr("Отказать всем (%1)").arg(window.queued + 1); onClicked: Qt.exit(12) }
                     Btn { text: qsTr("Отказать"); onClicked: Qt.exit(1) }
-                    Btn { text: qsTr("Разрешить"); primary: !window.always; onClicked: Qt.exit(10) }
-                    Btn { visible: window.always; text: window.alwaysLabel; primary: true; onClicked: Qt.exit(11) }
+                    Btn { text: qsTr("Разрешить"); primary: !window.always; enabled: window.armed; onClicked: Qt.exit(10) }
+                    Btn { visible: window.always; text: window.alwaysLabel; primary: true; enabled: window.armed; onClicked: Qt.exit(11) }
                 }
             }
         }

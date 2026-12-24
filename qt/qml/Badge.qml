@@ -15,6 +15,8 @@ Rectangle {
     Text {
         id: label
         anchors.centerIn: parent
+        // в плашках бывают теги и имена из базы: разметку не разбираем
+        textFormat: Text.PlainText
         color: parent.tone
         font.pixelSize: Theme.fontSmall
         font.weight: Font.Medium

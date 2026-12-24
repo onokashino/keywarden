@@ -137,7 +137,7 @@ Flickable {
             anchors.centerIn: parent
             spacing: 5
             Icon { visible: chip.icon.length > 0; anchors.verticalCenter: parent.verticalCenter; name: chip.icon; color: chip.tone; size: 12 }
-            Text { anchors.verticalCenter: parent.verticalCenter; text: chip.text; color: chip.tone; font.pixelSize: Theme.fontSmall; font.weight: Font.Medium }
+            Text { anchors.verticalCenter: parent.verticalCenter; text: chip.text; textFormat: Text.PlainText; color: chip.tone; font.pixelSize: Theme.fontSmall; font.weight: Font.Medium }
         }
     }
 
@@ -249,6 +249,7 @@ Flickable {
                 Text {
                     width: parent.width
                     text: pane.entry.title || ""
+                    textFormat: Text.PlainText
                     color: Theme.text
                     font.pixelSize: Theme.fontHeading
                     font.weight: Font.DemiBold
@@ -452,6 +453,47 @@ Flickable {
             }
         }
 
+        // как агент SSH обращается с этим ключом
+        Section {
+            id: agent
+            readonly property string keyId: !pane.empty && pane.entry.kind === "ssh_key" ? pane.entry.id : ""
+            readonly property var options: vault.sshOptions.id === keyId ? vault.sshOptions : ({})
+            readonly property var hosts: options.hosts || []
+            onKeyIdChanged: if (keyId.length > 0) vault.loadSshOptions(keyId)
+            title: qsTr("Агент SSH")
+            visible: keyId.length > 0 && options.id !== undefined
+            Card {
+                width: body.width
+                SettingRow {
+                    title: qsTr("Предлагать серверам")
+                    hint: qsTr("Выключено: агент не показывает этот ключ ни одному серверу")
+                    value: agent.options.offer === true
+                    onChanged: next => vault.setSshOption(agent.keyId, "offer", next)
+                }
+                SettingRow {
+                    title: qsTr("Спрашивать перед каждой подписью")
+                    value: agent.options.confirm === true
+                    onChanged: next => vault.setSshOption(agent.keyId, "confirm", next)
+                }
+                SettingRow {
+                    kind: "text"
+                    title: qsTr("Серверы")
+                    hint: qsTr("Через пробел, можно с *: github.com *.example.com")
+                    placeholder: "github.com"
+                    value: agent.hosts.join(" ")
+                    onChanged: next => vault.setSshHosts(agent.keyId, next)
+                }
+                SettingRow {
+                    title: qsTr("Только для своих серверов")
+                    hint: agent.hosts.length > 0
+                          ? qsTr("Ключ увидят и получат подпись только %1. Сервер узнаётся по его ключу в known_hosts").arg(agent.hosts.join(", "))
+                          : qsTr("Серверов нет: впишите их выше, иначе ключ не достанется никому")
+                    value: agent.options.only_hosts === true
+                    onChanged: next => vault.setSshOption(agent.keyId, "only_hosts", next)
+                }
+            }
+        }
+
         Section {
             title: pane.entry.kind === "ssh_key" ? qsTr("Открытый ключ") : qsTr("Заметки")
             visible: !pane.empty && pane.entry.notes.length > 0
@@ -460,6 +502,7 @@ Flickable {
                 width: body.width
                 padding: Theme.inset
                 text: pane.entry.notes || ""
+                textFormat: Text.PlainText
                 color: Theme.text
                 font.pixelSize: Theme.fontBody
                 lineHeight: 1.25

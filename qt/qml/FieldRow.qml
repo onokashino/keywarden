@@ -41,6 +41,7 @@ Item {
         y: row.compact ? 10 : (row.height - height) / 2
         width: row.compact ? row.width - 2 * Theme.inset : 150
         text: row.label
+        textFormat: Text.PlainText
         color: Theme.muted
         font.pixelSize: row.compact ? Theme.fontSmall : Theme.fontBody
         elide: Text.ElideRight
@@ -51,6 +52,7 @@ Item {
         y: row.compact ? name.y + name.implicitHeight + 4 : (row.height - height) / 2
         width: row.width - x - tools.width - Theme.inset - 8
         text: row.hidden ? "••••••••••" : row.value
+        textFormat: Text.PlainText
         color: Theme.text
         font.pixelSize: Theme.fontBody
         font.family: row.secret && !row.hidden ? Theme.mono : Qt.application.font.family

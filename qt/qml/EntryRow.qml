@@ -108,10 +108,9 @@ Rectangle {
     }
 
     readonly property bool active: hover.hovered || current
-    // теги и отметки справа; под указателем и у выбранной строки их сменяют действия
+    // теги и отметки всегда справа; действия под указателем и у выбранной строки встают левее них
     Row {
         id: marks
-        visible: !row.active
         anchors.right: parent.right
         anchors.rightMargin: 10
         anchors.verticalCenter: parent.verticalCenter
@@ -132,8 +131,8 @@ Rectangle {
     Row {
         id: actions
         visible: row.active
-        anchors.right: parent.right
-        anchors.rightMargin: 8
+        anchors.right: marks.left
+        anchors.rightMargin: marks.width > 0 ? 8 : -2
         anchors.verticalCenter: parent.verticalCenter
         spacing: 2
         IconBtn { visible: row.username.length > 0; icon: "copy"; tip: qsTr("Копировать логин"); onClicked: vault.copy(row.entryId, "username") }
@@ -146,7 +145,7 @@ Rectangle {
         IconBtn { visible: row.hasOtp; icon: "timer"; tip: qsTr("Копировать код 2FA"); onClicked: vault.copy(row.entryId, "totp") }
         IconBtn { visible: row.url.length > 0; icon: "external-link"; tip: qsTr("Открыть сайт"); onClicked: Qt.openUrlExternally(row.url) }
     }
-    readonly property real room: width - tile.width - 32 - (active ? actions.width : marks.width) - 18
+    readonly property real room: width - tile.width - 32 - marks.width - (active && actions.width > 0 ? actions.width + 8 : 0) - 18
     Text {
         id: name
         anchors.left: tile.right

@@ -27,6 +27,7 @@ ApplicationWindow {
     palette.dark: Theme.muted
 
     property bool editing: false
+    onEditingChanged: if (!editing) editor.wipe()
     // что показано справа от панели: "entries", "codes", "settings" или "health"
     property string page: "entries"
     onPageChanged: pageEntrance.play()
@@ -157,6 +158,39 @@ ApplicationWindow {
             window.editing = true
             editor.load(draft)
         }
+        function onConfirmForever(count) { forever.count = count; forever.open() }
+    }
+
+    // удаление из корзины или в базе без корзины: записи не вернуть, поэтому спрашиваем
+    Sheet {
+        id: forever
+        width: 440
+        property int count: 0
+        property bool decided: false
+        onOpened: forceActiveFocus()
+        onClosed: { if (!decided) vault.cancelRemove(); decided = false }
+        contentItem: Column {
+            spacing: 14
+            Text {
+                text: forever.count === 1 ? qsTr("Удалить запись насовсем?") : qsTr("Удалить насовсем записей: %1?").arg(forever.count)
+                color: Theme.text
+                font.pixelSize: Theme.fontTitle
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                wrapMode: Text.Wrap
+                text: qsTr("Они уже в корзине или корзина в этой базе выключена. Отменить удаление будет нельзя.")
+                color: Theme.muted
+                font.pixelSize: Theme.fontLabel
+            }
+            Row {
+                anchors.right: parent.right
+                spacing: 8
+                Btn { text: qsTr("Отмена"); onClicked: forever.close() }
+                Btn { danger: true; text: qsTr("Удалить насовсем"); onClicked: { forever.decided = true; forever.close(); vault.confirmRemove() } }
+            }
+        }
     }
 
     SshPopup { id: sshPopup }
@@ -211,6 +245,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.fillHeight: true
             visible: window.page === "settings"
+            onEntryRequested: window.show("entries")
         }
         CodesPage {
             id: codesPage
@@ -519,6 +554,28 @@ ApplicationWindow {
                     onActiveFocusChanged: if (activeFocus) byKeyboard = true
                     Keys.onPressed: event => {
                         byKeyboard = true
+                        // клавиши KeePassXC, пока в фокусе список: в полях ввода Ctrl+C копирует текст
+                        if ((event.modifiers & Qt.ControlModifier) && !(event.modifiers & Qt.AltModifier)) {
+                            const shift = (event.modifiers & Qt.ShiftModifier) !== 0
+                            if (event.key === Qt.Key_A && !shift) {
+                                window.chosen = vault.entries.ids()
+                                event.accepted = true
+                                return
+                            }
+                            if (!currentItem)
+                                return
+                            if (event.key === Qt.Key_C && !shift) {
+                                vault.copy(currentItem.entryId, "password")
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_T && !shift) {
+                                vault.copy(currentItem.entryId, "totp")
+                                event.accepted = true
+                            } else if (event.key === Qt.Key_U && shift && currentItem.url.length > 0) {
+                                Qt.openUrlExternally(currentItem.url)
+                                event.accepted = true
+                            }
+                            return
+                        }
                         // Alt+стрелки: свой порядок, как в прежнем окне
                         if (!(event.modifiers & Qt.AltModifier) || !currentItem || vault.sort !== "manual")
                             return

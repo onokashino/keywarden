@@ -132,8 +132,8 @@ Item {
                 anchors.rightMargin: 12
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 3
-                Text { width: parent.width; text: row.modelData.title; color: Theme.text; font.pixelSize: Theme.fontBody; font.weight: Font.Medium; elide: Text.ElideRight }
-                Text { width: parent.width; visible: text.length > 0; text: row.modelData.username; color: Theme.muted; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight }
+                Text { width: parent.width; text: row.modelData.title; textFormat: Text.PlainText; color: Theme.text; font.pixelSize: Theme.fontBody; font.weight: Font.Medium; elide: Text.ElideRight }
+                Text { width: parent.width; visible: text.length > 0; text: row.modelData.username; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight }
             }
             Row {
                 id: marks

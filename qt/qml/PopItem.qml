@@ -9,6 +9,8 @@ MenuItem {
     contentItem: Text {
         leftPadding: 6
         text: item.text
+        // пункты меню бывают из базы (папки, теги): разметку не разбираем
+        textFormat: Text.PlainText
         color: Theme.text
         font.pixelSize: Theme.fontLabel
         verticalAlignment: Text.AlignVCenter

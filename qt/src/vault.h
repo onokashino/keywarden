@@ -24,6 +24,8 @@ class Vault : public QObject {
     Q_PROPERTY(int total READ total NOTIFY changed)
     Q_PROPERTY(EntryModel *entries READ entries CONSTANT)
     Q_PROPERTY(int count READ count NOTIFY changed)
+    // список ещё показывает прежнюю выдачу: ответ на последний поиск не пришёл
+    Q_PROPERTY(bool searching READ searching NOTIFY searchingChanged)
     // страница кодов 2FA: все коды сразу
     Q_PROPERTY(CodeModel *codes READ codes CONSTANT)
     Q_PROPERTY(int codeCount READ codeCount NOTIFY codesChanged)
@@ -54,6 +56,10 @@ class Vault : public QObject {
     Q_PROPERTY(QVariantList groupChoices READ groupChoices NOTIFY sidebarChanged)
     // настройки этого компьютера (конфиг службы) и настройки самой базы
     Q_PROPERTY(QVariantMap prefs READ prefs NOTIFY settingsChanged)
+    // отпечаток своего сертификата сервера WebDAV, который ждёт решения человека
+    Q_PROPERTY(QString webdavCertificate READ webdavCertificate NOTIFY webdavCertificateChanged)
+    // настройки ключа SSH для агента: {id, offer, confirm, only_hosts, hosts}
+    Q_PROPERTY(QVariantMap sshOptions READ sshOptions NOTIFY sshOptionsChanged)
     Q_PROPERTY(QVariantMap database READ database NOTIFY settingsChanged)
     // связка ключей (Secret Service): enabled, owner, active, group
     Q_PROPERTY(QVariantMap keyring READ keyring NOTIFY settingsChanged)
@@ -98,6 +104,7 @@ public:
     int total() const { return total_; }
     EntryModel *entries() { return &entries_; }
     int count() const { return entries_.rowCount(); }
+    bool searching() const { return answered_ != searches_; }
     CodeModel *codes() { return &codes_; }
     int codeCount() const { return codes_.rowCount(); }
     /// Показать коды (страница открыта) с отбором по тексту или перестать их обновлять.
@@ -138,6 +145,8 @@ public:
     QVariantMap health() const { return health_; }
     bool healthBusy() const { return healthBusy_; }
     QVariantMap prefs() const { return prefs_.toVariantMap(); }
+    QVariantMap sshOptions() const { return sshOptions_; }
+    QString webdavCertificate() const { return webdavCertificate_; }
     QVariantMap database() const { return database_.toVariantMap(); }
 
     Q_INVOKABLE void unlock(const QString &password);
@@ -196,12 +205,19 @@ public:
     /// Черновик открытой записи с раскрытыми значениями; `kind`: сменить тип записи.
     Q_INVOKABLE void edit(const QString &kind = {});
     /// Оценить пароль из редактора: ответ сигналом rated (0..4).
-    Q_INVOKABLE void rate(const QString &password, const QStringList &hints);
+    Q_INVOKABLE void rate(const QString &password, const QStringList &hints, const QString &entry = {});
     Q_INVOKABLE void save(const QVariantMap &draft);
     /// Удалить запись: она уходит в корзину базы.
     Q_INVOKABLE void remove(const QString &id);
     /// Удалить несколько записей разом.
     Q_INVOKABLE void removeMany(const QStringList &ids);
+    // удалить навсегда всё из корзины (спросит через confirmForever)
+    Q_INVOKABLE void emptyBin(const QString &binId);
+    // аварийный лист в PDF: файл базы, ключ, пустые поля для пароля и сид-фразы
+    Q_INVOKABLE void saveEmergencyKit(const QUrl &file);
+    // ответ на confirmForever: удалить отложенные записи или забыть о них
+    Q_INVOKABLE void confirmRemove();
+    Q_INVOKABLE void cancelRemove();
     /// Вернуть последние удалённые записи из корзины туда, где они лежали.
     Q_INVOKABLE void undoRemove();
     /// Переложить несколько записей в папку или добавить им тег.
@@ -250,6 +266,10 @@ public:
     Q_INVOKABLE void setSshSetup(bool enabled);
     /// Перенести серверы из ~/.ssh/config в записи «Сервер SSH».
     Q_INVOKABLE void importSshConfig();
+    Q_INVOKABLE void loadSshOptions(const QString &id);
+    // name: offer, confirm или only_hosts
+    Q_INVOKABLE void setSshOption(const QString &id, const QString &name, bool on);
+    Q_INVOKABLE void setSshHosts(const QString &id, const QString &hosts);
     /// Отозвать «всегда» у программы.
     Q_INVOKABLE void revokeAccess(const QString &key);
     /// Подобрать стойкость шифрования базы под этот компьютер (около секунды на разблокировку).
@@ -268,6 +288,10 @@ public:
     Q_INVOKABLE void decideSync(bool accept);
     /// Откатить слияние из журнала.
     Q_INVOKABLE void revertSync(qulonglong id);
+    // файл базы и WebDAV сейчас, не дожидаясь обхода
+    Q_INVOKABLE void syncNow();
+    // доверять показанному сертификату сервера (true) или отказаться
+    Q_INVOKABLE void answerWebdavCertificate(bool trust);
     /// Разрешить или запретить обмен в сети, в которой компьютер сейчас.
     Q_INVOKABLE void trustNetwork(bool on);
     /// Показать код для передачи базы на новый компьютер или отменить передачу.
@@ -290,6 +314,7 @@ public:
     Q_INVOKABLE void exportCsv(const QUrl &file);
     /// Импорт в новую папку; формат по расширению файла.
     Q_INVOKABLE void importFile(const QUrl &file, const QString &password);
+    Q_INVOKABLE void exportBitwarden(const QUrl &file);
     /// Формат импорта по имени файла: csv, keepass, bitwarden или two_fas.
     static QString importFormat(const QString &fileName);
     /// Прочитать настройки заново (при открытии страницы настроек).
@@ -322,6 +347,11 @@ signals:
     /// сообщение для всплывающей строки; ошибка остаётся на экране, пока её не закроют;
     /// `undo`: у сообщения есть кнопка «Отменить» (после удаления)
     void notice(const QString &text, bool error, bool undo);
+    void searchingChanged();
+    // среди удаляемых есть записи, которые уйдут насовсем (из корзины или без корзины)
+    void confirmForever(int count);
+    void sshOptionsChanged();
+    void webdavCertificateChanged();
     void busyChanged();
     /// копирование или автоввод удались: лаунчеру пора закрыться
     void delivered();
@@ -337,7 +367,8 @@ signals:
     void editorReady(const QVariantMap &draft);
     void saved();
     void generated(const QString &value, double bits);
-    void rated(int score);
+    // reused: названия других записей с этим паролем (до трёх), count: сколько их всего
+    void rated(int score, const QStringList &reused, int count);
     /// `code` пуст, если из введённого код не получается; тогда `error` говорит почему
     void otpPreviewed(const QString &code, const QString &error);
     void otpScanned(const QString &text);
@@ -362,6 +393,12 @@ private:
     int portals_ = 0;
     // что удалили последним: (id записи, id папки, где она лежала)
     QList<std::pair<QString, QString>> removed_;
+    // ждут ответа на confirmForever: id -> путь папки
+    QHash<QString, QString> pendingRemove_;
+    QTimer refreshTimer_;
+    void addTag(const QString &id, const QString &tag);
+    QString binPath_;
+    bool removesForever(const QString &groupPath) const;
 
     Daemon daemon_;
     EntryModel entries_;
@@ -383,6 +420,12 @@ private:
     QHash<QString, QVariantMap> templates_;
     // как пришли от службы: при сохранении уходят целиком, вместе с полями, которых окно не знает
     QJsonObject prefs_, database_;
+    QVariantMap sshOptions_;
+    // запрос подключения WebDAV (с паролем) живёт только до ответа про сертификат
+    QJsonObject pendingWebdav_;
+    QString webdavCertificate_;
+    void sendWebdav(const QJsonObject &request);
+    void sshOptionsCall(const QJsonObject &request, const QString &id);
     QVariantMap health_;
     bool healthBusy_ = false;
     /// Запрос, после которого служба сама сообщит об изменении; ошибку показываем.
@@ -410,4 +453,6 @@ private:
     QTimer hideTimer_;
     // номер последнего поиска: ответы на более ранние уже не нужны
     quint64 searches_ = 0;
+    // номер поиска, чей ответ уже в списке
+    quint64 answered_ = 0;
 };

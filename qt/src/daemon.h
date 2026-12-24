@@ -2,6 +2,7 @@
 #include <QJsonObject>
 #include <QLocalSocket>
 #include <QQueue>
+#include <QTimer>
 #include <functional>
 
 /// Соединение со службой keywardend: строка JSON на запрос, строка JSON на ответ.
@@ -30,9 +31,15 @@ signals:
 private:
     void readReplies();
     void readEvents();
+    // соединения нет: сказать об этом один раз и пробовать снова, пока служба не появится
+    void lost(const QString &reason);
 
     QLocalSocket requests_;
     // подписка занимает соединение целиком, поэтому события идут по отдельному
     QLocalSocket events_;
     QQueue<Reply> waiting_;
+    QString profile_;
+    // служба перезапускается при обновлении: окно подключается снова само
+    QTimer retry_;
+    bool down_ = false;
 };

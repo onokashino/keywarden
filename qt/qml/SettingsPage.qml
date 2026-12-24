@@ -9,6 +9,8 @@ Item {
 
     // открытый раздел настроек
     property string section: "general"
+    // открыть запись из журнала: окно переходит к списку записей
+    signal entryRequested()
     readonly property var sections: [
         { key: "general", label: qsTr("Общие"), icon: "settings" },
         { key: "security", label: qsTr("Защита"), icon: "lock" },
@@ -45,11 +47,14 @@ Item {
 
     FilePicker { id: exportDialog; fileMode: FileDialog.SaveFile; nameFilters: ["CSV (*.csv)"]; defaultSuffix: "csv"; onAccepted: vault.exportCsv(selectedFile) }
     FilePicker { id: twoFasDialog; fileMode: FileDialog.SaveFile; nameFilters: ["2FAS (*.2fas)"]; defaultSuffix: "2fas"; onAccepted: vault.exportTwoFas(selectedFile) }
+    FilePicker { id: bitwardenDialog; fileMode: FileDialog.SaveFile; nameFilters: ["JSON (*.json)"]; defaultSuffix: "json"; onAccepted: vault.exportBitwarden(selectedFile) }
+    FilePicker { id: kitDialog; fileMode: FileDialog.SaveFile; nameFilters: ["PDF (*.pdf)"]; defaultSuffix: "pdf"; onAccepted: vault.saveEmergencyKit(selectedFile) }
     FilePicker {
         id: importDialog
         fileMode: FileDialog.OpenFile
-        nameFilters: [qsTr("Экспорт и базы (*.csv *.json *.kdbx *.kdb *.2fas)")]
-        onAccepted: vault.importFile(selectedFile, importPassword.text)
+        nameFilters: [qsTr("Экспорт и базы (*.csv *.json *.1pux *.zip *.kdbx *.kdb *.2fas)")]
+        // пароль чужой базы нужен один раз: в поле он не остаётся
+        onAccepted: { vault.importFile(selectedFile, importPassword.text); importPassword.clear() }
     }
     FilePicker { id: keyfileDialog; fileMode: FileDialog.OpenFile; onAccepted: page.newKeyfile = selectedFile }
     FilePicker {
@@ -59,7 +64,7 @@ Item {
         onAccepted: { vault.generateKeyfile(selectedFile); page.newKeyfile = selectedFile }
     }
     FolderPicker { id: moveDialog; onAccepted: vault.moveDatabase(selectedFolder) }
-    FilePicker { id: mergeDialog; fileMode: FileDialog.OpenFile; nameFilters: ["KeePass (*.kdbx)"]; onAccepted: vault.mergeFile(selectedFile, "") }
+    FilePicker { id: mergeDialog; fileMode: FileDialog.OpenFile; nameFilters: ["KeePass (*.kdbx)"]; onAccepted: { vault.mergeFile(selectedFile, mergePassword.text); mergePassword.clear() } }
     FilePicker {
         id: copyDialog
         fileMode: FileDialog.SaveFile
@@ -264,9 +269,13 @@ Item {
                     title: qsTr("Файл базы")
                     note: vault.sync.db_path ? vault.sync.db_path : qsTr("Для Syncthing, Nextcloud, Dropbox: Keywarden следит за файлом и сливает изменения")
                     footer: [
-                        Btn { text: qsTr("Слить с другой копией…"); onClicked: mergeDialog.pick() },
+                        Btn { text: qsTr("Синхронизировать сейчас"); enabled: !page.prefs.sync_paused; onClicked: vault.syncNow() },
+                        Btn { text: qsTr("Слить с другой базой…"); onClicked: mergeDialog.pick() },
                         Btn { text: qsTr("Переместить в папку…"); onClicked: moveDialog.pick() }
                     ]
+                    // слияние как в KeePassXC: копия этой базы или совсем другая, записи по UUID
+                    SettingRow { id: mergePassword; kind: "secret"; title: qsTr("Пароль базы для слияния"); hint: qsTr("Её записи добавятся сюда, общие обновятся по времени правки") }
+                    Pref { key: "sync_paused"; title: qsTr("Пауза синхронизации"); hint: qsTr("Чужие версии не сливаются, на сервер ничего не уходит, пока пауза включена") }
                     Pref { key: "sync_watch"; title: qsTr("Сразу сливать изменения файла базы") }
                     Pref { visible: !!page.prefs.sync_watch; key: "sync_guard"; title: qsTr("Защита от массового удаления"); hint: qsTr("Входящая версия, которая убирает много записей, ждёт подтверждения") }
                 }
@@ -277,6 +286,15 @@ Item {
                     SettingRow { id: davUrl; kind: "text"; title: qsTr("Адрес"); placeholder: "https://…"; text: page.remote.webdav_url || "" }
                     SettingRow { id: davUser; kind: "text"; title: qsTr("Логин"); text: page.remote.webdav_user || "" }
                     SettingRow { id: davPassword; kind: "secret"; title: qsTr("Пароль"); hint: qsTr("Пароль или пароль приложения") }
+                    // свой сертификат (NAS): человек сверяет отпечаток с тем, что показывает сервер
+                    SettingRow {
+                        visible: vault.webdavCertificate.length > 0
+                        kind: "custom"
+                        title: qsTr("Сертификат сервера не подписан известным центром")
+                        hint: qsTr("Сверьте отпечаток SHA-256 с тем, что показывает сервер, и доверяйте, только если он совпадает:") + "\n" + vault.webdavCertificate
+                        Btn { text: qsTr("Отмена"); onClicked: vault.answerWebdavCertificate(false) }
+                        Btn { primary: true; text: qsTr("Доверять"); onClicked: vault.answerWebdavCertificate(true) }
+                    }
                     footer: [
                         Btn { visible: !!page.remote.webdav_url; danger: true; text: qsTr("Отключить"); onClicked: vault.setWebdav("", "", "") },
                         Btn {
@@ -308,8 +326,15 @@ Item {
                         }
                     }
                     Repeater {
-                        model: page.prefs.lan_sync ? (page.remote.peers || []) : []
-                        SettingRow { required property string modelData; kind: "custom"; title: modelData }
+                        model: page.prefs.lan_sync ? (page.remote.lan_peers || []) : []
+                        SettingRow {
+                            required property var modelData
+                            kind: "custom"
+                            title: (modelData.error ? "✗  " : "✓  ") + modelData.ip
+                            // слышно, но забрать базу не вышло: человек должен видеть почему
+                            hint: modelData.error ? modelData.error
+                                : (modelData.new ? qsTr("Новый компьютер, на связи в %1") : qsTr("На связи в %1")).arg(modelData.seen)
+                        }
                     }
                     footer: Btn { visible: !!page.prefs.lan_sync; text: qsTr("Проверить снова"); onClicked: vault.checkLan() }
                 }
@@ -338,12 +363,41 @@ Item {
                     visible: (vault.sync.records || []).length > 0 || page.section === "sync"
                     Repeater {
                         model: vault.sync.records || []
-                        SettingRow {
+                        Column {
+                            id: record
                             required property var modelData
-                            kind: "custom"
-                            title: modelData.source + ": " + modelData.summary
-                            hint: modelData.when
-                            Btn { visible: !!modelData.snapshot; text: qsTr("Отменить"); onClicked: vault.revertSync(modelData.id) }
+                            readonly property var changes: modelData.changes || []
+                            property bool open: false
+                            width: parent.width
+                            SettingRow {
+                                width: parent.width
+                                kind: "custom"
+                                title: record.modelData.source + ": " + record.modelData.summary
+                                hint: record.modelData.when
+                                Btn {
+                                    visible: record.changes.length > 0
+                                    text: record.open ? qsTr("Скрыть записи") : qsTr("Записи: %1").arg(record.changes.length)
+                                    onClicked: record.open = !record.open
+                                }
+                                Btn { visible: !!record.modelData.snapshot; text: qsTr("Отменить"); onClicked: vault.revertSync(record.modelData.id) }
+                            }
+                            // по записям: что пришло; правка с двух сторон видна отдельно, другая версия в истории
+                            Repeater {
+                                model: record.open ? record.changes : []
+                                SettingRow {
+                                    required property var modelData
+                                    width: record.width
+                                    kind: "custom"
+                                    title: modelData.title || qsTr("Без названия")
+                                    hint: ({ created: qsTr("добавлена"), updated: qsTr("изменена"), deleted: qsTr("удалена"), moved: qsTr("перемещена"),
+                                             conflict: qsTr("правили на обоих устройствах: здесь осталась эта версия, другая в истории записи") })[modelData.change] || modelData.change
+                                    Btn {
+                                        visible: modelData.change !== "deleted"
+                                        text: modelData.change === "conflict" ? qsTr("Сравнить в истории") : qsTr("Открыть")
+                                        onClicked: { vault.open(modelData.id); page.entryRequested() }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -415,6 +469,20 @@ Item {
                     }
                 }
                 Card {
+                    title: qsTr("Расширение браузера")
+                    note: qsTr("Вход одного сайта подходит и к его равнозначным доменам. Остальные сайты сверяются точно")
+                    Pref { key: "equivalent_builtin"; title: qsTr("Домены известных сервисов"); hint: qsTr("Google и YouTube, Microsoft и Outlook, Apple и iCloud, Amazon и Яндекс в разных странах") }
+                    SettingRow {
+                        kind: "text"
+                        title: qsTr("Свои равнозначные домены")
+                        hint: qsTr("Домены группы через пробел, группы через точку с запятой")
+                        placeholder: "example.com example.net; shop.ru shop.by"
+                        value: (page.prefs.equivalent_domains || []).map(g => g.join(" ")).join("; ")
+                        // служба оставляет только зарегистрированные домены и показывает, что приняла
+                        onChanged: next => vault.setPref("equivalent_domains", next.split(";").map(g => g.split(/[\s,]+/).filter(d => d.length > 0)).filter(g => g.length > 1))
+                    }
+                }
+                Card {
                     title: qsTr("Связка ключей (Secret Service)")
                     note: page.keyring.active ? qsTr("Сейчас обслуживает Keywarden, папка «%1»").arg(page.keyring.group || "")
                         : page.keyring.owner ? qsTr("Сейчас обслуживает %1").arg(page.keyring.owner)
@@ -481,7 +549,7 @@ Item {
                 }
                 Card {
                     title: qsTr("Импорт")
-                    note: qsTr("В новую папку: CSV, JSON Bitwarden, другая база KeePass, бэкап 2FAS")
+                    note: qsTr("В новую папку: CSV, JSON Bitwarden, 1Password (.1pux), Proton Pass, другая база KeePass, бэкап 2FAS. Записи, которые уже есть в базе, пропускаются")
                     SettingRow { id: importPassword; kind: "secret"; title: qsTr("Пароль той базы"); hint: qsTr("Только для базы KeePass") }
                     footer: Btn { primary: true; text: qsTr("Выбрать файл…"); onClicked: importDialog.pick() }
                 }
@@ -492,9 +560,15 @@ Item {
                     footer: Btn { text: qsTr("Сохранить копию…"); enabled: copyPassword.text.length > 0; onClicked: copyDialog.pick() }
                 }
                 Card {
+                    title: qsTr("Аварийный лист")
+                    note: qsTr("PDF для печати: где лежит база, нужен ли файл-ключ и как её открыть. Мастер-пароль и сид-фразу вписывают от руки")
+                    footer: Btn { text: qsTr("Сохранить PDF…"); onClicked: kitDialog.pick() }
+                }
+                Card {
                     title: qsTr("Экспорт")
                     note: qsTr("В файлах пароли и секреты открытым текстом: удалите их после переноса")
                     SettingRow { kind: "custom"; title: qsTr("Все записи в CSV"); Btn { text: qsTr("Сохранить…"); onClicked: exportDialog.pick() } }
+                    SettingRow { kind: "custom"; title: qsTr("Всё в JSON для Bitwarden"); hint: qsTr("С папками, историей паролей и ключами доступа; без вложений"); Btn { text: qsTr("Сохранить…"); onClicked: bitwardenDialog.pick() } }
                     SettingRow { kind: "custom"; title: qsTr("Коды 2FA для приложения 2FAS"); Btn { text: qsTr("Сохранить…"); onClicked: twoFasDialog.pick() } }
                 }
                 Card {

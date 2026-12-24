@@ -26,6 +26,16 @@ Window {
         return row.kind === "ssh_key" && row.url.length > 0 && vault.prefs.ssh_connect !== false
     }
 
+    // Enter пришёл раньше ответа на поиск: действие ждёт новый список, иначе оно ушло бы
+    // на запись из прежней выдачи (с автовводом это чужой пароль в чужую форму)
+    property string pending: ""
+    function request(field) {
+        if (vault.searching)
+            pending = field
+        else
+            act(field)
+    }
+
     function act(field) {
         if (!list.currentItem)
             return
@@ -40,6 +50,14 @@ Window {
     Connections {
         target: vault
         function onDelivered() { Qt.quit() }
+        function onSearchingChanged() {
+            if (vault.searching || window.pending.length === 0)
+                return
+            const field = window.pending
+            window.pending = ""
+            // выбор первой строки после поиска тоже отложен: действие встаёт за ним
+            Qt.callLater(() => window.act(field))
+        }
     }
     Connections {
         target: vault.entries
@@ -48,8 +66,8 @@ Window {
         function onModelReset() { Qt.callLater(() => list.currentIndex = list.count > 0 ? 0 : -1) }
     }
     Shortcut { sequence: "Escape"; onActivated: Qt.quit() }
-    Shortcut { sequence: "Ctrl+U"; enabled: !window.locked; onActivated: window.act("username") }
-    Shortcut { sequence: "Ctrl+T"; enabled: !window.locked; onActivated: window.act("totp") }
+    Shortcut { sequence: "Ctrl+U"; enabled: !window.locked; onActivated: window.request("username") }
+    Shortcut { sequence: "Ctrl+T"; enabled: !window.locked; onActivated: window.request("totp") }
     Shortcut { sequences: ["Ctrl+N", "Ctrl+J"]; onActivated: list.incrementCurrentIndex() }
     Shortcut { sequences: ["Ctrl+P", "Ctrl+K"]; onActivated: list.decrementCurrentIndex() }
 
@@ -79,7 +97,7 @@ Window {
             onTextEdited: if (!window.locked) vault.search(text)
             onAccepted: {
                 if (!window.locked)
-                    return window.act("password")
+                    return window.request("password")
                 window.usePin ? vault.unlockPin(text) : vault.unlock(text)
                 clear()
             }

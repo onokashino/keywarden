@@ -43,6 +43,8 @@ Rectangle {
         toast.error = error
         toast.undo = undo
         toast.opacity = 1
+        // экранный диктор читает сообщение сам: ошибку сразу, остальное в паузе
+        Accessible.announce(text, error ? Accessible.Assertive : Accessible.Polite)
         // обычное сообщение уходит само, отмена ждёт дольше, ошибка не уходит
         toastTimer.stop()
         if (!error) {

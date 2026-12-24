@@ -117,8 +117,8 @@ Item {
                     anchors.rightMargin: Theme.inset + 22
                     y: 12
                     spacing: 1
-                    Text { width: parent.width; text: cell.title; color: Theme.text; font.pixelSize: Theme.fontLabel; font.weight: Font.Medium; elide: Text.ElideRight }
-                    Text { width: parent.width; text: cell.username; color: Theme.muted; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight }
+                    Text { width: parent.width; text: cell.title; textFormat: Text.PlainText; color: Theme.text; font.pixelSize: Theme.fontLabel; font.weight: Font.Medium; elide: Text.ElideRight }
+                    Text { width: parent.width; text: cell.username; textFormat: Text.PlainText; color: Theme.muted; font.pixelSize: Theme.fontSmall; elide: Text.ElideRight }
                 }
                 // перейти к самой записи: появляется при наведении, код при этом не копируется
                 Icon {
